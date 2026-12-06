@@ -44,6 +44,7 @@ import {
 import { authService } from "../services/authService";
 import { dbService } from "../services/dbService";
 import { COUNTRY_CODES, formatPhoneE164, isValidE164 } from "../utils/phone";
+import { useBackHandler } from "../utils/backNavigation";
 import type {
   ChatBackgroundId,
   ChatFontSize,
@@ -165,6 +166,12 @@ export function ProfileModal({
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [error, setError] = useState("");
+
+  useBackHandler(open, onClose, 30);
+  useBackHandler(open && subPage !== "main", () => setSubPage("main"), 40);
+  useBackHandler(open && addingAccount, () => setAddingAccount(false), 50);
+  useBackHandler(open && pickerOpen, () => setPickerOpen(false), 60);
+  useBackHandler(open && addAccPickerOpen, () => setAddAccPickerOpen(false), 65);
 
   useEffect(() => {
     if (open) {
@@ -289,16 +296,48 @@ export function ProfileModal({
       setError("Please choose a PNG, JPEG, or WebP photo.");
       return;
     }
-    if (file.size > 1_400_000) {
-      setError("Photo must be under 1.4MB.");
+    if (file.size > 15_000_000) {
+      setError("Photo must be under 15MB.");
       return;
     }
     setError("");
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") setAvatarDraft(reader.result);
+    const objUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const size = 512;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas unavailable");
+
+        const minSide = Math.min(img.width, img.height);
+        const sx = Math.max(0, (img.width - minSide) / 2);
+        // Slightly bias upward on tall portraits so head/face sits naturally centered
+        const sy =
+          img.height > img.width
+            ? Math.max(0, (img.height - minSide) * 0.3)
+            : Math.max(0, (img.height - minSide) / 2);
+
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        const cropped = canvas.toDataURL("image/jpeg", 0.86);
+        setAvatarDraft(cropped);
+      } catch {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") setAvatarDraft(reader.result);
+        };
+        reader.readAsDataURL(file);
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      setError("Could not read this photo.");
+    };
+    img.src = objUrl;
   };
 
   const handleSavePhoto = async (e: React.FormEvent) => {

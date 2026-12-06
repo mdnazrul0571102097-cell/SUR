@@ -30,6 +30,7 @@ import {
 import { Avatar } from "./Avatar";
 import { getLocaleForLanguage, TRANSLATIONS } from "../i18n/translations";
 import { dbService } from "../services/dbService";
+import { useBackHandler } from "../utils/backNavigation";
 import {
   compressStatusPhoto,
   compressStatusVideo,
@@ -222,6 +223,11 @@ export function StatusTab({
   const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const photoCameraInputRef = useRef<HTMLInputElement | null>(null);
   const videoGalleryInputRef = useRef<HTMLInputElement | null>(null);
+
+  useBackHandler(isFullscreen, () => setIsFullscreen(false), 30);
+  useBackHandler(composerOpen, () => setComposerOpen(false), 40);
+  useBackHandler(camOpen, () => setCamOpen(false), 50);
+  useBackHandler(Boolean(shareTarget), () => setShareTarget(null), 55);
 
   const loadStatuses = useCallback(async () => {
     try {

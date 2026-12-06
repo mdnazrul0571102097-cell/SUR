@@ -5,6 +5,7 @@ interface AvatarProps {
   src?: string;
   size?: "sm" | "md" | "header" | "lg" | "xl";
   online?: boolean;
+  imgClassName?: string;
 }
 
 const SIZE_CLASSES: Record<NonNullable<AvatarProps["size"]>, string> = {
@@ -38,7 +39,7 @@ function pickTone(name: string): string {
   return PALETTE[hash % PALETTE.length];
 }
 
-export function Avatar({ name, src, size = "md", online }: AvatarProps) {
+export function Avatar({ name, src, size = "md", online, imgClassName }: AvatarProps) {
   const [imgError, setImgError] = useState(false);
   const showImage = Boolean(src) && !imgError;
 
@@ -52,7 +53,7 @@ export function Avatar({ name, src, size = "md", online }: AvatarProps) {
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className={`${SIZE_CLASSES[size]} rounded-full object-cover bg-slate-200`}
+          className={`${SIZE_CLASSES[size]} rounded-full object-cover bg-slate-200 ${imgClassName || ""}`}
         />
       ) : (
         <div

@@ -13,6 +13,11 @@ import { ProfileModal } from "./components/ProfileModal";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { authService } from "./services/authService";
 import { dbService } from "./services/dbService";
+import {
+  ensureGlobalBackListener,
+  subscribeRootBackToast,
+  useBackHandler,
+} from "./utils/backNavigation";
 import type {
   AuthSession,
   ContactItem,
@@ -23,6 +28,15 @@ import type {
 } from "./types/chat";
 
 const SUR_ICON_SRC = "/src/assets/images/sur_icon_v2_1796392950648.jpg";
+
+const EXIT_PROMPT_BY_LANG: Record<LanguageCode, string> = {
+  en: "Press back again to exit",
+  bn: "অ্যাপ থেকে বের হতে আবার ব্যাক বাটন চাপুন",
+  ar: "اضغط رجوع مرة أخرى للخروج",
+  ur: "باہر نکلنے کے لیے دوبارہ بیک بٹن دبائیں",
+  hi: "बाहर निकलने के लिए फिर से बैक दबाएं",
+  es: "Presiona atrás de nuevo para salir",
+};
 
 export default function App() {
   const [language, setLanguage] = useState<LanguageCode>("en");
@@ -38,11 +52,28 @@ export default function App() {
     peer: User;
     callType: "audio" | "video";
   } | null>(null);
+  const [showExitToast, setShowExitToast] = useState(false);
   const lowDataMode = session?.user.preferences?.weakNetworkMode ?? true;
 
   const pendingQueueRef = useRef<Message[]>([]);
   const prefsRef = useRef(session?.user.preferences);
   prefsRef.current = session?.user.preferences;
+
+  useEffect(() => {
+    ensureGlobalBackListener();
+    return subscribeRootBackToast(setShowExitToast);
+  }, []);
+
+  useBackHandler(
+    Boolean(session) &&
+      !activePeerId &&
+      !plusMenuOpen &&
+      !profileOpen &&
+      !callState &&
+      activeTab !== "chats",
+    () => setActiveTab("chats"),
+    10
+  );
 
   const triggerMessageAlert = useCallback((peerId?: string) => {
     const prefs = prefsRef.current;
@@ -374,7 +405,7 @@ export default function App() {
 
   if (restoringSession) {
     return (
-      <div className="h-full w-full bg-[#0066D6] flex flex-col items-center justify-center gap-4">
+      <div className="h-full w-full bg-[linear-gradient(180deg,#1B55C4_0%,#0873DA_52%,#03A0EB_100%)] flex flex-col items-center justify-center gap-4">
         <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-xl">
           <img
             src={SUR_ICON_SRC}
@@ -386,13 +417,26 @@ export default function App() {
     );
   }
 
+  const exitToastNode = showExitToast ? (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[120] px-4 py-2 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-lg whitespace-nowrap pointer-events-none"
+    >
+      {EXIT_PROMPT_BY_LANG[language] || EXIT_PROMPT_BY_LANG.en}
+    </div>
+  ) : null;
+
   if (!session) {
     return (
-      <AuthScreen
-        language={language}
-        onChangeLanguage={setLanguage}
-        onAuthenticated={handleAuthenticated}
-      />
+      <>
+        <AuthScreen
+          language={language}
+          onChangeLanguage={setLanguage}
+          onAuthenticated={handleAuthenticated}
+        />
+        {exitToastNode}
+      </>
     );
   }
 
@@ -406,30 +450,33 @@ export default function App() {
           activeContact ? "hidden md:flex" : "flex"
         } w-full md:w-[375px] lg:w-[405px] shrink-0 flex-col bg-white md:border-e border-slate-200/80 h-full relative`}
       >
-        {/* Clean Blue SUR Header (bold white SUR wordmark on left + circular profile photo on right; collapses when Search tab opens) */}
+        {/* Premium Blue SUR Header matching SUR logo dark-to-light gradient, bold white wordmark, face-centered white-bordered profile avatar, and subtle shadow */}
         {activeTab !== "search" && (
-          <header className="px-4 py-3.5 bg-[#0066D6] flex items-center justify-between pt-safe shrink-0">
-            <button
-              type="button"
-              onClick={() => setActiveTab("chats")}
-              aria-label="SUR Home"
-              className="focus:outline-none py-1"
-            >
-              <SurHeaderLogo />
-            </button>
+          <header className="relative z-10 bg-[linear-gradient(180deg,#1B55C4_0%,#0873DA_52%,#03A0EB_100%)] shadow-[0_6px_18px_-2px_rgba(6,86,198,0.32)] pt-safe shrink-0">
+            <div className="px-4 py-3 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => setActiveTab("chats")}
+                aria-label="SUR Home"
+                className="inline-flex items-center justify-center h-[54px] focus:outline-none shrink-0"
+              >
+                <SurHeaderLogo />
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setProfileOpen(true)}
-              aria-label={session.user.name}
-              className="rounded-full ring-2 ring-white/40 hover:ring-white transition-all focus:outline-none"
-            >
-              <Avatar
-                name={session.user.name}
-                src={session.user.avatar}
-                size="md"
-              />
-            </button>
+              <button
+                type="button"
+                onClick={() => setProfileOpen(true)}
+                aria-label={session.user.name}
+                className="w-[54px] h-[54px] rounded-full overflow-hidden border-[3px] border-white shadow-[0_3px_12px_rgba(0,35,105,0.30)] active:scale-95 transition-transform focus:outline-none shrink-0 bg-white/15 flex items-center justify-center"
+              >
+                <Avatar
+                  name={session.user.name}
+                  src={session.user.avatar}
+                  size="md"
+                  imgClassName="object-[50%_30%] scale-[1.22]"
+                />
+              </button>
+            </div>
           </header>
         )}
 
@@ -636,6 +683,7 @@ export default function App() {
           }
         }}
       />
+      {exitToastNode}
     </div>
   );
 }

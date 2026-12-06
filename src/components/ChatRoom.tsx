@@ -54,6 +54,7 @@ import {
 } from "../i18n/translations";
 import { authService } from "../services/authService";
 import { dbService } from "../services/dbService";
+import { useBackHandler } from "../utils/backNavigation";
 import {
   compressImage,
   compressVideo,
@@ -222,6 +223,39 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const DOWNLOADED_MEDIA_IDS_KEY = "sur_downloaded_media_ids_v1";
+const sessionMediaCache = new Map<string, string>();
+
+function readDownloadedMediaIdSet(): Set<string> {
+  try {
+    const raw = localStorage.getItem(DOWNLOADED_MEDIA_IDS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((x) => typeof x === "string")) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function hasDownloadedMediaOnDevice(messageId: string): boolean {
+  if (!messageId) return false;
+  if (sessionMediaCache.has(messageId)) return true;
+  return readDownloadedMediaIdSet().has(messageId);
+}
+
+function markMediaDownloadedOnDevice(messageId: string): void {
+  if (!messageId) return;
+  try {
+    const set = readDownloadedMediaIdSet();
+    if (set.has(messageId)) return;
+    set.add(messageId);
+    const trimmed = Array.from(set).slice(-300);
+    localStorage.setItem(DOWNLOADED_MEDIA_IDS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function ChatRoom({
   token,
   currentUser,
@@ -337,6 +371,7 @@ export function ChatRoom({
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const inFlightMediaRef = useRef<Record<string, boolean>>({});
 
   // Hidden file inputs for Gallery, File, Audio
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
@@ -353,6 +388,24 @@ export function ChatRoom({
   const isMuted = mutedIds.includes(peer.id);
   const isPrivacyChat = privacyIds.includes(peer.id);
 
+  const syncDraftFromEl = (el: HTMLTextAreaElement, fallbackData?: string) => {
+    const val = el.value || fallbackData || "";
+    setDraft(val);
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+  };
+
+  const setComposerDraft = (nextText: string) => {
+    if (textareaRef.current) {
+      textareaRef.current.value = nextText;
+      textareaRef.current.style.height = "auto";
+      if (nextText) {
+        textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 120)}px`;
+      }
+    }
+    setDraft(nextText);
+  };
+
   useEffect(() => {
     setTranslateTarget(language);
   }, [language]);
@@ -365,8 +418,10 @@ export function ChatRoom({
 
   useEffect(() => {
     if (textareaRef.current) {
+      textareaRef.current.value = "";
       textareaRef.current.style.height = "auto";
     }
+    setDraft("");
     setSendMenuOpen(false);
     setTrayMode("none");
     setMenuOpen(false);
@@ -550,26 +605,39 @@ export function ChatRoom({
 
   const getMediaDataUrl = (m: Message): string => {
     if (downloadedMedia[m.id]) return downloadedMedia[m.id];
+    const cached = sessionMediaCache.get(m.id);
+    if (cached) return cached;
     if (m.mediaBase64) {
       const mime =
         m.mediaMimeType || (m.type === "video" ? "video/mp4" : "image/jpeg");
-      return `data:${mime};base64,${m.mediaBase64}`;
+      const dataUrl = `data:${mime};base64,${m.mediaBase64}`;
+      sessionMediaCache.set(m.id, dataUrl);
+      return dataUrl;
     }
     return "";
   };
 
   const ensureMediaDataUrl = async (m: Message): Promise<string> => {
     const existing = getMediaDataUrl(m);
-    if (existing) return existing;
+    if (existing) {
+      markMediaDownloadedOnDevice(m.id);
+      return existing;
+    }
     if (m.mediaExpired || expiredMediaIds[m.id]) {
       throw new Error(t.chatRoom.mediaExpired);
     }
+    if (inFlightMediaRef.current[m.id]) {
+      return "";
+    }
+    inFlightMediaRef.current[m.id] = true;
     setDownloadingMediaIds((prev) => ({ ...prev, [m.id]: true }));
     try {
       const res = await dbService.fetchMessageMedia(token, m.id);
       const mime =
         res.mediaMimeType || m.mediaMimeType || (m.type === "video" ? "video/mp4" : "image/jpeg");
       const dataUrl = `data:${mime};base64,${res.mediaBase64}`;
+      sessionMediaCache.set(m.id, dataUrl);
+      markMediaDownloadedOnDevice(m.id);
       setDownloadedMedia((prev) => ({ ...prev, [m.id]: dataUrl }));
       return dataUrl;
     } catch (err: unknown) {
@@ -579,6 +647,7 @@ export function ChatRoom({
       }
       throw err;
     } finally {
+      delete inFlightMediaRef.current[m.id];
       setDownloadingMediaIds((prev) => {
         const next = { ...prev };
         delete next[m.id];
@@ -586,6 +655,28 @@ export function ChatRoom({
       });
     }
   };
+
+  // Automatically restore user's own sent photos/videos & previously downloaded media across chat reopens
+  useEffect(() => {
+    for (const m of messages) {
+      if (m.type !== "image" && m.type !== "video") continue;
+      if (m.mediaExpired || expiredMediaIds[m.id]) continue;
+      if (downloadedMedia[m.id]) continue;
+
+      const cached = sessionMediaCache.get(m.id);
+      if (cached) {
+        setDownloadedMedia((prev) => (prev[m.id] ? prev : { ...prev, [m.id]: cached }));
+        continue;
+      }
+
+      if (m.senderId === currentUser.id || hasDownloadedMediaOnDevice(m.id)) {
+        if (!inFlightMediaRef.current[m.id]) {
+          ensureMediaDataUrl(m).catch(() => {});
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [messages, currentUser.id, expiredMediaIds]);
 
   const handleDownloadMediaToDevice = async (m: Message) => {
     try {
@@ -837,13 +928,10 @@ export function ChatRoom({
       pendingSync: true,
     };
 
-    setDraft("");
+    setComposerDraft("");
     setReplyTo(null);
     setSendMenuOpen(false);
     setComposerError("");
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
     onQueueMessage(optimistic);
     setSending(true);
     try {
@@ -860,13 +948,13 @@ export function ChatRoom({
 
   const handleSendText = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const trimmed = draft.trim();
+    const trimmed = (textareaRef.current?.value ?? draft).trim();
     if (!trimmed || sending || translatingSend) return;
     await dispatchTextMessage(trimmed);
   };
 
   const handleTranslateAndSendText = async (targetLang: LanguageCode) => {
-    const trimmed = draft.trim();
+    const trimmed = (textareaRef.current?.value ?? draft).trim();
     if (!trimmed || sending || translatingSend) return;
     setTranslatingSend(true);
     setComposerError("");
@@ -1045,7 +1133,9 @@ export function ChatRoom({
         text: caption,
         replyTo: activeReply,
       });
-      // Cache compressed preview locally for sender; recipient still sees Auto-Download OFF
+      // Cache compressed preview persistently for sender; recipient still sees Auto-Download OFF
+      sessionMediaCache.set(saved.id, variant.dataUrl);
+      markMediaDownloadedOnDevice(saved.id);
       setDownloadedMedia((prev) => ({ ...prev, [saved.id]: variant.dataUrl }));
       setPendingMedia(null);
       setReplyTo(null);
@@ -1319,6 +1409,46 @@ export function ChatRoom({
       mediaRecorderRef.current.stop();
     }
   };
+
+  useBackHandler(true, onBack, 20);
+  useBackHandler(Boolean(replyTo), () => setReplyTo(null), 35);
+  useBackHandler(trayMode !== "none", () => setTrayMode("none"), 40);
+  useBackHandler(sendMenuOpen, () => setSendMenuOpen(false), 40);
+  useBackHandler(menuOpen, () => setMenuOpen(false), 40);
+  useBackHandler(
+    searchOpen,
+    () => {
+      setSearchOpen(false);
+      setSearchQuery("");
+    },
+    40
+  );
+  useBackHandler(recording, cancelRecording, 45);
+  useBackHandler(
+    Boolean(pendingVoice),
+    () => {
+      stopAudioPlayback();
+      setPendingVoice(null);
+    },
+    45
+  );
+  useBackHandler(mediaModalOpen, () => setMediaModalOpen(false), 50);
+  useBackHandler(addMembersOpen, () => setAddMembersOpen(false), 50);
+  useBackHandler(wallpaperOpen, () => setWallpaperOpen(false), 50);
+  useBackHandler(clearConfirmOpen, () => setClearConfirmOpen(false), 50);
+  useBackHandler(contactPickerOpen, () => setContactPickerOpen(false), 50);
+  useBackHandler(Boolean(contextMenuMsg), () => setContextMenuMsg(null), 50);
+  useBackHandler(Boolean(forwardMsg), () => setForwardMsg(null), 50);
+  useBackHandler(cameraModalOpen, () => setCameraModalOpen(false), 60);
+  useBackHandler(Boolean(pendingMedia), () => setPendingMedia(null), 60);
+  useBackHandler(
+    Boolean(lightboxMedia),
+    () => {
+      setLightboxMenuOpen(false);
+      setLightboxMedia(null);
+    },
+    65
+  );
 
   const handleTranslateText = async (msg: Message) => {
     const existing = textTranslations[msg.id];
@@ -2219,42 +2349,53 @@ export function ChatRoom({
                           </p>
                         </div>
                       ) : !resolvedMediaSrc ? (
-                        <button
-                          type="button"
-                          disabled={isDownloadingMedia}
-                          onClick={() =>
-                            ensureMediaDataUrl(msg).catch((err) =>
-                              setComposerError(
-                                err instanceof Error ? err.message : t.errors.generic
-                              )
-                            )
-                          }
-                          className="min-w-[215px] w-full rounded-[9px] bg-white/85 hover:bg-white border border-slate-200/80 p-3 flex items-center gap-3 text-start transition-colors"
-                        >
-                          <div className="w-11 h-11 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0 shadow-xs">
-                            {isDownloadingMedia ? (
+                        isDownloadingMedia || isMine || hasDownloadedMediaOnDevice(msg.id) ? (
+                          <div className="min-w-[215px] w-full rounded-[9px] bg-white/85 border border-slate-200/80 p-3 flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0 shadow-xs">
                               <Loader2 className="w-5 h-5 animate-spin" />
-                            ) : (
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <div className="text-xs font-bold text-slate-900 truncate">
+                                {t.chatRoom.downloadingMedia}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {msg.type === "video" ? "Video" : "Photo"}
+                                {msg.fileSize ? ` · ${formatBytes(msg.fileSize)}` : ""}
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isDownloadingMedia}
+                            onClick={() =>
+                              ensureMediaDataUrl(msg).catch((err) =>
+                                setComposerError(
+                                  err instanceof Error ? err.message : t.errors.generic
+                                )
+                              )
+                            }
+                            className="min-w-[215px] w-full rounded-[9px] bg-white/85 hover:bg-white border border-slate-200/80 p-3 flex items-center gap-3 text-start transition-colors"
+                          >
+                            <div className="w-11 h-11 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0 shadow-xs">
                               <Download className="w-5 h-5" />
-                            )}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-xs font-bold text-slate-900 truncate">
-                                {isDownloadingMedia
-                                  ? t.chatRoom.downloadingMedia
-                                  : t.chatRoom.tapToDownload}
-                              </span>
-                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#0066D6] text-[10px] font-bold uppercase shrink-0">
-                                {msg.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal}
-                              </span>
                             </div>
-                            <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                              {msg.type === "video" ? "Video" : "Photo"}
-                              {msg.fileSize ? ` · ${formatBytes(msg.fileSize)}` : ""}
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-bold text-slate-900 truncate">
+                                  {t.chatRoom.tapToDownload}
+                                </span>
+                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#0066D6] text-[10px] font-bold uppercase shrink-0">
+                                  {msg.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                                {msg.type === "video" ? "Video" : "Photo"}
+                                {msg.fileSize ? ` · ${formatBytes(msg.fileSize)}` : ""}
+                              </div>
                             </div>
-                          </div>
-                        </button>
+                          </button>
+                        )
                       ) : msg.type === "image" ? (
                         <button
                           type="button"
@@ -2657,34 +2798,49 @@ export function ChatRoom({
                 </button>
               </div>
 
-              <div className="grid grid-cols-3 gap-1.5">
-                {sendLanguageOptions.map((opt) => (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-3 gap-1.5 items-center">
                   <button
-                    key={opt.code}
                     type="button"
                     disabled={translatingSend || sending}
-                    onClick={() => handleTranslateAndSendVoice(opt.code)}
+                    onClick={() =>
+                      dispatchVoiceMessage(
+                        pendingVoice.base64,
+                        pendingVoice.mimeType,
+                        pendingVoice.durationSec,
+                        ""
+                      )
+                    }
                     className="min-h-[38px] px-2 py-1.5 rounded-xl bg-[#0066D6] hover:bg-[#0055B8] text-white text-xs font-semibold transition-colors disabled:opacity-50"
                   >
-                    {opt.label}
+                    {t.chatRoom.sendOriginalVoice}
                   </button>
-                ))}
+                  {(["bn", "ar"] as LanguageCode[]).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      disabled={translatingSend || sending}
+                      onClick={() => handleTranslateAndSendVoice(code)}
+                      className="min-h-[24px] px-1.5 py-0.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-[10.5px] font-semibold transition-colors disabled:opacity-50"
+                    >
+                      {sendLabelMap[code]}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-4 gap-1.5 items-center">
+                  {(["en", "ur", "hi", "es"] as LanguageCode[]).map((code) => (
+                    <button
+                      key={code}
+                      type="button"
+                      disabled={translatingSend || sending}
+                      onClick={() => handleTranslateAndSendVoice(code)}
+                      className="min-h-[24px] px-1.5 py-0.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-[10.5px] font-semibold transition-colors disabled:opacity-50"
+                    >
+                      {sendLabelMap[code]}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <button
-                type="button"
-                disabled={translatingSend || sending}
-                onClick={() =>
-                  dispatchVoiceMessage(
-                    pendingVoice.base64,
-                    pendingVoice.mimeType,
-                    pendingVoice.durationSec,
-                    ""
-                  )
-                }
-                className="w-full min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition-colors disabled:opacity-50"
-              >
-                {t.chatRoom.sendOriginalVoice}
-              </button>
             </div>
           ) : recording ? (
             <div className="bg-white rounded-full shadow-[0_6px_24px_rgba(15,23,42,0.12)] border border-slate-200/70 flex items-center justify-between gap-3 h-12 px-2">
@@ -2737,15 +2893,25 @@ export function ChatRoom({
                 <textarea
                   ref={textareaRef}
                   rows={1}
-                  value={draft}
+                  defaultValue={draft}
                   onFocus={() => {
                     if (trayMode === "attachments") setTrayMode("none");
                   }}
-                  onChange={(e) => {
-                    setDraft(e.target.value);
-                    e.target.style.height = "auto";
-                    e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+                  onInput={(e) => syncDraftFromEl(e.currentTarget)}
+                  onChange={(e) => syncDraftFromEl(e.currentTarget)}
+                  onCompositionStart={(e) => syncDraftFromEl(e.currentTarget)}
+                  onCompositionUpdate={(e) => {
+                    const target = e.currentTarget;
+                    const data = e.data;
+                    syncDraftFromEl(target, data);
+                    requestAnimationFrame(() => {
+                      if (textareaRef.current) {
+                        syncDraftFromEl(textareaRef.current, data);
+                      }
+                    });
                   }}
+                  onCompositionEnd={(e) => syncDraftFromEl(e.currentTarget)}
+                  onKeyUp={(e) => syncDraftFromEl(e.currentTarget)}
                   onKeyDown={(e) => {
                     if (
                       e.key === "Enter" &&
@@ -2938,7 +3104,8 @@ export function ChatRoom({
                   key={emoji}
                   type="button"
                   onClick={() => {
-                    setDraft((prev) => prev + emoji);
+                    const next = (textareaRef.current?.value ?? draft) + emoji;
+                    setComposerDraft(next);
                     textareaRef.current?.focus();
                   }}
                   className="h-10 rounded-xl hover:bg-slate-100 text-xl flex items-center justify-center transition-colors"
@@ -2999,7 +3166,7 @@ export function ChatRoom({
                   <button
                     type="button"
                     onClick={() => {
-                      setDraft(surAiReply);
+                      setComposerDraft(surAiReply);
                       setTrayMode("none");
                       textareaRef.current?.focus();
                     }}

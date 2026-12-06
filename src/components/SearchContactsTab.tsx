@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Phone, Search, UserPlus, Users, X } from "lucide-react";
+import { Phone, Search, UserPlus, Users, X } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { TRANSLATIONS } from "../i18n/translations";
 import { dbService } from "../services/dbService";
@@ -22,7 +22,6 @@ export function SearchContactsTab({
   onSelectChat,
   onStartCall,
   onRefreshContacts,
-  onBackToChats,
 }: SearchContactsTabProps) {
   const t = TRANSLATIONS[language];
   const [query, setQuery] = useState("");
@@ -90,18 +89,10 @@ export function SearchContactsTab({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-white">
-      {/* Top Opened Search Bar */}
-      <div className="bg-[#0066D6] px-3 py-2.5 pt-safe flex items-center gap-2 shrink-0">
-        <button
-          type="button"
-          onClick={onBackToChats}
-          aria-label="Back"
-          className="min-h-[40px] min-w-[40px] rounded-full text-white hover:bg-white/15 flex items-center justify-center shrink-0 transition-colors"
-        >
-          <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
-        </button>
-
-        <div className="relative flex-1 flex items-center">
+      {/* Centered Search Bar (No Blue Header) */}
+      <div className="bg-white pt-safe border-b border-slate-100 shrink-0">
+        <div className="px-4 py-3 flex items-center justify-center">
+          <div className="relative w-full max-w-md mx-auto flex items-center">
           <Search className="w-4 h-4 text-slate-400 absolute start-3.5 pointer-events-none" />
           <input
             ref={inputRef}
@@ -110,7 +101,7 @@ export function SearchContactsTab({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t.searchTab.searchPlaceholder}
-            className="w-full h-10 ps-9 pe-9 rounded-full bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            className="w-full h-11 ps-10 pe-10 rounded-full bg-slate-100 border border-slate-200/80 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#0066D6]/50 focus:outline-none transition-colors"
           />
           {query && (
             <button
@@ -124,7 +115,8 @@ export function SearchContactsTab({
             >
               <X className="w-4 h-4" />
             </button>
-          )}
+            )}
+          </div>
         </div>
       </div>
 

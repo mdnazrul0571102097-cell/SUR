@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Mic, MicOff, PhoneOff, Video, VideoOff, Volume2, Wifi } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { TRANSLATIONS } from "../i18n/translations";
+import { useBackHandler } from "../utils/backNavigation";
 import type { LanguageCode, User } from "../types/chat";
 
 interface VoiceCallModalProps {
@@ -71,6 +72,8 @@ export function VoiceCallModal({
       }
     };
   }, [peer, callType]);
+
+  useBackHandler(Boolean(peer), () => onClose(elapsed < 4), 70);
 
   if (!peer) return null;
 

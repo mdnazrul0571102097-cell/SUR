@@ -8,6 +8,7 @@ import {
 } from "../i18n/translations";
 import { authService } from "../services/authService";
 import { CountryPickerModal } from "./CountryPickerModal";
+import { useBackHandler } from "../utils/backNavigation";
 import type { AuthSession, CountryOption, LanguageCode } from "../types/chat";
 
 const SUR_ICON_SRC = "/src/assets/images/sur_icon_v2_1796392950648.jpg";
@@ -30,6 +31,8 @@ export function AuthScreen({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useBackHandler(pickerOpen, () => setPickerOpen(false), 60);
 
   const { e164, hadLeadingZero } = formatPhoneE164(country.dialCode, rawPhone);
   const phoneReady = isValidE164(e164);
@@ -64,20 +67,7 @@ export function AuthScreen({
   return (
     <div className="min-h-full bg-slate-50 flex flex-col justify-between px-4 py-6 sm:px-6 lg:px-8 pt-safe pb-safe">
       {/* Top Language Switcher */}
-      <div className="w-full max-w-5xl mx-auto flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl overflow-hidden shadow-sm shrink-0">
-            <img
-              src={SUR_ICON_SRC}
-              alt="SUR"
-              className="w-full h-full object-cover border-0 scale-[1.18]"
-            />
-          </div>
-          <span className="font-display font-bold text-lg tracking-tight text-slate-900">
-            {t.appName}
-          </span>
-        </div>
-
+      <div className="w-full max-w-5xl mx-auto flex items-center justify-end gap-4">
         <div className="flex items-center gap-2 bg-white border border-slate-200/80 rounded-xl px-2.5 h-10 shadow-xs">
           <Globe className="w-4 h-4 text-blue-600 shrink-0" />
           <select

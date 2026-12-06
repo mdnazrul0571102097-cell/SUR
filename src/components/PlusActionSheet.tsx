@@ -19,6 +19,7 @@ import { TRANSLATIONS } from "../i18n/translations";
 import { dbService } from "../services/dbService";
 import { Avatar } from "./Avatar";
 import { CountryPickerModal } from "./CountryPickerModal";
+import { useBackHandler } from "../utils/backNavigation";
 import type { ContactItem, CountryOption, LanguageCode, User } from "../types/chat";
 
 interface PlusActionSheetProps {
@@ -93,6 +94,11 @@ export function PlusActionSheet({
     }
     setCameraActive(false);
   }, []);
+
+  useBackHandler(open, onClose, 30);
+  useBackHandler(open && subView !== "menu", () => setSubView("menu"), 40);
+  useBackHandler(open && Boolean(scannedFriend), () => setScannedFriend(null), 55);
+  useBackHandler(open && pickerOpen, () => setPickerOpen(false), 60);
 
   // Load full SUR directory when Plus menu opens
   useEffect(() => {
