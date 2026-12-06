@@ -1,0 +1,6 @@
+{
+  "name": "SUR",
+  "description": "Mobile-first global messaging and social chat app with E.164 phone sign-in and instant message & voice translation.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

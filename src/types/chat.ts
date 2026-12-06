@@ -1,0 +1,191 @@
+export type LanguageCode = "en" | "bn" | "ar" | "ur" | "hi" | "es";
+export type MessageStatus = "sent" | "delivered" | "seen";
+export type MessageType =
+  | "text"
+  | "voice"
+  | "image"
+  | "video"
+  | "file"
+  | "location"
+  | "contact"
+  | "missed_call";
+export type TabKey = "chats" | "status" | "search";
+
+export type PrivacyAudience = "everyone" | "contacts" | "nobody";
+export type ChatBackgroundId =
+  | "default"
+  | "soft_blue"
+  | "cool_gray"
+  | "mint_tint"
+  | "ocean_wave"
+  | "soft_dots";
+export type ChatFontSize = "small" | "medium" | "large";
+export type FileCategory = "photos" | "voice" | "videos" | "documents";
+
+export interface UserPreferences {
+  soundEnabled: boolean;
+  vibrationEnabled: boolean;
+  chatBackground: ChatBackgroundId;
+  chatFontSize: ChatFontSize;
+  weakNetworkMode: boolean;
+  lastSeenVisibility: PrivacyAudience;
+  profilePhotoVisibility: PrivacyAudience;
+  twoStepEnabled: boolean;
+  mutedConversationIds?: string[];
+  privacyConversationIds?: string[];
+}
+
+export interface User {
+  id: string;
+  name: string;
+  phone: string; // E.164 format e.g. +8801712345678
+  countryCode: string;
+  avatar: string;
+  status: string;
+  preferredLanguage: LanguageCode;
+  createdAt: number;
+  lastSeenAt: number;
+  online?: boolean;
+  preferences?: UserPreferences;
+}
+
+export interface UserFileItem {
+  id: string;
+  category: FileCategory;
+  peerId: string;
+  peerName: string;
+  title: string;
+  mimeType?: string;
+  sizeBytes: number;
+  durationSec?: number;
+  audioBase64?: string;
+  mediaBase64?: string;
+  createdAt: number;
+}
+
+export interface SharedLocation {
+  lat: number;
+  lng: number;
+  label?: string;
+}
+
+export interface SharedContact {
+  id: string;
+  name: string;
+  phone: string;
+}
+
+export type MediaQuality = "normal" | "hd";
+
+export interface ReplyPreview {
+  id: string;
+  senderId: string;
+  senderName: string;
+  type: MessageType;
+  text: string;
+}
+
+export interface Message {
+  id: string;
+  conversationId: string;
+  senderId: string;
+  receiverId: string;
+  senderName?: string;
+  isGroup?: boolean;
+  type: MessageType;
+  text: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  durationSec?: number;
+  mediaBase64?: string;
+  mediaMimeType?: string;
+  mediaQuality?: MediaQuality;
+  hasMedia?: boolean;
+  mediaExpired?: boolean;
+  expiresAt?: number;
+  fileName?: string;
+  fileSize?: number;
+  location?: SharedLocation;
+  sharedContact?: SharedContact;
+  callType?: "audio" | "video";
+  replyTo?: ReplyPreview;
+  forwarded?: boolean;
+  status: MessageStatus;
+  createdAt: number;
+  pendingSync?: boolean;
+}
+
+export interface ContactItem {
+  user: User;
+  isGroup?: boolean;
+  memberCount?: number;
+  lastMessage: Pick<
+    Message,
+    | "id"
+    | "senderId"
+    | "receiverId"
+    | "senderName"
+    | "isGroup"
+    | "type"
+    | "text"
+    | "durationSec"
+    | "callType"
+    | "fileName"
+    | "status"
+    | "createdAt"
+  > | null;
+  unreadCount: number;
+}
+
+export type StatusType = "text" | "image" | "video" | "voice";
+export type StatusPrivacy = "friends" | "public";
+export type StatusBgStyle = "ocean" | "sunset" | "emerald" | "midnight" | "violet";
+
+export interface StatusPost {
+  id: string;
+  userId: string;
+  userName: string;
+  userAvatar: string;
+  type: StatusType;
+  text: string;
+  mood?: string;
+  bgStyle?: StatusBgStyle;
+  mediaBase64?: string;
+  mediaMimeType?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  durationSec?: number;
+  sizeBytes?: number;
+  privacy: StatusPrivacy;
+  allowShare: boolean;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface AuthSession {
+  user: User;
+  token: string;
+  isNew: boolean;
+}
+
+export interface TextTranslationResult {
+  detectedLanguage: string;
+  translatedText: string;
+}
+
+export interface VoiceTranslationResult {
+  transcript: string;
+  detectedLanguage: string;
+  translatedText: string;
+  translatedAudioBase64?: string;
+  translatedAudioMimeType?: string;
+}
+
+export interface CountryOption {
+  iso: string;
+  name: string;
+  nativeName: string;
+  dialCode: string;
+  flag: string;
+  example: string;
+}
