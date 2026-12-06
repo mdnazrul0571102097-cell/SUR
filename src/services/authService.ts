@@ -1,5 +1,6 @@
 import type { AuthSession, LanguageCode, User } from "../types/chat";
-import { apiUrl } from "../utils/apiUrl";
+import { API_BASE_URL, apiUrl, enableLocalModeFallback, isStandaloneNative } from "../utils/apiUrl";
+import { localStore } from "./localStore";
 
 const TOKEN_STORAGE_KEY = "sur_auth_token";
 
@@ -81,8 +82,13 @@ async function safeParseJson<T>(res: Response, fallbackError: string): Promise<T
 
 class SurAuthService implements AuthProvider {
   async restoreSession(): Promise<AuthSession | null> {
+    const savedToken = getStoredToken();
+    if (isStandaloneNative()) {
+      const restored = localStore.restoreSession(savedToken);
+      if (!restored) setStoredToken(null);
+      return restored;
+    }
     try {
-      const savedToken = getStoredToken();
       const res = await fetch(apiUrl("/api/auth/session"), {
         method: "GET",
         credentials: "include",
@@ -108,23 +114,50 @@ class SurAuthService implements AuthProvider {
   }
 
   async signInWithPhone(params: SignInParams): Promise<AuthSession> {
-    const res = await fetch(apiUrl("/api/auth/signin"), {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "SUR-App",
-      },
-      body: JSON.stringify(params),
-    });
+    if (isStandaloneNative()) {
+      const session = localStore.signInWithPhone(params);
+      setStoredToken(session.token);
+      return session;
+    }
+    try {
+      const res = await fetch(apiUrl("/api/auth/signin"), {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Requested-With": "SUR-App",
+        },
+        body: JSON.stringify(params),
+      });
 
-    const session = await safeParseJson<AuthSession>(res, "Sign-in failed.");
-    setStoredToken(session.token);
-    return session;
+      const contentType = res.headers.get("content-type") || "";
+      if (!API_BASE_URL && !contentType.includes("application/json") && res.status >= 400) {
+        enableLocalModeFallback();
+        const session = localStore.signInWithPhone(params);
+        setStoredToken(session.token);
+        return session;
+      }
+
+      const session = await safeParseJson<AuthSession>(res, "Sign-in failed.");
+      setStoredToken(session.token);
+      return session;
+    } catch (err) {
+      if (!API_BASE_URL && err instanceof TypeError) {
+        enableLocalModeFallback();
+        const session = localStore.signInWithPhone(params);
+        setStoredToken(session.token);
+        return session;
+      }
+      throw err;
+    }
   }
 
   async signOut(token?: string): Promise<void> {
     setStoredToken(null);
+    if (isStandaloneNative()) {
+      localStore.signOut(token);
+      return;
+    }
     try {
       await fetch(apiUrl("/api/auth/signout"), {
         method: "POST",
@@ -143,6 +176,9 @@ class SurAuthService implements AuthProvider {
     token: string,
     updates: Partial<Pick<User, "name" | "status" | "avatar" | "preferredLanguage">>
   ): Promise<User> {
+    if (isStandaloneNative()) {
+      return localStore.updateProfile(token, updates);
+    }
     const res = await fetch(apiUrl("/api/me"), {
       method: "PATCH",
       credentials: "include",
@@ -166,6 +202,9 @@ class SurAuthService implements AuthProvider {
     countryCode: string,
     rawPhone: string
   ): Promise<User> {
+    if (isStandaloneNative()) {
+      return localStore.updatePhone(token, countryCode, rawPhone);
+    }
     const res = await fetch(apiUrl("/api/me/phone"), {
       method: "PATCH",
       credentials: "include",
@@ -188,6 +227,9 @@ class SurAuthService implements AuthProvider {
     token: string,
     updates: Partial<NonNullable<User["preferences"]>>
   ): Promise<User> {
+    if (isStandaloneNative()) {
+      return localStore.updatePreferences(token, updates);
+    }
     const res = await fetch(apiUrl("/api/me/preferences"), {
       method: "PATCH",
       credentials: "include",
@@ -211,6 +253,9 @@ class SurAuthService implements AuthProvider {
     twoStepEnabled: boolean,
     pin?: string
   ): Promise<User> {
+    if (isStandaloneNative()) {
+      return localStore.updateSecurityPin(token, twoStepEnabled, pin);
+    }
     const res = await fetch(apiUrl("/api/me/security"), {
       method: "PATCH",
       credentials: "include",
@@ -230,6 +275,9 @@ class SurAuthService implements AuthProvider {
   }
 
   async getLinkedAccounts(token: string): Promise<User[]> {
+    if (isStandaloneNative()) {
+      return localStore.getLinkedAccounts(token);
+    }
     const res = await fetch(apiUrl("/api/auth/accounts"), {
       credentials: "include",
       headers: {
@@ -248,6 +296,11 @@ class SurAuthService implements AuthProvider {
     token: string,
     params: SignInParams
   ): Promise<AuthSession & { accounts: User[] }> {
+    if (isStandaloneNative()) {
+      const session = localStore.addLinkedAccount(token, params);
+      setStoredToken(session.token);
+      return session;
+    }
     const res = await fetch(apiUrl("/api/auth/add-account"), {
       method: "POST",
       credentials: "include",
@@ -270,6 +323,11 @@ class SurAuthService implements AuthProvider {
     token: string,
     targetUserId: string
   ): Promise<{ user: User; token: string }> {
+    if (isStandaloneNative()) {
+      const switched = localStore.switchLinkedAccount(token, targetUserId);
+      setStoredToken(switched.token);
+      return switched;
+    }
     const res = await fetch(apiUrl("/api/auth/switch"), {
       method: "POST",
       credentials: "include",

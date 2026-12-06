@@ -14,7 +14,8 @@ import type {
   UserFileItem,
   VoiceTranslationResult,
 } from "../types/chat";
-import { apiUrl, wsUrl } from "../utils/apiUrl";
+import { apiUrl, isStandaloneNative, wsUrl } from "../utils/apiUrl";
+import { localStore } from "./localStore";
 
 export interface RealtimeHandlers {
   onNewMessage?: (msg: Message) => void;
@@ -67,6 +68,9 @@ class SurDatabaseService {
   }
 
   async fetchContacts(token: string): Promise<ContactItem[]> {
+    if (isStandaloneNative()) {
+      return localStore.fetchContacts(token);
+    }
     const res = await fetch(apiUrl("/api/contacts"), {
       credentials: "include",
       headers: {
@@ -82,6 +86,9 @@ class SurDatabaseService {
   }
 
   async fetchDirectoryUsers(token: string): Promise<User[]> {
+    if (isStandaloneNative()) {
+      return localStore.fetchDirectoryUsers(token);
+    }
     const res = await fetch(apiUrl("/api/users/directory"), {
       credentials: "include",
       headers: {
@@ -97,6 +104,9 @@ class SurDatabaseService {
   }
 
   async searchUsersByPhone(token: string, phoneQuery: string): Promise<User[]> {
+    if (isStandaloneNative()) {
+      return localStore.searchUsersByPhone(token, phoneQuery);
+    }
     const res = await fetch(
       apiUrl(`/api/users/search?phone=${encodeURIComponent(phoneQuery)}`),
       {
@@ -112,6 +122,9 @@ class SurDatabaseService {
   }
 
   async addContact(token: string, contactUserId: string): Promise<User | null> {
+    if (isStandaloneNative()) {
+      return localStore.addContact(token, contactUserId);
+    }
     const res = await fetch(apiUrl("/api/contacts/add"), {
       method: "POST",
       credentials: "include",
@@ -126,6 +139,9 @@ class SurDatabaseService {
   }
 
   async fetchBlockedUsers(token: string): Promise<User[]> {
+    if (isStandaloneNative()) {
+      return localStore.fetchBlockedUsers(token);
+    }
     const res = await fetch(apiUrl("/api/contacts/blocked"), {
       credentials: "include",
       headers: {
@@ -141,6 +157,9 @@ class SurDatabaseService {
   }
 
   async blockUser(token: string, targetUserId: string): Promise<User[]> {
+    if (isStandaloneNative()) {
+      return localStore.blockUser(token, targetUserId);
+    }
     const res = await fetch(apiUrl("/api/contacts/block"), {
       method: "POST",
       credentials: "include",
@@ -155,6 +174,9 @@ class SurDatabaseService {
   }
 
   async unblockUser(token: string, targetUserId: string): Promise<User[]> {
+    if (isStandaloneNative()) {
+      return localStore.unblockUser(token, targetUserId);
+    }
     const res = await fetch(apiUrl("/api/contacts/unblock"), {
       method: "POST",
       credentials: "include",
@@ -171,6 +193,9 @@ class SurDatabaseService {
   async fetchUserFiles(
     token: string
   ): Promise<{ files: UserFileItem[]; storageBytes: number }> {
+    if (isStandaloneNative()) {
+      return localStore.fetchUserFiles(token);
+    }
     const res = await fetch(apiUrl("/api/files"), {
       credentials: "include",
       headers: {
@@ -188,6 +213,9 @@ class SurDatabaseService {
     token: string,
     messageId: string
   ): Promise<{ files: UserFileItem[]; storageBytes: number }> {
+    if (isStandaloneNative()) {
+      return localStore.deleteUserFile(token, messageId);
+    }
     const res = await fetch(apiUrl(`/api/files/${encodeURIComponent(messageId)}`), {
       method: "DELETE",
       credentials: "include",
@@ -207,6 +235,9 @@ class SurDatabaseService {
     name: string,
     memberIds: string[]
   ): Promise<{ id: string; name: string }> {
+    if (isStandaloneNative()) {
+      return localStore.createGroup(token, name, memberIds);
+    }
     const res = await fetch(apiUrl("/api/groups"), {
       method: "POST",
       credentials: "include",
@@ -225,6 +256,9 @@ class SurDatabaseService {
     groupId: string,
     memberIds: string[]
   ): Promise<{ group: { id: string; name: string; memberIds: string[] }; message: Message | null }> {
+    if (isStandaloneNative()) {
+      return localStore.addGroupMembers(token, groupId, memberIds);
+    }
     const res = await fetch(apiUrl(`/api/groups/${encodeURIComponent(groupId)}/members`), {
       method: "POST",
       credentials: "include",
@@ -238,6 +272,9 @@ class SurDatabaseService {
   }
 
   async fetchStatuses(token: string): Promise<StatusPost[]> {
+    if (isStandaloneNative()) {
+      return localStore.fetchStatuses(token);
+    }
     const res = await fetch(apiUrl("/api/statuses"), {
       credentials: "include",
       headers: {
@@ -271,6 +308,9 @@ class SurDatabaseService {
           allowShare: boolean;
         }
   ): Promise<StatusPost> {
+    if (isStandaloneNative()) {
+      return localStore.postStatus(token, payload);
+    }
     const body =
       typeof payload === "string"
         ? { type: "text", text: payload, privacy: "friends", allowShare: true }
@@ -289,6 +329,10 @@ class SurDatabaseService {
   }
 
   async deleteStatus(token: string, statusId: string): Promise<void> {
+    if (isStandaloneNative()) {
+      localStore.deleteStatus(token, statusId);
+      return;
+    }
     const res = await fetch(apiUrl(`/api/statuses/${encodeURIComponent(statusId)}`), {
       method: "DELETE",
       credentials: "include",
@@ -301,6 +345,9 @@ class SurDatabaseService {
   }
 
   async fetchMessages(token: string, peerId: string): Promise<Message[]> {
+    if (isStandaloneNative()) {
+      return localStore.fetchMessages(token, peerId);
+    }
     const res = await fetch(apiUrl(`/api/messages/${encodeURIComponent(peerId)}`), {
       credentials: "include",
       headers: {
@@ -326,6 +373,9 @@ class SurDatabaseService {
     mediaQuality?: MediaQuality;
     expiresAt?: number;
   }> {
+    if (isStandaloneNative()) {
+      return localStore.fetchMessageMedia(token, messageId);
+    }
     const res = await fetch(
       apiUrl(`/api/messages/item/${encodeURIComponent(messageId)}/media`),
       {
@@ -340,6 +390,10 @@ class SurDatabaseService {
   }
 
   async deleteMessage(token: string, messageId: string): Promise<void> {
+    if (isStandaloneNative()) {
+      localStore.deleteMessage(token, messageId);
+      return;
+    }
     const res = await fetch(apiUrl(`/api/messages/item/${encodeURIComponent(messageId)}`), {
       method: "DELETE",
       credentials: "include",
@@ -357,6 +411,9 @@ class SurDatabaseService {
     text: string,
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
+    if (isStandaloneNative()) {
+      return localStore.sendTextMessage(token, receiverId, text, options);
+    }
     const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
@@ -385,6 +442,17 @@ class SurDatabaseService {
     text?: string,
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
+    if (isStandaloneNative()) {
+      return localStore.sendVoiceMessage(
+        token,
+        receiverId,
+        audioBase64,
+        audioMimeType,
+        durationSec,
+        text,
+        options
+      );
+    }
     const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
@@ -422,6 +490,9 @@ class SurDatabaseService {
       forwarded?: boolean;
     }
   ): Promise<Message> {
+    if (isStandaloneNative()) {
+      return localStore.sendMediaMessage(token, receiverId, payload);
+    }
     const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
@@ -441,6 +512,9 @@ class SurDatabaseService {
     location: { lat: number; lng: number; label?: string },
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
+    if (isStandaloneNative()) {
+      return localStore.sendLocationMessage(token, receiverId, location, options);
+    }
     const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
@@ -467,6 +541,9 @@ class SurDatabaseService {
     sharedContact: { id: string; name: string; phone: string },
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
+    if (isStandaloneNative()) {
+      return localStore.sendContactMessage(token, receiverId, sharedContact, options);
+    }
     const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
@@ -492,6 +569,9 @@ class SurDatabaseService {
     receiverId: string,
     callType: "audio" | "video"
   ): Promise<Message> {
+    if (isStandaloneNative()) {
+      return localStore.sendMissedCallMessage(token, receiverId, callType);
+    }
     const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
@@ -511,6 +591,10 @@ class SurDatabaseService {
   }
 
   async clearChatHistory(token: string, peerId: string): Promise<void> {
+    if (isStandaloneNative()) {
+      localStore.clearChatHistory(token, peerId);
+      return;
+    }
     const res = await fetch(apiUrl(`/api/messages/${encodeURIComponent(peerId)}`), {
       method: "DELETE",
       credentials: "include",
@@ -528,6 +612,9 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     recentMessages?: string[]
   ): Promise<{ reply: string }> {
+    if (isStandaloneNative()) {
+      return localStore.askSurAi(prompt, targetLanguage);
+    }
     const res = await fetch(apiUrl("/api/chat-ai"), {
       method: "POST",
       credentials: "include",
@@ -538,6 +625,10 @@ class SurDatabaseService {
   }
 
   async markSeen(token: string, peerId: string): Promise<void> {
+    if (isStandaloneNative()) {
+      localStore.markSeen(token, peerId);
+      return;
+    }
     await fetch(apiUrl("/api/messages/seen"), {
       method: "POST",
       credentials: "include",
@@ -551,6 +642,9 @@ class SurDatabaseService {
     text: string,
     targetLanguage: LanguageCode
   ): Promise<TextTranslationResult> {
+    if (isStandaloneNative()) {
+      return localStore.translateText(text, targetLanguage);
+    }
     const res = await fetch(apiUrl("/api/translate/text"), {
       method: "POST",
       credentials: "include",
@@ -567,6 +661,9 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     includeAudio = true
   ): Promise<VoiceTranslationResult> {
+    if (isStandaloneNative()) {
+      return localStore.translateVoice(audioBase64, mimeType, targetLanguage);
+    }
     const res = await fetch(apiUrl("/api/translate/voice"), {
       method: "POST",
       credentials: "include",
@@ -581,6 +678,9 @@ class SurDatabaseService {
     text: string,
     targetLanguage: LanguageCode
   ): Promise<{ audioBase64: string; mimeType: string }> {
+    if (isStandaloneNative()) {
+      throw new Error("Connect a SUR server URL to enable AI speech playback.");
+    }
     const res = await fetch(apiUrl("/api/tts"), {
       method: "POST",
       credentials: "include",
@@ -594,6 +694,9 @@ class SurDatabaseService {
   }
 
   connectRealtime(token: string, handlers: RealtimeHandlers): () => void {
+    if (isStandaloneNative()) {
+      return () => {};
+    }
     let closed = false;
     let ws: WebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
