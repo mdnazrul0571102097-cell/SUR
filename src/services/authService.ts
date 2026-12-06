@@ -1,4 +1,28 @@
 import type { AuthSession, LanguageCode, User } from "../types/chat";
+import { apiUrl } from "../utils/apiUrl";
+
+const TOKEN_STORAGE_KEY = "sur_auth_token";
+
+function getStoredToken(): string | null {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_STORAGE_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function setStoredToken(token: string | null): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (token) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+}
 
 /**
  * Modular Authentication Layer (v1.0)
@@ -58,16 +82,25 @@ async function safeParseJson<T>(res: Response, fallbackError: string): Promise<T
 class SurAuthService implements AuthProvider {
   async restoreSession(): Promise<AuthSession | null> {
     try {
-      const res = await fetch("/api/auth/session", {
+      const savedToken = getStoredToken();
+      const res = await fetch(apiUrl("/api/auth/session"), {
         method: "GET",
         credentials: "include",
-        headers: { "X-Requested-With": "SUR-App" },
+        headers: {
+          "X-Requested-With": "SUR-App",
+          ...(savedToken ? { Authorization: `Bearer ${savedToken}` } : {}),
+        },
       });
       if (!res.ok) return null;
       const data = await safeParseJson<{ session?: AuthSession | null }>(
         res,
         "Session restore failed."
       );
+      if (data.session?.token) {
+        setStoredToken(data.session.token);
+      } else {
+        setStoredToken(null);
+      }
       return data.session || null;
     } catch {
       return null;
@@ -75,7 +108,7 @@ class SurAuthService implements AuthProvider {
   }
 
   async signInWithPhone(params: SignInParams): Promise<AuthSession> {
-    const res = await fetch("/api/auth/signin", {
+    const res = await fetch(apiUrl("/api/auth/signin"), {
       method: "POST",
       credentials: "include",
       headers: {
@@ -85,12 +118,15 @@ class SurAuthService implements AuthProvider {
       body: JSON.stringify(params),
     });
 
-    return safeParseJson<AuthSession>(res, "Sign-in failed.");
+    const session = await safeParseJson<AuthSession>(res, "Sign-in failed.");
+    setStoredToken(session.token);
+    return session;
   }
 
   async signOut(token?: string): Promise<void> {
+    setStoredToken(null);
     try {
-      await fetch("/api/auth/signout", {
+      await fetch(apiUrl("/api/auth/signout"), {
         method: "POST",
         credentials: "include",
         headers: {
@@ -107,7 +143,7 @@ class SurAuthService implements AuthProvider {
     token: string,
     updates: Partial<Pick<User, "name" | "status" | "avatar" | "preferredLanguage">>
   ): Promise<User> {
-    const res = await fetch("/api/me", {
+    const res = await fetch(apiUrl("/api/me"), {
       method: "PATCH",
       credentials: "include",
       headers: {
@@ -130,7 +166,7 @@ class SurAuthService implements AuthProvider {
     countryCode: string,
     rawPhone: string
   ): Promise<User> {
-    const res = await fetch("/api/me/phone", {
+    const res = await fetch(apiUrl("/api/me/phone"), {
       method: "PATCH",
       credentials: "include",
       headers: {
@@ -152,7 +188,7 @@ class SurAuthService implements AuthProvider {
     token: string,
     updates: Partial<NonNullable<User["preferences"]>>
   ): Promise<User> {
-    const res = await fetch("/api/me/preferences", {
+    const res = await fetch(apiUrl("/api/me/preferences"), {
       method: "PATCH",
       credentials: "include",
       headers: {
@@ -175,7 +211,7 @@ class SurAuthService implements AuthProvider {
     twoStepEnabled: boolean,
     pin?: string
   ): Promise<User> {
-    const res = await fetch("/api/me/security", {
+    const res = await fetch(apiUrl("/api/me/security"), {
       method: "PATCH",
       credentials: "include",
       headers: {
@@ -194,7 +230,7 @@ class SurAuthService implements AuthProvider {
   }
 
   async getLinkedAccounts(token: string): Promise<User[]> {
-    const res = await fetch("/api/auth/accounts", {
+    const res = await fetch(apiUrl("/api/auth/accounts"), {
       credentials: "include",
       headers: {
         "X-Requested-With": "SUR-App",
@@ -212,7 +248,7 @@ class SurAuthService implements AuthProvider {
     token: string,
     params: SignInParams
   ): Promise<AuthSession & { accounts: User[] }> {
-    const res = await fetch("/api/auth/add-account", {
+    const res = await fetch(apiUrl("/api/auth/add-account"), {
       method: "POST",
       credentials: "include",
       headers: {
@@ -222,17 +258,19 @@ class SurAuthService implements AuthProvider {
       },
       body: JSON.stringify(params),
     });
-    return safeParseJson<AuthSession & { accounts: User[] }>(
+    const session = await safeParseJson<AuthSession & { accounts: User[] }>(
       res,
       "Failed to add account."
     );
+    setStoredToken(session.token);
+    return session;
   }
 
   async switchLinkedAccount(
     token: string,
     targetUserId: string
   ): Promise<{ user: User; token: string }> {
-    const res = await fetch("/api/auth/switch", {
+    const res = await fetch(apiUrl("/api/auth/switch"), {
       method: "POST",
       credentials: "include",
       headers: {
@@ -242,10 +280,12 @@ class SurAuthService implements AuthProvider {
       },
       body: JSON.stringify({ targetUserId }),
     });
-    return safeParseJson<{ user: User; token: string }>(
+    const switched = await safeParseJson<{ user: User; token: string }>(
       res,
       "Failed to switch account."
     );
+    setStoredToken(switched.token);
+    return switched;
   }
 }
 

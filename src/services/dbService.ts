@@ -14,6 +14,7 @@ import type {
   UserFileItem,
   VoiceTranslationResult,
 } from "../types/chat";
+import { apiUrl, wsUrl } from "../utils/apiUrl";
 
 export interface RealtimeHandlers {
   onNewMessage?: (msg: Message) => void;
@@ -66,7 +67,7 @@ class SurDatabaseService {
   }
 
   async fetchContacts(token: string): Promise<ContactItem[]> {
-    const res = await fetch("/api/contacts", {
+    const res = await fetch(apiUrl("/api/contacts"), {
       credentials: "include",
       headers: {
         "X-Requested-With": "SUR-App",
@@ -81,7 +82,7 @@ class SurDatabaseService {
   }
 
   async fetchDirectoryUsers(token: string): Promise<User[]> {
-    const res = await fetch("/api/users/directory", {
+    const res = await fetch(apiUrl("/api/users/directory"), {
       credentials: "include",
       headers: {
         "X-Requested-With": "SUR-App",
@@ -97,7 +98,7 @@ class SurDatabaseService {
 
   async searchUsersByPhone(token: string, phoneQuery: string): Promise<User[]> {
     const res = await fetch(
-      `/api/users/search?phone=${encodeURIComponent(phoneQuery)}`,
+      apiUrl(`/api/users/search?phone=${encodeURIComponent(phoneQuery)}`),
       {
         credentials: "include",
         headers: {
@@ -111,7 +112,7 @@ class SurDatabaseService {
   }
 
   async addContact(token: string, contactUserId: string): Promise<User | null> {
-    const res = await fetch("/api/contacts/add", {
+    const res = await fetch(apiUrl("/api/contacts/add"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -125,7 +126,7 @@ class SurDatabaseService {
   }
 
   async fetchBlockedUsers(token: string): Promise<User[]> {
-    const res = await fetch("/api/contacts/blocked", {
+    const res = await fetch(apiUrl("/api/contacts/blocked"), {
       credentials: "include",
       headers: {
         "X-Requested-With": "SUR-App",
@@ -140,7 +141,7 @@ class SurDatabaseService {
   }
 
   async blockUser(token: string, targetUserId: string): Promise<User[]> {
-    const res = await fetch("/api/contacts/block", {
+    const res = await fetch(apiUrl("/api/contacts/block"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -154,7 +155,7 @@ class SurDatabaseService {
   }
 
   async unblockUser(token: string, targetUserId: string): Promise<User[]> {
-    const res = await fetch("/api/contacts/unblock", {
+    const res = await fetch(apiUrl("/api/contacts/unblock"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -170,7 +171,7 @@ class SurDatabaseService {
   async fetchUserFiles(
     token: string
   ): Promise<{ files: UserFileItem[]; storageBytes: number }> {
-    const res = await fetch("/api/files", {
+    const res = await fetch(apiUrl("/api/files"), {
       credentials: "include",
       headers: {
         "X-Requested-With": "SUR-App",
@@ -187,7 +188,7 @@ class SurDatabaseService {
     token: string,
     messageId: string
   ): Promise<{ files: UserFileItem[]; storageBytes: number }> {
-    const res = await fetch(`/api/files/${encodeURIComponent(messageId)}`, {
+    const res = await fetch(apiUrl(`/api/files/${encodeURIComponent(messageId)}`), {
       method: "DELETE",
       credentials: "include",
       headers: {
@@ -206,7 +207,7 @@ class SurDatabaseService {
     name: string,
     memberIds: string[]
   ): Promise<{ id: string; name: string }> {
-    const res = await fetch("/api/groups", {
+    const res = await fetch(apiUrl("/api/groups"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -224,7 +225,7 @@ class SurDatabaseService {
     groupId: string,
     memberIds: string[]
   ): Promise<{ group: { id: string; name: string; memberIds: string[] }; message: Message | null }> {
-    const res = await fetch(`/api/groups/${encodeURIComponent(groupId)}/members`, {
+    const res = await fetch(apiUrl(`/api/groups/${encodeURIComponent(groupId)}/members`), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -237,7 +238,7 @@ class SurDatabaseService {
   }
 
   async fetchStatuses(token: string): Promise<StatusPost[]> {
-    const res = await fetch("/api/statuses", {
+    const res = await fetch(apiUrl("/api/statuses"), {
       credentials: "include",
       headers: {
         "X-Requested-With": "SUR-App",
@@ -274,7 +275,7 @@ class SurDatabaseService {
       typeof payload === "string"
         ? { type: "text", text: payload, privacy: "friends", allowShare: true }
         : payload;
-    const res = await fetch("/api/statuses", {
+    const res = await fetch(apiUrl("/api/statuses"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -288,7 +289,7 @@ class SurDatabaseService {
   }
 
   async deleteStatus(token: string, statusId: string): Promise<void> {
-    const res = await fetch(`/api/statuses/${encodeURIComponent(statusId)}`, {
+    const res = await fetch(apiUrl(`/api/statuses/${encodeURIComponent(statusId)}`), {
       method: "DELETE",
       credentials: "include",
       headers: {
@@ -300,7 +301,7 @@ class SurDatabaseService {
   }
 
   async fetchMessages(token: string, peerId: string): Promise<Message[]> {
-    const res = await fetch(`/api/messages/${encodeURIComponent(peerId)}`, {
+    const res = await fetch(apiUrl(`/api/messages/${encodeURIComponent(peerId)}`), {
       credentials: "include",
       headers: {
         "X-Requested-With": "SUR-App",
@@ -326,7 +327,7 @@ class SurDatabaseService {
     expiresAt?: number;
   }> {
     const res = await fetch(
-      `/api/messages/item/${encodeURIComponent(messageId)}/media`,
+      apiUrl(`/api/messages/item/${encodeURIComponent(messageId)}/media`),
       {
         credentials: "include",
         headers: {
@@ -339,7 +340,7 @@ class SurDatabaseService {
   }
 
   async deleteMessage(token: string, messageId: string): Promise<void> {
-    const res = await fetch(`/api/messages/item/${encodeURIComponent(messageId)}`, {
+    const res = await fetch(apiUrl(`/api/messages/item/${encodeURIComponent(messageId)}`), {
       method: "DELETE",
       credentials: "include",
       headers: {
@@ -356,7 +357,7 @@ class SurDatabaseService {
     text: string,
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    const res = await fetch("/api/messages", {
+    const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -384,7 +385,7 @@ class SurDatabaseService {
     text?: string,
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    const res = await fetch("/api/messages", {
+    const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -421,7 +422,7 @@ class SurDatabaseService {
       forwarded?: boolean;
     }
   ): Promise<Message> {
-    const res = await fetch("/api/messages", {
+    const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -440,7 +441,7 @@ class SurDatabaseService {
     location: { lat: number; lng: number; label?: string },
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    const res = await fetch("/api/messages", {
+    const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -466,7 +467,7 @@ class SurDatabaseService {
     sharedContact: { id: string; name: string; phone: string },
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    const res = await fetch("/api/messages", {
+    const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -491,7 +492,7 @@ class SurDatabaseService {
     receiverId: string,
     callType: "audio" | "video"
   ): Promise<Message> {
-    const res = await fetch("/api/messages", {
+    const res = await fetch(apiUrl("/api/messages"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -510,7 +511,7 @@ class SurDatabaseService {
   }
 
   async clearChatHistory(token: string, peerId: string): Promise<void> {
-    const res = await fetch(`/api/messages/${encodeURIComponent(peerId)}`, {
+    const res = await fetch(apiUrl(`/api/messages/${encodeURIComponent(peerId)}`), {
       method: "DELETE",
       credentials: "include",
       headers: {
@@ -527,7 +528,7 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     recentMessages?: string[]
   ): Promise<{ reply: string }> {
-    const res = await fetch("/api/chat-ai", {
+    const res = await fetch(apiUrl("/api/chat-ai"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -537,7 +538,7 @@ class SurDatabaseService {
   }
 
   async markSeen(token: string, peerId: string): Promise<void> {
-    await fetch("/api/messages/seen", {
+    await fetch(apiUrl("/api/messages/seen"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -550,7 +551,7 @@ class SurDatabaseService {
     text: string,
     targetLanguage: LanguageCode
   ): Promise<TextTranslationResult> {
-    const res = await fetch("/api/translate/text", {
+    const res = await fetch(apiUrl("/api/translate/text"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -566,7 +567,7 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     includeAudio = true
   ): Promise<VoiceTranslationResult> {
-    const res = await fetch("/api/translate/voice", {
+    const res = await fetch(apiUrl("/api/translate/voice"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -580,7 +581,7 @@ class SurDatabaseService {
     text: string,
     targetLanguage: LanguageCode
   ): Promise<{ audioBase64: string; mimeType: string }> {
-    const res = await fetch("/api/tts", {
+    const res = await fetch(apiUrl("/api/tts"), {
       method: "POST",
       credentials: "include",
       headers: this.authHeaders(token),
@@ -601,9 +602,8 @@ class SurDatabaseService {
 
     const connect = () => {
       if (closed) return;
-      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${protocol}//${window.location.host}/ws?token=${encodeURIComponent(token)}`;
-      ws = new WebSocket(wsUrl);
+      const socketUrl = wsUrl(`/ws?token=${encodeURIComponent(token)}`);
+      ws = new WebSocket(socketUrl);
 
       ws.onopen = () => {
         retryDelay = 1000;

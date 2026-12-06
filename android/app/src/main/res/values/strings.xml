@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">SUR</string>
+    <string name="title_activity_main">SUR</string>
+    <string name="package_name">com.sur.messaging</string>
+    <string name="custom_url_scheme">com.sur.messaging</string>
+</resources>

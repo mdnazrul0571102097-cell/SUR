@@ -139,6 +139,31 @@ function isValidLanguage(lang: unknown): lang is LanguageCode {
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    const isCapacitorOrLocal =
+      origin === "https://localhost" ||
+      origin === "http://localhost" ||
+      origin === "capacitor://localhost" ||
+      (process.env.APP_URL && origin === process.env.APP_URL);
+    if (origin && isCapacitorOrLocal) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization, X-Requested-With"
+      );
+      res.setHeader(
+        "Access-Control-Allow-Methods",
+        "GET, POST, PATCH, DELETE, OPTIONS"
+      );
+      if (req.method === "OPTIONS") {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: "16mb" }));
 
   const server = http.createServer(app);
@@ -215,9 +240,14 @@ async function startServer() {
   // --- Auth Routes ---
   app.get("/api/auth/session", (req: Request, res: Response) => {
     const cookies = parseCookies(req);
-    const cookieToken = cookies[SESSION_COOKIE_NAME];
-    const userId = store.getUserIdBySessionToken(cookieToken);
-    if (!userId || !cookieToken) {
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      authHeader && authHeader.startsWith("Bearer ")
+        ? authHeader.slice(7).trim()
+        : undefined;
+    const activeToken = bearerToken || cookies[SESSION_COOKIE_NAME];
+    const userId = store.getUserIdBySessionToken(activeToken);
+    if (!userId || !activeToken) {
       res.json({ session: null });
       return;
     }
@@ -229,9 +259,9 @@ async function startServer() {
     }
     const deviceId = cookies[DEVICE_COOKIE_NAME] || crypto.randomBytes(24).toString("hex");
     store.linkAccountToDevice(deviceId, user.id);
-    setSessionCookie(res, cookieToken);
+    setSessionCookie(res, activeToken);
     setDeviceCookie(res, deviceId);
-    res.json({ session: { user: store.toPublicUser(user), token: cookieToken, isNew: false } });
+    res.json({ session: { user: store.toPublicUser(user), token: activeToken, isNew: false } });
   });
 
   app.post("/api/auth/signin", (req: Request, res: Response) => {
