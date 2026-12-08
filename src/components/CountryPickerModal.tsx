@@ -111,7 +111,7 @@ export function CountryPickerModal({
                   <span className="text-sm font-medium text-slate-700 tabular-nums" dir="ltr">
                     {country.dialCode}
                   </span>
-                  {isSelected && <Check className="w-4 h-4 text-blue-600" />}
+                  {isSelected && <Check className="w-4 h-4 text-[#0B84E8]" />}
                 </div>
               </button>
             );

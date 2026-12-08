@@ -1,0 +1,176 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Discoverable SUR user profile indexed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "phone": { "type": "string", "minLength": 4, "maxLength": 20, "pattern": "^\\+[1-9]\\d{3,16}$" },
+        "countryCode": { "type": "string", "minLength": 2, "maxLength": 6 },
+        "avatar": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "maxLength": 120 },
+        "preferredLanguage": { "type": "string", "enum": ["en", "bn", "ar", "ur", "hi", "es"] },
+        "online": { "type": "boolean" },
+        "createdAt": { "type": "number" },
+        "lastSeenAt": { "type": "number" }
+      },
+      "required": ["id", "name", "phone", "countryCode", "preferredLanguage", "createdAt", "lastSeenAt"]
+    },
+    "UserPrivateSettings": {
+      "title": "UserPrivateSettings",
+      "description": "Owner-only preferences and security PIN state.",
+      "type": "object",
+      "properties": {
+        "preferences": { "type": "object" },
+        "twoStepPin": { "type": "string", "maxLength": 12 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["preferences", "updatedAt"]
+    },
+    "UserContact": {
+      "title": "UserContact",
+      "description": "Saved SUR contact link owned by a user.",
+      "type": "object",
+      "properties": {
+        "contactUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "addedAt": { "type": "number" }
+      },
+      "required": ["contactUserId", "addedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Blocked contact reference owned by a user.",
+      "type": "object",
+      "properties": {
+        "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "blockedAt": { "type": "number" }
+      },
+      "required": ["targetUserId", "blockedAt"]
+    },
+    "GroupChat": {
+      "title": "GroupChat",
+      "description": "Group conversation metadata and member list.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "memberIds": { "type": "array" },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "name", "memberIds", "createdBy", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Conversation header linking participants and last message summary.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "isGroup": { "type": "boolean" },
+        "groupName": { "type": "string", "maxLength": 60 },
+        "lastMessage": { "type": "object" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "participantIds", "isGroup", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Individual message inside a conversation with optional Firebase Storage media URL.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "conversationId": { "type": "string", "minLength": 1, "maxLength": 260, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiverId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "maxLength": 60 },
+        "isGroup": { "type": "boolean" },
+        "type": { "type": "string", "enum": ["text", "voice", "image", "video", "file", "location", "contact", "missed_call"] },
+        "text": { "type": "string", "maxLength": 4000 },
+        "audioUrl": { "type": "string", "maxLength": 2048 },
+        "audioMimeType": { "type": "string", "maxLength": 120 },
+        "durationSec": { "type": "number" },
+        "mediaUrl": { "type": "string", "maxLength": 2048 },
+        "mediaStoragePath": { "type": "string", "maxLength": 512 },
+        "mediaMimeType": { "type": "string", "maxLength": 120 },
+        "mediaQuality": { "type": "string", "enum": ["normal", "hd"] },
+        "hasMedia": { "type": "boolean" },
+        "mediaExpired": { "type": "boolean" },
+        "expiresAt": { "type": "number" },
+        "fileName": { "type": "string", "maxLength": 260 },
+        "fileSize": { "type": "number" },
+        "location": { "type": "object" },
+        "sharedContact": { "type": "object" },
+        "callType": { "type": "string", "enum": ["audio", "video"] },
+        "replyTo": { "type": "object" },
+        "forwarded": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["sent", "delivered", "seen"] },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "conversationId", "senderId", "receiverId", "type", "text", "status", "createdAt"]
+    },
+    "StatusUpdate": {
+      "title": "StatusUpdate",
+      "description": "24-hour status story backed by Firebase Storage for media/voice.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "userAvatar": { "type": "string", "maxLength": 2048 },
+        "type": { "type": "string", "enum": ["text", "image", "video", "voice"] },
+        "text": { "type": "string", "maxLength": 300 },
+        "mood": { "type": "string", "maxLength": 40 },
+        "bgStyle": { "type": "string", "enum": ["ocean", "sunset", "emerald", "midnight", "violet"] },
+        "mediaUrl": { "type": "string", "maxLength": 2048 },
+        "mediaStoragePath": { "type": "string", "maxLength": 512 },
+        "mediaMimeType": { "type": "string", "maxLength": 120 },
+        "audioUrl": { "type": "string", "maxLength": 2048 },
+        "audioMimeType": { "type": "string", "maxLength": 120 },
+        "durationSec": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "privacy": { "type": "string", "enum": ["friends", "public"] },
+        "allowShare": { "type": "boolean" },
+        "createdAt": { "type": "number" },
+        "expiresAt": { "type": "number" }
+      },
+      "required": ["id", "userId", "userName", "type", "text", "privacy", "allowShare", "createdAt", "expiresAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "SUR user profile documents keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateSettings" },
+      "description": "Private user preferences and two-step verification settings."
+    },
+    "/users/{userId}/contacts/{contactUserId}": {
+      "schema": { "$ref": "#/entities/UserContact" },
+      "description": "User-saved SUR contacts."
+    },
+    "/users/{userId}/blocked/{targetUserId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "User blocklist."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/GroupChat" },
+      "description": "Group chat metadata and members."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Active conversation metadata for chats list and access control."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages inside a direct or group conversation."
+    },
+    "/statuses/{statusId}": {
+      "schema": { "$ref": "#/entities/StatusUpdate" },
+      "description": "24-hour SUR status updates."
+    }
+  }
+}

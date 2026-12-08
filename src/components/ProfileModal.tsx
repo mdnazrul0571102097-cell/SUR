@@ -8,6 +8,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Eye,
+  EyeOff,
   FileText,
   Folder,
   Globe,
@@ -19,6 +21,7 @@ import {
   LogOut,
   MessageSquare,
   Mic,
+  Music,
   Pause,
   Pencil,
   Phone,
@@ -31,7 +34,9 @@ import {
   UserCheck,
   UserX,
   Video,
+  Volume2,
   Wifi,
+  X,
 } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { CountryPickerModal } from "./CountryPickerModal";
@@ -45,7 +50,16 @@ import { authService } from "../services/authService";
 import { dbService } from "../services/dbService";
 import { COUNTRY_CODES, formatPhoneE164, isValidE164 } from "../utils/phone";
 import { useBackHandler } from "../utils/backNavigation";
+import {
+  RINGTONE_IDS,
+  playMessageSound,
+  playRingtonePreview,
+  triggerVibration,
+} from "../utils/sound";
+import { calculateRealCacheBytes, clearSurCache } from "../utils/storageCache";
 import type {
+  AutoDownloadMode,
+  CallRingtoneId,
   ChatBackgroundId,
   ChatFontSize,
   ContactItem,
@@ -69,7 +83,7 @@ interface ProfileModalProps {
   onUserUpdated: (user: User) => void;
   onSessionSwitched: (next: { user: User; token: string }) => void;
   onLogout: () => Promise<void> | void;
-  onClearStorageCache: () => void;
+  onClearStorageCache: () => Promise<void> | void;
 }
 
 type ProfileSubPage =
@@ -89,18 +103,35 @@ type ProfileSubPage =
 const DEFAULT_PREFS: UserPreferences = {
   soundEnabled: true,
   vibrationEnabled: true,
+  callSoundEnabled: true,
+  callRingtone: "sur_chime",
   chatBackground: "default",
   chatFontSize: "medium",
   weakNetworkMode: true,
+  autoDownloadMedia: "wifi",
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
   twoStepEnabled: false,
 };
 
-function formatBytes(bytes: number): string {
+function formatCacheSize(bytes: number | null): string {
+  if (bytes === null) return "0 KB";
+  if (bytes <= 0) return "0 KB";
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function maskPhoneNumber(phone: string, countryCode?: string): string {
+  const trimmed = phone.trim();
+  if (!trimmed) return "";
+  if (countryCode && trimmed.startsWith(countryCode)) {
+    const local = trimmed.slice(countryCode.length).trim();
+    const visible = local.slice(0, 2);
+    return `${countryCode} ${visible}•••• •••`;
+  }
+  const visible = trimmed.slice(0, Math.min(6, trimmed.length));
+  return `${visible}•••• •••`;
 }
 
 export function ProfileModal({
@@ -137,10 +168,16 @@ export function ProfileModal({
   );
   const [rawPhoneDraft, setRawPhoneDraft] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [showPhone, setShowPhone] = useState(false);
+  const [idCopied, setIdCopied] = useState(false);
 
-  // Settings / Storage state
-  const [storageBytes, setStorageBytes] = useState(0);
-  const [localCacheCleared, setLocalCacheCleared] = useState(false);
+  // Settings / Storage / Ringtone state
+  const [realCacheBytes, setRealCacheBytes] = useState<number | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [ringtonePickerOpen, setRingtonePickerOpen] = useState(false);
+  const [previewingRingtone, setPreviewingRingtone] = useState<CallRingtoneId | null>(null);
+  const stopPreviewRef = useRef<(() => void) | null>(null);
+  const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Security & Privacy state
   const [blockedUsers, setBlockedUsers] = useState<User[]>([]);
@@ -167,14 +204,36 @@ export function ProfileModal({
   const [savedMsg, setSavedMsg] = useState("");
   const [error, setError] = useState("");
 
+  const stopRingtonePreview = () => {
+    if (previewTimerRef.current) {
+      clearTimeout(previewTimerRef.current);
+      previewTimerRef.current = null;
+    }
+    if (stopPreviewRef.current) {
+      stopPreviewRef.current();
+      stopPreviewRef.current = null;
+    }
+    setPreviewingRingtone(null);
+  };
+
   useBackHandler(open, onClose, 30);
   useBackHandler(open && subPage !== "main", () => setSubPage("main"), 40);
+  useBackHandler(
+    open && ringtonePickerOpen,
+    () => {
+      stopRingtonePreview();
+      setRingtonePickerOpen(false);
+    },
+    48
+  );
   useBackHandler(open && addingAccount, () => setAddingAccount(false), 50);
   useBackHandler(open && pickerOpen, () => setPickerOpen(false), 60);
   useBackHandler(open && addAccPickerOpen, () => setAddAccPickerOpen(false), 65);
 
+  const wasOpenRef = useRef(false);
+
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setSubPage("main");
       setAvatarDraft(user.avatar);
       setNameDraft(user.name);
@@ -187,22 +246,37 @@ export function ProfileModal({
       setSavedMsg("");
       setPinDraft("");
       setAddingAccount(false);
-      setLocalCacheCleared(false);
-    } else if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
-      setPlayingFileId(null);
+      setRingtonePickerOpen(false);
+      setShowPhone(false);
+      setIdCopied(false);
+      stopRingtonePreview();
+    } else if (!open && wasOpenRef.current) {
+      stopRingtonePreview();
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+        setPlayingFileId(null);
+      }
     }
+    wasOpenRef.current = open;
   }, [open, user]);
 
   useEffect(() => {
     if (!open) return;
-    if (subPage === "settings" || subPage === "files") {
+    if (subPage !== "settings") {
+      stopRingtonePreview();
+      setRingtonePickerOpen(false);
+    }
+    if (subPage === "settings") {
+      calculateRealCacheBytes()
+        .then(setRealCacheBytes)
+        .catch(() => setRealCacheBytes(0));
+    }
+    if (subPage === "files") {
       dbService
         .fetchUserFiles(token)
         .then((res) => {
           setFiles(res.files);
-          setStorageBytes(res.storageBytes);
         })
         .catch(() => {});
     }
@@ -259,16 +333,19 @@ export function ProfileModal({
   const handleBack = () => {
     setError("");
     setSavedMsg("");
+    stopRingtonePreview();
+    if (ringtonePickerOpen) {
+      setRingtonePickerOpen(false);
+      return;
+    }
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current = null;
       setPlayingFileId(null);
     }
-    if (
-      subPage === "change_photo" ||
-      subPage === "change_name" ||
-      subPage === "change_number"
-    ) {
+    if (subPage === "change_photo") {
+      setSubPage("main");
+    } else if (subPage === "change_name" || subPage === "change_number") {
       setSubPage("profile_edit");
     } else if (subPage !== "main") {
       setSubPage("main");
@@ -279,20 +356,35 @@ export function ProfileModal({
 
   const updatePref = async (updates: Partial<UserPreferences>) => {
     setError("");
+    const optimisticUser: User = {
+      ...user,
+      preferences: {
+        ...prefs,
+        ...updates,
+      },
+    };
+    onUserUpdated(optimisticUser);
     try {
       const updated = await authService.updatePreferences(token, updates);
       onUserUpdated(updated);
       setSavedMsg(t.settings.savedSuccess);
       setTimeout(() => setSavedMsg(""), 1400);
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t.errors.generic);
+    } catch {
+      // Keep local preference active even offline or on restricted networks
+      setSavedMsg(t.settings.savedSuccess);
+      setTimeout(() => setSavedMsg(""), 1400);
     }
   };
 
   const handlePhotoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+    const allowedByMime = ["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(
+      file.type.toLowerCase()
+    );
+    const allowedByExt = /\.(png|jpe?g|webp)$/i.test(file.name);
+    if (!allowedByMime && !allowedByExt) {
       setError("Please choose a PNG, JPEG, or WebP photo.");
       return;
     }
@@ -305,7 +397,7 @@ export function ProfileModal({
     const img = new Image();
     img.onload = () => {
       try {
-        const size = 512;
+        const size = 320;
         const canvas = document.createElement("canvas");
         canvas.width = size;
         canvas.height = size;
@@ -321,7 +413,7 @@ export function ProfileModal({
             : Math.max(0, (img.height - minSide) / 2);
 
         ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
-        const cropped = canvas.toDataURL("image/jpeg", 0.86);
+        const cropped = canvas.toDataURL("image/jpeg", 0.8);
         setAvatarDraft(cropped);
       } catch {
         const reader = new FileReader();
@@ -347,7 +439,7 @@ export function ProfileModal({
     try {
       const updated = await authService.updateProfile(token, { avatar: avatarDraft });
       onUserUpdated(updated);
-      setSubPage("profile_edit");
+      setSubPage("main");
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : t.errors.generic);
     } finally {
@@ -422,7 +514,6 @@ export function ProfileModal({
     try {
       const res = await dbService.deleteUserFile(token, messageId);
       setFiles(res.files);
-      setStorageBytes(res.storageBytes);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : t.errors.generic);
     }
@@ -459,7 +550,7 @@ export function ProfileModal({
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col">
       {/* SUR Blue Header */}
-      <header className="h-[56px] px-3 bg-[#0066D6] text-white flex items-center gap-2 shrink-0 pt-safe">
+      <header className="h-[56px] px-3 bg-[#0B84E8] text-white flex items-center gap-2 shrink-0 pt-safe">
         <button
           type="button"
           onClick={handleBack}
@@ -473,10 +564,11 @@ export function ProfileModal({
         </h2>
       </header>
 
-      {/* Main Profile View (Only Photo/ID/Number + Right Arrow, followed directly by 7 lines) */}
+      {/* Main Profile View (Modern Grouped Cards) */}
       {subPage === "main" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-white pb-safe">
-          <div className="px-4 py-4 border-b border-slate-100">
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-4 pb-safe">
+          <div className="max-w-2xl mx-auto space-y-3.5">
+            {/* Profile Summary Card */}
             <div
               onClick={() => {
                 setError("");
@@ -491,132 +583,289 @@ export function ProfileModal({
                   setSubPage("profile_edit");
                 }
               }}
-              className="flex items-center justify-between gap-3 cursor-pointer rounded-2xl p-2 -mx-2 hover:bg-slate-50 active:bg-slate-100 transition-colors"
+              className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 active:bg-slate-100/70 transition-colors"
             >
               <div className="flex items-center gap-3.5 min-w-0">
-                <Avatar name={user.name} src={user.avatar} size="xl" />
+                <div className="relative shrink-0">
+                  <Avatar name={user.name} src={user.avatar} size="xl" />
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setAvatarDraft(user.avatar);
+                      setError("");
+                      setSavedMsg("");
+                      setSubPage("change_photo");
+                    }}
+                    aria-label={t.profilePage.changePhoto}
+                    className="absolute -bottom-0.5 -end-0.5 w-7 h-7 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] text-white flex items-center justify-center shadow-sm ring-2 ring-white transition-colors"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
                 <div className="min-w-0 space-y-1">
                   <div className="font-display font-bold text-[19px] text-slate-900 truncate">
                     {user.name}
                   </div>
-                  <div className="text-xs text-slate-500 tabular-nums truncate">
-                    {t.profilePage.userIdLabel}: {user.id}
+
+                  <div className="flex items-center gap-1 min-w-0">
+                    <span className="text-xs text-slate-500 tabular-nums truncate">
+                      {t.profilePage.userIdLabel}: {user.id}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        try {
+                          await navigator.clipboard.writeText(user.id);
+                          setIdCopied(true);
+                          setTimeout(() => setIdCopied(false), 1600);
+                        } catch {
+                          // Ignore clipboard restriction
+                        }
+                      }}
+                      aria-label="Copy User ID"
+                      className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors shrink-0"
+                    >
+                      {idCopied ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                   </div>
-                  <div
-                    className="text-sm font-medium text-[#0066D6] tabular-nums truncate"
-                    dir="ltr"
-                  >
-                    {user.phone}
+
+                  <div className="flex items-center gap-1.5 min-w-0" dir="ltr">
+                    <Phone className="w-3.5 h-3.5 text-[#0B84E8] shrink-0" />
+                    <span className="text-sm font-semibold text-[#154A9A] tabular-nums truncate">
+                      {showPhone
+                        ? user.phone
+                        : maskPhoneNumber(user.phone, user.countryCode)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowPhone((prev) => !prev);
+                      }}
+                      aria-label={showPhone ? "Hide phone number" : "Show phone number"}
+                      className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors shrink-0"
+                    >
+                      {showPhone ? (
+                        <Eye className="w-4 h-4" />
+                      ) : (
+                        <EyeOff className="w-4 h-4" />
+                      )}
+                    </button>
                   </div>
                 </div>
               </div>
               <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 rtl:rotate-180" />
             </div>
-          </div>
 
-          <div className="divide-y divide-slate-100">
-            {sevenMenuItems.map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => {
-                    setError("");
-                    setSavedMsg("");
-                    setSubPage(item.key);
-                  }}
-                  className="w-full min-h-[56px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0">
-                    <Icon
-                      className={`w-5 h-5 shrink-0 ${
-                        item.key === "logout_confirm" ? "text-rose-600" : "text-[#0066D6]"
-                      }`}
-                    />
-                    <span
-                      className={`text-[15px] font-medium truncate ${
-                        item.key === "logout_confirm" ? "text-rose-600" : "text-slate-900"
-                      }`}
-                    >
-                      {item.label}
-                    </span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
-                </button>
-              );
-            })}
+            {/* Card 2: Settings & Security */}
+            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs overflow-hidden divide-y divide-slate-100">
+              {sevenMenuItems.slice(0, 2).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setSavedMsg("");
+                      setSubPage(item.key);
+                    }}
+                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <Icon className="w-5 h-5 shrink-0 text-[#0B84E8]" />
+                      <span className="text-[15px] font-medium text-slate-900 truncate">
+                        {item.label}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Card 3: My Files & Share SUR */}
+            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs overflow-hidden divide-y divide-slate-100">
+              {sevenMenuItems.slice(2, 4).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setSavedMsg("");
+                      setSubPage(item.key);
+                    }}
+                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <Icon className="w-5 h-5 shrink-0 text-[#0B84E8]" />
+                      <span className="text-[15px] font-medium text-slate-900 truncate">
+                        {item.label}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Card 4: Switch Account & Help */}
+            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs overflow-hidden divide-y divide-slate-100">
+              {sevenMenuItems.slice(4, 6).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setSavedMsg("");
+                      setSubPage(item.key);
+                    }}
+                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <Icon className="w-5 h-5 shrink-0 text-[#0B84E8]" />
+                      <span className="text-[15px] font-medium text-slate-900 truncate">
+                        {item.label}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Card 5: Logout */}
+            <div className="bg-[#FDF2F2] rounded-2xl border border-rose-200/70 shadow-2xs overflow-hidden">
+              {sevenMenuItems.slice(6, 7).map((item) => {
+                const Icon = item.icon;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => {
+                      setError("");
+                      setSavedMsg("");
+                      setSubPage(item.key);
+                    }}
+                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-rose-50 active:bg-rose-100/70 transition-colors"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <Icon className="w-5 h-5 shrink-0 text-rose-600" />
+                      <span className="text-[15px] font-medium text-rose-600 truncate">
+                        {item.label}
+                      </span>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
+                  </button>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
 
-      {/* Inner Profile Options Page (opened via right arrow on Profile card) */}
+      {/* Inner Profile Options Page (opened via right arrow on Profile card; no Change Photo row) */}
       {subPage === "profile_edit" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-white pb-safe">
-          <div className="px-4 py-6 border-b border-slate-100 flex flex-col items-center text-center gap-2">
-            <Avatar name={user.name} src={user.avatar} size="xl" />
-            <div className="font-display font-bold text-lg text-slate-900 mt-1">
-              {user.name}
-            </div>
-            <div className="text-xs text-slate-500 tabular-nums">
-              {t.profilePage.userIdLabel}: {user.id}
-            </div>
-            <div className="text-sm font-medium text-[#0066D6] tabular-nums" dir="ltr">
-              {user.phone}
-            </div>
-          </div>
-
-          <div className="divide-y divide-slate-100">
-            <button
-              type="button"
-              onClick={() => {
-                setAvatarDraft(user.avatar);
-                setSubPage("change_photo");
-              }}
-              className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50"
-            >
-              <div className="flex items-center gap-3.5">
-                <Camera className="w-5 h-5 text-[#0066D6]" />
-                <span className="text-[15px] font-medium text-slate-900">
-                  {t.profilePage.changePhoto}
-                </span>
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-4 pb-safe">
+          <div className="max-w-2xl mx-auto space-y-3.5">
+            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs px-4 py-6 flex flex-col items-center text-center gap-2">
+              <Avatar name={user.name} src={user.avatar} size="xl" />
+              <div className="font-display font-bold text-lg text-slate-900 mt-1">
+                {user.name}
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-400 rtl:rotate-180" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setNameDraft(user.name);
-                setSubPage("change_name");
-              }}
-              className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50"
-            >
-              <div className="flex items-center gap-3.5">
-                <Pencil className="w-5 h-5 text-[#0066D6]" />
-                <span className="text-[15px] font-medium text-slate-900">
-                  {t.profilePage.changeName}
+              <div className="flex items-center justify-center gap-1">
+                <span className="text-xs text-slate-500 tabular-nums">
+                  {t.profilePage.userIdLabel}: {user.id}
                 </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(user.id);
+                      setIdCopied(true);
+                      setTimeout(() => setIdCopied(false), 1600);
+                    } catch {
+                      // Ignore
+                    }
+                  }}
+                  aria-label="Copy User ID"
+                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors"
+                >
+                  {idCopied ? (
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-400 rtl:rotate-180" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setRawPhoneDraft("");
-                setSubPage("change_number");
-              }}
-              className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50"
-            >
-              <div className="flex items-center gap-3.5">
-                <Phone className="w-5 h-5 text-[#0066D6]" />
-                <span className="text-[15px] font-medium text-slate-900">
-                  {t.profilePage.changeNumber}
+              <div className="flex items-center justify-center gap-1.5" dir="ltr">
+                <Phone className="w-3.5 h-3.5 text-[#0B84E8]" />
+                <span className="text-sm font-semibold text-[#154A9A] tabular-nums">
+                  {showPhone
+                    ? user.phone
+                    : maskPhoneNumber(user.phone, user.countryCode)}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setShowPhone((prev) => !prev)}
+                  aria-label={showPhone ? "Hide phone number" : "Show phone number"}
+                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors"
+                >
+                  {showPhone ? (
+                    <Eye className="w-4 h-4" />
+                  ) : (
+                    <EyeOff className="w-4 h-4" />
+                  )}
+                </button>
               </div>
-              <ChevronRight className="w-4 h-4 text-slate-400 rtl:rotate-180" />
-            </button>
+            </div>
+
+            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs overflow-hidden divide-y divide-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setNameDraft(user.name);
+                  setSubPage("change_name");
+                }}
+                className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition-colors"
+              >
+                <div className="flex items-center gap-3.5">
+                  <Pencil className="w-5 h-5 text-[#0B84E8]" />
+                  <span className="text-[15px] font-medium text-slate-900">
+                    {t.profilePage.changeName}
+                  </span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 rtl:rotate-180" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setRawPhoneDraft("");
+                  setSubPage("change_number");
+                }}
+                className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition-colors"
+              >
+                <div className="flex items-center gap-3.5">
+                  <Phone className="w-5 h-5 text-[#0B84E8]" />
+                  <span className="text-[15px] font-medium text-slate-900">
+                    {t.profilePage.changeNumber}
+                  </span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 rtl:rotate-180" />
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -633,7 +882,7 @@ export function ProfileModal({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               aria-label={t.profilePage.changePhoto}
-              className="absolute -bottom-1 -end-1 w-9 h-9 rounded-full bg-[#0066D6] text-white flex items-center justify-center shadow-md ring-2 ring-white"
+              className="absolute -bottom-1 -end-1 w-9 h-9 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shadow-md ring-2 ring-white"
             >
               <Camera className="w-4 h-4" />
             </button>
@@ -658,7 +907,7 @@ export function ProfileModal({
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[46px] rounded-xl bg-[#0066D6] hover:bg-[#0055B8] disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-60 text-white text-sm font-semibold"
           >
             {saving ? t.settings.saving : t.settings.saveChanges}
           </button>
@@ -680,14 +929,14 @@ export function ProfileModal({
               onChange={(e) => setNameDraft(e.target.value)}
               maxLength={60}
               autoFocus
-              className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0066D6]/20"
+              className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/20"
             />
           </div>
           {error && <p className="text-xs text-rose-600 font-medium">{error}</p>}
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[46px] rounded-xl bg-[#0066D6] hover:bg-[#0055B8] disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-60 text-white text-sm font-semibold"
           >
             {saving ? t.settings.saving : t.settings.saveChanges}
           </button>
@@ -725,14 +974,14 @@ export function ProfileModal({
               onChange={(e) => setRawPhoneDraft(e.target.value)}
               placeholder={country.example}
               autoFocus
-              className="flex-1 min-w-0 h-11.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0066D6]/20"
+              className="flex-1 min-w-0 h-11.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/20"
             />
           </div>
 
           {rawPhoneDraft.trim().length > 0 && (
             <div className="text-xs text-slate-500 space-y-0.5">
               {hadLeadingZero && (
-                <p className="text-[#0066D6] font-medium">{t.leadingZeroNotice}</p>
+                <p className="text-[#0B84E8] font-medium">{t.leadingZeroNotice}</p>
               )}
               <p>
                 {t.savedFormatLabel}:{" "}
@@ -747,7 +996,7 @@ export function ProfileModal({
           <button
             type="submit"
             disabled={saving || !numberReady}
-            className="w-full min-h-[46px] rounded-xl bg-[#0066D6] hover:bg-[#0055B8] disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-60 text-white text-sm font-semibold"
           >
             {saving ? t.settings.saving : t.settings.saveChanges}
           </button>
@@ -764,25 +1013,25 @@ export function ProfileModal({
         </form>
       )}
 
-      {/* 1. SETTINGS: Language, Notifications, Chats, Storage, Weak Network Mode */}
+      {/* 1. SETTINGS: App Language, Notifications & Ringtone, Chats, Storage, Weak Network & Auto-Download */}
       {subPage === "settings" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-4 space-y-4 pb-safe">
-          <div className="max-w-lg mx-auto space-y-4">
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-4 space-y-3.5 pb-safe">
+          <div className="max-w-2xl mx-auto space-y-3.5">
             {savedMsg && (
-              <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-1.5">
-                <Check className="w-4 h-4" />
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0" />
                 <span>{savedMsg}</span>
               </div>
             )}
             {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
 
-            {/* Language (6 languages) */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-4 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <Globe className="w-4 h-4 text-[#0066D6]" />
+            {/* 1. App Language (6 international languages with live switch + RTL support) */}
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 space-y-3">
+              <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900">
+                <Globe className="w-4 h-4 text-[#0B84E8] shrink-0" />
                 <span>{t.settings.interfaceLanguage}</span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {SUPPORTED_LANGUAGES.map((code) => {
                   const active = language === code;
                   return (
@@ -791,7 +1040,9 @@ export function ProfileModal({
                       type="button"
                       onClick={async () => {
                         onChangeLanguage(code);
-                        setSavedMsg(t.settings.savedSuccess);
+                        const nextSaved = TRANSLATIONS[code].settings.savedSuccess;
+                        setSavedMsg(nextSaved);
+                        setTimeout(() => setSavedMsg(""), 1400);
                         try {
                           const updated = await authService.updateProfile(token, {
                             preferredLanguage: code,
@@ -801,10 +1052,10 @@ export function ProfileModal({
                           // Switched locally immediately
                         }
                       }}
-                      className={`min-h-[44px] px-3 py-2 rounded-xl border text-start flex items-center justify-between transition-colors ${
+                      className={`min-h-[48px] px-3 py-2 rounded-xl border text-start flex items-center justify-between gap-2 transition-colors ${
                         active
-                          ? "bg-blue-50 border-[#0066D6] text-[#0066D6]"
-                          : "bg-slate-50 border-slate-200 text-slate-800 hover:bg-slate-100"
+                          ? "bg-blue-50/90 border-[#0B84E8] text-[#0B84E8]"
+                          : "bg-slate-50/80 border-slate-200/80 text-slate-800 hover:bg-slate-100"
                       }`}
                     >
                       <div className="min-w-0">
@@ -815,75 +1066,132 @@ export function ProfileModal({
                           {LANGUAGE_LABELS[code].english}
                         </div>
                       </div>
-                      {active && <Check className="w-4 h-4 shrink-0" />}
+                      {active && <Check className="w-4 h-4 shrink-0 text-[#0B84E8]" />}
                     </button>
                   );
                 })}
               </div>
             </section>
 
-            {/* Notifications (Sound & Vibration) */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-4 space-y-3">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <Bell className="w-4 h-4 text-[#0066D6]" />
+            {/* 2. Notifications (Message Sound, Vibration, Call Sound & Ringtone Picker) */}
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4">
+              <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900 pb-3">
+                <Bell className="w-4 h-4 text-[#0B84E8] shrink-0" />
                 <span>{s.notifications}</span>
               </div>
 
-              <div className="flex items-center justify-between py-1">
-                <span className="text-sm text-slate-800 font-medium">{s.messageSound}</span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={prefs.soundEnabled}
-                  onClick={() => updatePref({ soundEnabled: !prefs.soundEnabled })}
-                  className={`w-12 h-7 rounded-full p-0.5 transition-colors ${
-                    prefs.soundEnabled ? "bg-[#0066D6]" : "bg-slate-300"
-                  }`}
-                >
-                  <span
-                    className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
-                      prefs.soundEnabled ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0"
+              <div className="divide-y divide-slate-100">
+                <div className="py-3 flex items-center justify-between gap-3">
+                  <span className="text-sm text-slate-800 font-medium">{s.messageSound}</span>
+                  <button
+                    type="button"
+                    dir="ltr"
+                    role="switch"
+                    aria-checked={prefs.soundEnabled}
+                    onClick={() => {
+                      const next = !prefs.soundEnabled;
+                      if (next) playMessageSound(true);
+                      void updatePref({ soundEnabled: next });
+                    }}
+                    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
+                      prefs.soundEnabled ? "bg-[#0B84E8]" : "bg-slate-300"
                     }`}
-                  />
-                </button>
-              </div>
+                  >
+                    <span
+                      className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                        prefs.soundEnabled ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
 
-              <div className="flex items-center justify-between py-1 border-t border-slate-100 pt-3">
-                <span className="text-sm text-slate-800 font-medium">{s.vibration}</span>
+                <div className="py-3 flex items-center justify-between gap-3">
+                  <span className="text-sm text-slate-800 font-medium">{s.vibration}</span>
+                  <button
+                    type="button"
+                    dir="ltr"
+                    role="switch"
+                    aria-checked={prefs.vibrationEnabled}
+                    onClick={() => {
+                      const next = !prefs.vibrationEnabled;
+                      if (next) triggerVibration(true, 45);
+                      void updatePref({ vibrationEnabled: next });
+                    }}
+                    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
+                      prefs.vibrationEnabled ? "bg-[#0B84E8]" : "bg-slate-300"
+                    }`}
+                  >
+                    <span
+                      className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                        prefs.vibrationEnabled ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="py-3 flex items-center justify-between gap-3">
+                  <span className="text-sm text-slate-800 font-medium">{s.callSound}</span>
+                  <button
+                    type="button"
+                    dir="ltr"
+                    role="switch"
+                    aria-checked={prefs.callSoundEnabled !== false}
+                    onClick={() =>
+                      void updatePref({
+                        callSoundEnabled: prefs.callSoundEnabled === false,
+                      })
+                    }
+                    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
+                      prefs.callSoundEnabled !== false ? "bg-[#0B84E8]" : "bg-slate-300"
+                    }`}
+                  >
+                    <span
+                      className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                        prefs.callSoundEnabled !== false ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  role="switch"
-                  aria-checked={prefs.vibrationEnabled}
-                  onClick={() => updatePref({ vibrationEnabled: !prefs.vibrationEnabled })}
-                  className={`w-12 h-7 rounded-full p-0.5 transition-colors ${
-                    prefs.vibrationEnabled ? "bg-[#0066D6]" : "bg-slate-300"
-                  }`}
+                  onClick={() => setRingtonePickerOpen(true)}
+                  className="w-full min-h-[48px] pt-3 pb-1 flex items-center justify-between gap-3 text-start hover:opacity-85 transition-opacity"
                 >
-                  <span
-                    className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
-                      prefs.vibrationEnabled ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0"
-                    }`}
-                  />
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Music className="w-4 h-4 text-[#0B84E8] shrink-0" />
+                    <span className="text-sm text-slate-800 font-medium truncate">
+                      {s.callRingtone}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0B84E8] shrink-0">
+                    <span>
+                      {s.ringtones[prefs.callRingtone || "sur_chime"]}
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-slate-400 rtl:rotate-180" />
+                  </div>
                 </button>
               </div>
             </section>
 
-            {/* Chats (Background & Font Size) */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-4 space-y-3.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <MessageSquare className="w-4 h-4 text-[#0066D6]" />
+            {/* 3. Chats (6 Eye-Comfortable Backgrounds & Live Font Size) */}
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 space-y-4">
+              <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900">
+                <MessageSquare className="w-4 h-4 text-[#0B84E8] shrink-0" />
                 <span>{s.chats}</span>
               </div>
 
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-slate-500">{s.chatBackground}</div>
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-3 gap-2">
                   {(
                     [
                       { id: "default", label: s.bgDefault, swatch: "#F5F7FB" },
                       { id: "soft_blue", label: s.bgSoftBlue, swatch: "#EBF3FF" },
                       { id: "cool_gray", label: s.bgCoolGray, swatch: "#ECEFF4" },
                       { id: "mint_tint", label: s.bgMintTint, swatch: "#ECFDF5" },
+                      { id: "warm_sand", label: s.bgWarmSand, swatch: "#FAF5EB" },
+                      { id: "soft_lavender", label: s.bgSoftLavender, swatch: "#F3F0FF" },
                     ] as Array<{ id: ChatBackgroundId; label: string; swatch: string }>
                   ).map((bg) => {
                     const active = prefs.chatBackground === bg.id;
@@ -891,15 +1199,15 @@ export function ProfileModal({
                       <button
                         key={bg.id}
                         type="button"
-                        onClick={() => updatePref({ chatBackground: bg.id })}
-                        className={`p-2 rounded-xl border text-center space-y-1.5 transition-colors ${
+                        onClick={() => void updatePref({ chatBackground: bg.id })}
+                        className={`min-h-[44px] p-2 rounded-xl border text-center space-y-1.5 transition-colors ${
                           active
-                            ? "border-[#0066D6] ring-2 ring-[#0066D6]/20"
-                            : "border-slate-200"
+                            ? "border-[#0B84E8] ring-2 ring-[#0B84E8]/20 bg-blue-50/30"
+                            : "border-slate-200/80 hover:bg-slate-50"
                         }`}
                       >
                         <div
-                          className="w-full h-7 rounded-lg border border-slate-200/70"
+                          className="w-full h-7 rounded-lg border border-slate-200/80"
                           style={{ backgroundColor: bg.swatch }}
                         />
                         <div className="text-[11px] font-medium text-slate-700 truncate">
@@ -911,7 +1219,7 @@ export function ProfileModal({
                 </div>
               </div>
 
-              <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="space-y-2.5 border-t border-slate-100 pt-3.5">
                 <div className="text-xs font-semibold text-slate-500">{s.fontSize}</div>
                 <div className="grid grid-cols-3 gap-2">
                   {(
@@ -926,11 +1234,11 @@ export function ProfileModal({
                       <button
                         key={fs.id}
                         type="button"
-                        onClick={() => updatePref({ chatFontSize: fs.id })}
-                        className={`min-h-[40px] rounded-xl border text-xs font-semibold transition-colors ${
+                        onClick={() => void updatePref({ chatFontSize: fs.id })}
+                        className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${
                           active
-                            ? "bg-[#0066D6] border-[#0066D6] text-white"
-                            : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                            ? "bg-[#0B84E8] border-[#0B84E8] text-white"
+                            : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
                         }`}
                       >
                         {fs.label}
@@ -938,65 +1246,223 @@ export function ProfileModal({
                     );
                   })}
                 </div>
+
+                {/* Live compact sample line reflecting selected chat background & font size */}
+                <div
+                  className="rounded-xl border border-slate-200/75 px-3.5 py-2.5 text-slate-800"
+                  style={{
+                    backgroundColor:
+                      prefs.chatBackground === "soft_blue"
+                        ? "#EBF3FF"
+                        : prefs.chatBackground === "cool_gray"
+                        ? "#ECEFF4"
+                        : prefs.chatBackground === "mint_tint"
+                        ? "#ECFDF5"
+                        : prefs.chatBackground === "warm_sand"
+                        ? "#FAF5EB"
+                        : prefs.chatBackground === "soft_lavender"
+                        ? "#F3F0FF"
+                        : "#F5F7FB",
+                  }}
+                >
+                  <p
+                    className={`bg-white inline-block px-3 py-1.5 rounded-xl border border-slate-200/70 leading-relaxed ${
+                      prefs.chatFontSize === "small"
+                        ? "text-[13.5px]"
+                        : prefs.chatFontSize === "large"
+                        ? "text-[17px]"
+                        : "text-[15px]"
+                    }`}
+                  >
+                    {s.fontPreviewSample}
+                  </p>
+                </div>
               </div>
             </section>
 
-            {/* Storage */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-4 flex items-center justify-between gap-3">
+            {/* 4. Storage (Real calculated cache size + actual cache clear) */}
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <HardDrive className="w-5 h-5 text-[#0066D6] shrink-0" />
+                <HardDrive className="w-5 h-5 text-[#0B84E8] shrink-0" />
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-slate-900">{s.storage}</div>
-                  <div className="text-xs text-slate-500 tabular-nums">
-                    {s.storageUsed}: {localCacheCleared ? "0 B" : formatBytes(storageBytes)}
+                  <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                    {s.storageUsed}: {formatCacheSize(realCacheBytes)}
                   </div>
                 </div>
               </div>
 
               <button
                 type="button"
-                onClick={() => {
-                  onClearStorageCache();
-                  setLocalCacheCleared(true);
-                  setSavedMsg(s.cacheCleared);
-                  setTimeout(() => setSavedMsg(""), 1600);
+                disabled={clearingCache}
+                onClick={async () => {
+                  const hadCache = (realCacheBytes ?? 0) > 0;
+                  setClearingCache(true);
+                  try {
+                    const remaining = await clearSurCache();
+                    await onClearStorageCache();
+                    setRealCacheBytes(remaining);
+                    setSavedMsg(hadCache ? s.cacheCleared : s.storageAlreadyClean);
+                    setTimeout(() => setSavedMsg(""), 1800);
+                  } finally {
+                    setClearingCache(false);
+                  }
                 }}
-                className="min-h-[38px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0066D6] text-xs font-bold shrink-0"
+                className="min-h-[42px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 active:bg-blue-200/70 text-[#0B84E8] text-xs font-bold shrink-0 disabled:opacity-50 transition-colors"
               >
                 {s.clearCache}
               </button>
             </section>
 
-            {/* Weak Network Mode */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-4 flex items-center justify-between gap-3">
-              <div className="flex items-start gap-3 min-w-0">
-                <Wifi className="w-5 h-5 text-[#0066D6] shrink-0 mt-0.5" />
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-slate-900">
-                    {s.weakNetworkMode}
+            {/* 5. Weak Network Mode & Auto-Download Media */}
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 space-y-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3 min-w-0">
+                  <Wifi className="w-5 h-5 text-[#0B84E8] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-900">
+                      {s.weakNetworkMode}
+                    </div>
+                    <p className="text-xs text-slate-500 leading-relaxed mt-0.5">
+                      {s.weakNetworkDesc}
+                    </p>
                   </div>
-                  <p className="text-xs text-slate-500 leading-relaxed mt-0.5">
-                    {s.weakNetworkDesc}
-                  </p>
+                </div>
+                <button
+                  type="button"
+                  dir="ltr"
+                  role="switch"
+                  aria-checked={prefs.weakNetworkMode}
+                  onClick={() =>
+                    void updatePref({ weakNetworkMode: !prefs.weakNetworkMode })
+                  }
+                  className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
+                    prefs.weakNetworkMode ? "bg-[#0B84E8]" : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                      prefs.weakNetworkMode ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="border-t border-slate-100 pt-3.5 space-y-2">
+                <div className="text-xs font-semibold text-slate-500">
+                  {s.autoDownloadMedia}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: "wifi", label: s.autoDownloadWifi },
+                      { id: "mobile", label: s.autoDownloadMobile },
+                      { id: "never", label: s.autoDownloadNever },
+                    ] as Array<{ id: AutoDownloadMode; label: string }>
+                  ).map((opt) => {
+                    const active = (prefs.autoDownloadMedia || "wifi") === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void updatePref({ autoDownloadMedia: opt.id })}
+                        className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
+                          active
+                            ? "bg-[#0B84E8] border-[#0B84E8] text-white"
+                            : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={prefs.weakNetworkMode}
-                onClick={() => updatePref({ weakNetworkMode: !prefs.weakNetworkMode })}
-                className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
-                  prefs.weakNetworkMode ? "bg-[#0066D6]" : "bg-slate-300"
-                }`}
-              >
-                <span
-                  className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
-                    prefs.weakNetworkMode ? "translate-x-5 rtl:-translate-x-5" : "translate-x-0"
-                  }`}
-                />
-              </button>
             </section>
           </div>
+
+          {/* Call Ringtone Picker Bottom Sheet / Modal */}
+          {ringtonePickerOpen && (
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => {
+                stopRingtonePreview();
+                setRingtonePickerOpen(false);
+              }}
+            >
+              <div
+                className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-xl overflow-hidden pb-safe"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-slate-900 truncate">
+                      {s.ringtonePickerTitle}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                      {s.ringtoneTapHint}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={() => {
+                      stopRingtonePreview();
+                      setRingtonePickerOpen(false);
+                    }}
+                    className="min-h-[40px] min-w-[40px] rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="divide-y divide-slate-100 p-2">
+                  {RINGTONE_IDS.map((rid) => {
+                    const selected = (prefs.callRingtone || "sur_chime") === rid;
+                    const playing = previewingRingtone === rid;
+                    return (
+                      <button
+                        key={rid}
+                        type="button"
+                        onClick={() => {
+                          stopRingtonePreview();
+                          setPreviewingRingtone(rid);
+                          stopPreviewRef.current = playRingtonePreview(rid);
+                          previewTimerRef.current = setTimeout(() => {
+                            setPreviewingRingtone(null);
+                          }, 1100);
+                          void updatePref({ callRingtone: rid });
+                        }}
+                        className={`w-full min-h-[50px] px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3 text-start transition-colors ${
+                          selected
+                            ? "bg-blue-50/80 text-[#0B84E8]"
+                            : "text-slate-800 hover:bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                              playing
+                                ? "bg-[#0B84E8] text-white"
+                                : selected
+                                ? "bg-blue-100 text-[#0B84E8]"
+                                : "bg-slate-100 text-slate-500"
+                            }`}
+                          >
+                            <Volume2 className="w-4 h-4" />
+                          </span>
+                          <span className="text-sm font-semibold truncate">
+                            {s.ringtones[rid]}
+                          </span>
+                        </div>
+                        {selected && <Check className="w-4 h-4 text-[#0B84E8] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1015,7 +1481,7 @@ export function ProfileModal({
             {/* Blocked Users */}
             <section className="bg-white rounded-2xl border border-slate-200/70 p-4 space-y-3">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <UserX className="w-4 h-4 text-[#0066D6]" />
+                <UserX className="w-4 h-4 text-[#0B84E8]" />
                 <span>{s.blockedUsers}</span>
               </div>
 
@@ -1045,7 +1511,7 @@ export function ProfileModal({
                           const list = await dbService.unblockUser(token, bu.id);
                           setBlockedUsers(list);
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#0066D6] text-white text-xs font-semibold shrink-0"
+                        className="min-h-[34px] px-3 rounded-lg bg-[#0B84E8] text-white text-xs font-semibold shrink-0"
                       >
                         {s.unblock}
                       </button>
@@ -1096,7 +1562,7 @@ export function ProfileModal({
                       onClick={() => updatePref({ lastSeenVisibility: opt.id })}
                       className={`min-h-[38px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
                         prefs.lastSeenVisibility === opt.id
-                          ? "bg-[#0066D6] border-[#0066D6] text-white"
+                          ? "bg-[#0B84E8] border-[#0B84E8] text-white"
                           : "bg-slate-50 border-slate-200 text-slate-700"
                       }`}
                     >
@@ -1122,7 +1588,7 @@ export function ProfileModal({
                       onClick={() => updatePref({ profilePhotoVisibility: opt.id })}
                       className={`min-h-[38px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
                         prefs.profilePhotoVisibility === opt.id
-                          ? "bg-[#0066D6] border-[#0066D6] text-white"
+                          ? "bg-[#0B84E8] border-[#0B84E8] text-white"
                           : "bg-slate-50 border-slate-200 text-slate-700"
                       }`}
                     >
@@ -1137,7 +1603,7 @@ export function ProfileModal({
             <section className="bg-white rounded-2xl border border-slate-200/70 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <KeyRound className="w-4 h-4 text-[#0066D6]" />
+                  <KeyRound className="w-4 h-4 text-[#0B84E8]" />
                   <span>{s.twoStep}</span>
                 </div>
                 <span
@@ -1184,7 +1650,7 @@ export function ProfileModal({
                 <button
                   type="submit"
                   disabled={pinDraft.length < 4}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#0066D6] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#0B84E8] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
                 >
                   {s.savePin}
                 </button>
@@ -1206,7 +1672,7 @@ export function ProfileModal({
 
             {/* End-to-End Encryption */}
             <section className="bg-blue-50/70 rounded-2xl border border-blue-100 p-4 flex items-start gap-3">
-              <Lock className="w-5 h-5 text-[#0066D6] shrink-0 mt-0.5" />
+              <Lock className="w-5 h-5 text-[#0B84E8] shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <div className="text-sm font-bold text-slate-900">{s.encryptionTitle}</div>
                 <p className="text-xs text-slate-700 leading-relaxed">{s.encryptionDesc}</p>
@@ -1237,7 +1703,7 @@ export function ProfileModal({
                   onClick={() => setFileTab(tab.id)}
                   className={`min-h-[48px] py-2 px-1 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold border-b-2 transition-colors ${
                     active
-                      ? "border-[#0066D6] text-[#0066D6]"
+                      ? "border-[#0B84E8] text-[#0B84E8]"
                       : "border-transparent text-slate-500 hover:text-slate-800"
                   }`}
                 >
@@ -1264,7 +1730,7 @@ export function ProfileModal({
                       <button
                         type="button"
                         onClick={() => handlePlayFile(item)}
-                        className="w-10 h-10 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0"
+                        className="w-10 h-10 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0"
                         aria-label="Play voice"
                       >
                         {playingFileId === item.id ? (
@@ -1274,7 +1740,7 @@ export function ProfileModal({
                         )}
                       </button>
                     ) : (
-                      <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#0066D6] flex items-center justify-center shrink-0">
+                      <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#0B84E8] flex items-center justify-center shrink-0">
                         <Folder className="w-5 h-5" />
                       </div>
                     )}
@@ -1284,7 +1750,7 @@ export function ProfileModal({
                         {item.title}
                       </div>
                       <div className="text-xs text-slate-500 truncate">
-                        {item.peerName} · {formatBytes(item.sizeBytes)} ·{" "}
+                        {item.peerName} · {formatCacheSize(item.sizeBytes)} ·{" "}
                         {new Date(item.createdAt).toLocaleDateString(locale, {
                           month: "short",
                           day: "numeric",
@@ -1313,7 +1779,7 @@ export function ProfileModal({
       {subPage === "share" && (
         <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-5 pb-safe">
           <div className="max-w-md mx-auto bg-white rounded-3xl border border-slate-200/80 p-6 text-center space-y-5">
-            <div className="w-14 h-14 rounded-2xl bg-[#0066D6] text-white flex items-center justify-center mx-auto">
+            <div className="w-14 h-14 rounded-2xl bg-[#0B84E8] text-white flex items-center justify-center mx-auto">
               <Share2 className="w-7 h-7" />
             </div>
 
@@ -1327,7 +1793,7 @@ export function ProfileModal({
             <button
               type="button"
               onClick={handleNativeShare}
-              className="w-full min-h-[46px] rounded-xl bg-[#0066D6] hover:bg-[#0055B8] text-white text-sm font-semibold flex items-center justify-center gap-2"
+              className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-sm font-semibold flex items-center justify-center gap-2"
             >
               <Share2 className="w-4 h-4" />
               <span>{shareCopied ? s.linkCopied : s.shareLinkButton}</span>
@@ -1346,7 +1812,7 @@ export function ProfileModal({
                 href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(appShareUrl)}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] px-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0066D6] text-xs font-semibold flex items-center justify-center"
+                className="min-h-[44px] px-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0B84E8] text-xs font-semibold flex items-center justify-center"
               >
                 {s.facebook}
               </a>
@@ -1365,7 +1831,7 @@ export function ProfileModal({
                 setShareCopied(true);
                 setTimeout(() => setShareCopied(false), 1800);
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0066D6]"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B84E8]"
             >
               <Copy className="w-3.5 h-3.5" />
               <span>{shareCopied ? s.linkCopied : s.copyLink}</span>
@@ -1380,7 +1846,7 @@ export function ProfileModal({
           <div className="max-w-md mx-auto space-y-4">
             {/* Active Account Card */}
             <div className="bg-white rounded-2xl border border-blue-200 p-4 space-y-2">
-              <div className="text-[11px] font-bold text-[#0066D6] uppercase tracking-wide">
+              <div className="text-[11px] font-bold text-[#0B84E8] uppercase tracking-wide">
                 {s.currentAccount}
               </div>
               <div className="flex items-center justify-between gap-3">
@@ -1395,7 +1861,7 @@ export function ProfileModal({
                     </div>
                   </div>
                 </div>
-                <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-[#0066D6] text-xs font-bold shrink-0">
+                <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-[#0B84E8] text-xs font-bold shrink-0">
                   {s.activeBadge}
                 </span>
               </div>
@@ -1442,7 +1908,7 @@ export function ProfileModal({
                       </div>
                     </div>
                     {isCurrent ? (
-                      <UserCheck className="w-4 h-4 text-[#0066D6] shrink-0" />
+                      <UserCheck className="w-4 h-4 text-[#0B84E8] shrink-0" />
                     ) : (
                       <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
                     )}
@@ -1461,7 +1927,7 @@ export function ProfileModal({
                   setAddAccPhone("");
                   setAddingAccount(true);
                 }}
-                className="w-full min-h-[46px] rounded-xl bg-[#0066D6] hover:bg-[#0055B8] text-white text-sm font-semibold flex items-center justify-center gap-2"
+                className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-sm font-semibold flex items-center justify-center gap-2"
               >
                 <Plus className="w-4 h-4" />
                 <span>{s.addAccount}</span>
@@ -1547,7 +2013,7 @@ export function ProfileModal({
                   <button
                     type="submit"
                     disabled={saving}
-                    className="min-h-[42px] rounded-xl bg-[#0066D6] text-white text-xs font-semibold disabled:opacity-50"
+                    className="min-h-[42px] rounded-xl bg-[#0B84E8] text-white text-xs font-semibold disabled:opacity-50"
                   >
                     {saving ? t.signingIn : s.addAccount}
                   </button>

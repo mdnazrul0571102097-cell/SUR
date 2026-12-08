@@ -1,12 +1,79 @@
-import type { AuthSession, LanguageCode, User } from "../types/chat";
-import { API_BASE_URL, apiUrl, enableLocalModeFallback, isStandaloneNative } from "../utils/apiUrl";
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  RecaptchaVerifier,
+  signInAnonymously,
+  signInWithEmailAndPassword,
+  signInWithPhoneNumber,
+  signOut as firebaseSignOut,
+  type ConfirmationResult,
+  type User as FirebaseUser,
+} from "firebase/auth";
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+} from "firebase/firestore";
+import type {
+  AuthSession,
+  LanguageCode,
+  User,
+  UserPreferences,
+} from "../types/chat";
+import { formatPhoneE164, isValidE164 } from "../utils/phone";
+import {
+  firebaseAuth,
+  firebaseDb,
+  handleFirestoreError,
+  OperationType,
+  testFirestoreConnection,
+} from "./firebaseClient";
+import { uploadBase64ToStorage } from "./firebaseMedia";
 import { localStore } from "./localStore";
 
 const TOKEN_STORAGE_KEY = "sur_auth_token";
+const DEVICE_ACCOUNTS_KEY = "sur_firebase_device_accounts_v1";
+const CACHED_USER_KEY = "sur_firebase_cached_user_v1";
+
+const DEFAULT_PREFERENCES: UserPreferences = {
+  soundEnabled: true,
+  vibrationEnabled: true,
+  callSoundEnabled: true,
+  callRingtone: "sur_chime",
+  chatBackground: "default",
+  chatFontSize: "medium",
+  weakNetworkMode: true,
+  autoDownloadMedia: "wifi",
+  lastSeenVisibility: "everyone",
+  profilePhotoVisibility: "everyone",
+  twoStepEnabled: false,
+  mutedConversationIds: [],
+  privacyConversationIds: [],
+};
+
+interface SavedAccountMeta {
+  id: string;
+  name: string;
+  phone: string;
+  countryCode: string;
+  avatar: string;
+  status: string;
+  preferredLanguage: LanguageCode;
+  createdAt: number;
+  lastSeenAt: number;
+}
 
 function getStoredToken(): string | null {
   try {
-    return typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_STORAGE_KEY) : null;
+    return typeof localStorage !== "undefined"
+      ? localStorage.getItem(TOKEN_STORAGE_KEY)
+      : null;
   } catch {
     return null;
   }
@@ -25,12 +92,138 @@ function setStoredToken(token: string | null): void {
   }
 }
 
-/**
- * Modular Authentication Layer (v1.0)
- *
- * Persists authenticated session via HttpOnly Partitioned cookie and restores it
- * automatically across page reloads and app updates without requiring repeated logins.
- */
+function getCachedUser(): User | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(CACHED_USER_KEY);
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+function setCachedUser(user: User | null): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (user) {
+      localStorage.setItem(CACHED_USER_KEY, JSON.stringify(user));
+    } else {
+      localStorage.removeItem(CACHED_USER_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function loadDeviceAccounts(): SavedAccountMeta[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(DEVICE_ACCOUNTS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as SavedAccountMeta[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveDeviceAccount(user: User): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    const list = loadDeviceAccounts().filter(
+      (u) => u.id !== user.id && u.phone !== user.phone
+    );
+    list.unshift({
+      id: user.id,
+      name: user.name,
+      phone: user.phone,
+      countryCode: user.countryCode,
+      avatar: user.avatar,
+      status: user.status,
+      preferredLanguage: user.preferredLanguage,
+      createdAt: user.createdAt,
+      lastSeenAt: user.lastSeenAt,
+    });
+    localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(list.slice(0, 8)));
+  } catch {
+    // Ignore
+  }
+}
+
+function phoneToInternalEmail(e164: string): string {
+  const digits = e164.replace(/\D/g, "");
+  return `u${digits}@phone.sur-app.internal`;
+}
+
+function phoneToInternalSecret(e164: string): string {
+  const digits = e164.replace(/\D/g, "");
+  return `SurAuth#${digits}!292c2`;
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || "";
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    code === "auth/network-request-failed" ||
+    msg.includes("network-request-failed") ||
+    msg.includes("the client is offline") ||
+    (typeof navigator !== "undefined" && navigator.onLine === false)
+  );
+}
+
+function waitForFirebaseAuthReady(): Promise<FirebaseUser | null> {
+  if (typeof firebaseAuth.authStateReady === "function") {
+    return firebaseAuth.authStateReady().then(() => firebaseAuth.currentUser);
+  }
+  return new Promise((resolve) => {
+    const unsubscribe = onAuthStateChanged(firebaseAuth, (user) => {
+      unsubscribe();
+      resolve(user);
+    });
+  });
+}
+
+async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
+  const userPath = `users/${uid}`;
+  let userSnap;
+  try {
+    userSnap = await getDoc(doc(firebaseDb, "users", uid));
+  } catch (err) {
+    if (isNetworkFailure(err)) {
+      const cached = getCachedUser();
+      if (cached && cached.id === uid) return cached;
+      return null;
+    }
+    handleFirestoreError(err, OperationType.GET, userPath);
+  }
+  if (!userSnap || !userSnap.exists()) return null;
+
+  const base = userSnap.data() as Omit<User, "preferences">;
+  let prefs: UserPreferences = { ...DEFAULT_PREFERENCES };
+  const settingsPath = `users/${uid}/private/settings`;
+  try {
+    const settingsSnap = await getDoc(
+      doc(firebaseDb, "users", uid, "private", "settings")
+    );
+    if (settingsSnap.exists()) {
+      const settingsData = settingsSnap.data() as {
+        preferences?: Partial<UserPreferences>;
+      };
+      prefs = {
+        ...DEFAULT_PREFERENCES,
+        ...(settingsData.preferences || {}),
+      };
+    }
+  } catch {
+    // Retain default preferences if settings doc is missing yet
+  }
+
+  return {
+    ...base,
+    avatar: base.avatar || "",
+    status: base.status || "Available on SUR",
+    preferences: prefs,
+  };
+}
 
 export interface SignInParams {
   name: string;
@@ -42,17 +235,27 @@ export interface SignInParams {
 export interface OtpChallengeHandle {
   verificationId: string;
   e164Phone: string;
+  confirmationResult?: ConfirmationResult;
 }
 
 export interface AuthProvider {
   restoreSession(): Promise<AuthSession | null>;
   signInWithPhone(params: SignInParams): Promise<AuthSession>;
   signOut(token?: string): Promise<void>;
-  requestPhoneOtp?(e164Phone: string): Promise<OtpChallengeHandle>;
-  verifyPhoneOtp?(handle: OtpChallengeHandle, code: string, name: string): Promise<AuthSession>;
+  requestPhoneOtp?(
+    e164Phone: string,
+    recaptchaContainerId?: string
+  ): Promise<OtpChallengeHandle>;
+  verifyPhoneOtp?(
+    handle: OtpChallengeHandle,
+    code: string,
+    name: string
+  ): Promise<AuthSession>;
   updateProfile(
     token: string,
-    updates: Partial<Pick<User, "name" | "status" | "avatar" | "preferredLanguage">>
+    updates: Partial<
+      Pick<User, "name" | "status" | "avatar" | "preferredLanguage">
+    >
   ): Promise<User>;
   updatePhone(
     token: string,
@@ -61,140 +264,365 @@ export interface AuthProvider {
   ): Promise<User>;
 }
 
-async function safeParseJson<T>(res: Response, fallbackError: string): Promise<T> {
-  const raw = await res.text();
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-  } catch {
-    throw new Error(
-      res.status >= 500
-        ? "Server is temporarily busy. Please try again."
-        : fallbackError
-    );
-  }
-  if (!res.ok) {
-    const errMsg = typeof parsed.error === "string" ? parsed.error : fallbackError;
-    throw new Error(errMsg);
-  }
-  return parsed as T;
-}
-
 class SurAuthService implements AuthProvider {
   async restoreSession(): Promise<AuthSession | null> {
+    testFirestoreConnection().catch(() => {});
     const savedToken = getStoredToken();
-    if (isStandaloneNative()) {
-      const restored = localStore.restoreSession(savedToken);
-      if (!restored) setStoredToken(null);
-      return restored;
-    }
+
     try {
-      const res = await fetch(apiUrl("/api/auth/session"), {
-        method: "GET",
-        credentials: "include",
-        headers: {
-          "X-Requested-With": "SUR-App",
-          ...(savedToken ? { Authorization: `Bearer ${savedToken}` } : {}),
-        },
-      });
-      if (!res.ok) return null;
-      const data = await safeParseJson<{ session?: AuthSession | null }>(
-        res,
-        "Session restore failed."
-      );
-      if (data.session?.token) {
-        setStoredToken(data.session.token);
-      } else {
-        setStoredToken(null);
+      const firebaseUser = await waitForFirebaseAuthReady();
+      if (firebaseUser) {
+        const profile = await fetchUserProfileWithSettings(firebaseUser.uid);
+        if (profile) {
+          const now = Date.now();
+          updateDoc(doc(firebaseDb, "users", firebaseUser.uid), {
+            online: true,
+            lastSeenAt: now,
+          }).catch(() => {});
+          const refreshed: User = { ...profile, online: true, lastSeenAt: now };
+          const token = await firebaseUser
+            .getIdToken()
+            .catch(() => firebaseUser.uid);
+          setStoredToken(token);
+          setCachedUser(refreshed);
+          saveDeviceAccount(refreshed);
+          return { user: refreshed, token, isNew: false };
+        }
       }
-      return data.session || null;
     } catch {
-      return null;
+      const cached = getCachedUser();
+      if (cached && savedToken && firebaseAuth.currentUser?.uid === cached.id) {
+        return { user: cached, token: savedToken, isNew: false };
+      }
     }
+
+    if (savedToken?.startsWith("local_tok_")) {
+      const restored = localStore.restoreSession(savedToken);
+      if (restored) return restored;
+    }
+    setStoredToken(null);
+    return null;
   }
 
+  /**
+   * Connects the user to Firebase Auth + Firestore without sending SIM SMS OTP yet
+   * (Phone SMS OTP will be enabled in the user's final step).
+   */
   async signInWithPhone(params: SignInParams): Promise<AuthSession> {
-    if (isStandaloneNative()) {
-      const session = localStore.signInWithPhone(params);
-      setStoredToken(session.token);
-      return session;
+    const cleanName = params.name.trim();
+    if (!cleanName || cleanName.length > 60) {
+      throw new Error("Please enter a valid display name.");
     }
+    const cleanCode = params.countryCode.trim();
+    if (!/^\+\d{1,4}$/.test(cleanCode)) {
+      throw new Error("Please select a valid country code.");
+    }
+    const { e164 } = formatPhoneE164(cleanCode, params.rawPhone);
+    if (!isValidE164(e164)) {
+      throw new Error("Please enter a valid phone number.");
+    }
+
+    const email = phoneToInternalEmail(e164);
+    const secret = phoneToInternalSecret(e164);
+
+    let firebaseUser: FirebaseUser;
     try {
-      const res = await fetch(apiUrl("/api/auth/signin"), {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Requested-With": "SUR-App",
-        },
-        body: JSON.stringify(params),
-      });
-
-      const contentType = res.headers.get("content-type") || "";
-      if (!API_BASE_URL && !contentType.includes("application/json") && res.status >= 400) {
-        enableLocalModeFallback();
-        const session = localStore.signInWithPhone(params);
-        setStoredToken(session.token);
-        return session;
+      try {
+        const cred = await signInWithEmailAndPassword(
+          firebaseAuth,
+          email,
+          secret
+        );
+        firebaseUser = cred.user;
+      } catch (signInErr: unknown) {
+        const code = (signInErr as { code?: string })?.code || "";
+        if (
+          code === "auth/user-not-found" ||
+          code === "auth/invalid-credential" ||
+          code === "auth/wrong-password"
+        ) {
+          try {
+            const created = await createUserWithEmailAndPassword(
+              firebaseAuth,
+              email,
+              secret
+            );
+            firebaseUser = created.user;
+          } catch (createErr: unknown) {
+            const createCode = (createErr as { code?: string })?.code || "";
+            if (
+              createCode === "auth/operation-not-allowed" ||
+              createCode === "auth/admin-restricted-operation"
+            ) {
+              const anon = await signInAnonymously(firebaseAuth);
+              firebaseUser = anon.user;
+            } else {
+              throw createErr;
+            }
+          }
+        } else if (
+          code === "auth/operation-not-allowed" ||
+          code === "auth/admin-restricted-operation"
+        ) {
+          const anon = await signInAnonymously(firebaseAuth);
+          firebaseUser = anon.user;
+        } else {
+          throw signInErr;
+        }
       }
-
-      const session = await safeParseJson<AuthSession>(res, "Sign-in failed.");
-      setStoredToken(session.token);
-      return session;
-    } catch (err) {
-      if (!API_BASE_URL && err instanceof TypeError) {
-        enableLocalModeFallback();
-        const session = localStore.signInWithPhone(params);
-        setStoredToken(session.token);
-        return session;
+    } catch (err: unknown) {
+      if (isNetworkFailure(err)) {
+        const offlineSession = localStore.signInWithPhone(params);
+        setStoredToken(offlineSession.token);
+        return offlineSession;
       }
-      throw err;
+      const code = (err as { code?: string })?.code || "";
+      if (code === "auth/configuration-not-found") {
+        throw new Error(
+          "Firebase Authentication is not enabled yet. Open Firebase Console (sur-292c2) → Authentication → click 'Get started' and enable Email/Password."
+        );
+      }
+      if (
+        code === "auth/operation-not-allowed" ||
+        code === "auth/admin-restricted-operation"
+      ) {
+        throw new Error(
+          "Please enable Email/Password or Anonymous sign-in in Firebase Console (sur-292c2 → Authentication → Sign-in method)."
+        );
+      }
+      throw err instanceof Error ? err : new Error("Sign-in failed.");
     }
+
+    const uid = firebaseUser.uid;
+    const now = Date.now();
+    const userRef = doc(firebaseDb, "users", uid);
+    const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+
+    let existingUser: User | null = null;
+    try {
+      existingUser = await fetchUserProfileWithSettings(uid);
+    } catch {
+      existingUser = null;
+    }
+
+    let isNew = false;
+    let finalUser: User;
+
+    if (existingUser) {
+      const nextLang = params.preferredLanguage || existingUser.preferredLanguage;
+      const updatePayload = {
+        name: cleanName.slice(0, 60),
+        phone: e164,
+        countryCode: cleanCode,
+        preferredLanguage: nextLang,
+        online: true,
+        lastSeenAt: now,
+      };
+      try {
+        await updateDoc(userRef, updatePayload);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      }
+      finalUser = {
+        ...existingUser,
+        ...updatePayload,
+      };
+    } else {
+      isNew = true;
+      const profileDoc = {
+        id: uid,
+        name: cleanName.slice(0, 60),
+        phone: e164,
+        countryCode: cleanCode,
+        avatar: "",
+        status: "Available on SUR",
+        preferredLanguage: params.preferredLanguage || ("en" as LanguageCode),
+        online: true,
+        createdAt: now,
+        lastSeenAt: now,
+      };
+      try {
+        await setDoc(userRef, profileDoc);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+      }
+      try {
+        await setDoc(settingsRef, {
+          preferences: { ...DEFAULT_PREFERENCES },
+          updatedAt: now,
+        });
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.WRITE,
+          `users/${uid}/private/settings`
+        );
+      }
+      finalUser = {
+        ...profileDoc,
+        preferences: { ...DEFAULT_PREFERENCES },
+      };
+    }
+
+    const token = await firebaseUser.getIdToken().catch(() => uid);
+    setStoredToken(token);
+    setCachedUser(finalUser);
+    saveDeviceAccount(finalUser);
+
+    return {
+      user: finalUser,
+      token,
+      isNew,
+    };
+  }
+
+  /**
+   * Prepared hook for the final step when real SIM SMS OTP is enabled in Firebase Console.
+   * Not invoked automatically during current sign-in.
+   */
+  async requestPhoneOtp(
+    e164Phone: string,
+    recaptchaContainerId = "sur-recaptcha-container"
+  ): Promise<OtpChallengeHandle> {
+    const verifier = new RecaptchaVerifier(firebaseAuth, recaptchaContainerId, {
+      size: "invisible",
+    });
+    const confirmationResult = await signInWithPhoneNumber(
+      firebaseAuth,
+      e164Phone,
+      verifier
+    );
+    return {
+      verificationId: confirmationResult.verificationId,
+      e164Phone,
+      confirmationResult,
+    };
+  }
+
+  async verifyPhoneOtp(
+    handle: OtpChallengeHandle,
+    code: string,
+    name: string
+  ): Promise<AuthSession> {
+    if (!handle.confirmationResult) {
+      throw new Error("OTP verification session is missing.");
+    }
+    const cred = await handle.confirmationResult.confirm(code);
+    const uid = cred.user.uid;
+    const now = Date.now();
+    const existing = await fetchUserProfileWithSettings(uid);
+    const user: User = existing || {
+      id: uid,
+      name: name.trim().slice(0, 60) || "SUR User",
+      phone: cred.user.phoneNumber || handle.e164Phone,
+      countryCode: handle.e164Phone.slice(0, 4),
+      avatar: "",
+      status: "Available on SUR",
+      preferredLanguage: "en",
+      online: true,
+      createdAt: now,
+      lastSeenAt: now,
+      preferences: { ...DEFAULT_PREFERENCES },
+    };
+    if (!existing) {
+      await setDoc(doc(firebaseDb, "users", uid), {
+        id: user.id,
+        name: user.name,
+        phone: user.phone,
+        countryCode: user.countryCode,
+        avatar: user.avatar,
+        status: user.status,
+        preferredLanguage: user.preferredLanguage,
+        online: true,
+        createdAt: user.createdAt,
+        lastSeenAt: user.lastSeenAt,
+      });
+      await setDoc(doc(firebaseDb, "users", uid, "private", "settings"), {
+        preferences: { ...DEFAULT_PREFERENCES },
+        updatedAt: now,
+      });
+    }
+    const token = await cred.user.getIdToken().catch(() => uid);
+    setStoredToken(token);
+    setCachedUser(user);
+    saveDeviceAccount(user);
+    return { user, token, isNew: !existing };
   }
 
   async signOut(token?: string): Promise<void> {
     setStoredToken(null);
-    if (isStandaloneNative()) {
+    setCachedUser(null);
+    if (token?.startsWith("local_tok_")) {
       localStore.signOut(token);
       return;
     }
-    try {
-      await fetch(apiUrl("/api/auth/signout"), {
-        method: "POST",
-        credentials: "include",
-        headers: {
-          "X-Requested-With": "SUR-App",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-      });
-    } catch {
-      // Clear client state even if offline
+    const uid = firebaseAuth.currentUser?.uid;
+    if (uid) {
+      updateDoc(doc(firebaseDb, "users", uid), {
+        online: false,
+        lastSeenAt: Date.now(),
+      }).catch(() => {});
     }
+    await firebaseSignOut(firebaseAuth).catch(() => {});
   }
 
   async updateProfile(
     token: string,
-    updates: Partial<Pick<User, "name" | "status" | "avatar" | "preferredLanguage">>
+    updates: Partial<
+      Pick<User, "name" | "status" | "avatar" | "preferredLanguage">
+    >
   ): Promise<User> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.updateProfile(token, updates);
     }
-    const res = await fetch(apiUrl("/api/me"), {
-      method: "PATCH",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(updates),
-    });
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
 
-    const data = await safeParseJson<{ user: User }>(
-      res,
-      "Failed to update profile."
-    );
-    return data.user;
+    const cleanUpdates: Record<string, unknown> = {
+      lastSeenAt: Date.now(),
+    };
+    if (typeof updates.name === "string" && updates.name.trim()) {
+      cleanUpdates.name = updates.name.trim().slice(0, 60);
+    }
+    if (typeof updates.status === "string") {
+      cleanUpdates.status =
+        updates.status.trim().slice(0, 120) || "Available on SUR";
+    }
+    if (updates.preferredLanguage) {
+      cleanUpdates.preferredLanguage = updates.preferredLanguage;
+    }
+    if (typeof updates.avatar === "string") {
+      if (updates.avatar.startsWith("data:")) {
+        const mimeMatch = /^data:([^;,]+);/i.exec(updates.avatar);
+        const detectedMime = mimeMatch?.[1] || "image/jpeg";
+        const ext = detectedMime.includes("png")
+          ? "png"
+          : detectedMime.includes("webp")
+          ? "webp"
+          : "jpg";
+        const storagePath = `avatars/${uid}/avatar_${Date.now()}.${ext}`;
+        const downloadUrl = await uploadBase64ToStorage(
+          storagePath,
+          updates.avatar,
+          detectedMime
+        );
+        cleanUpdates.avatar = downloadUrl;
+      } else {
+        cleanUpdates.avatar = updates.avatar.slice(0, 160000);
+      }
+    }
+
+    try {
+      await updateDoc(doc(firebaseDb, "users", uid), cleanUpdates);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+
+    const updated = await fetchUserProfileWithSettings(uid);
+    if (!updated) throw new Error("Failed to reload updated profile.");
+    setCachedUser(updated);
+    saveDeviceAccount(updated);
+    return updated;
   }
 
   async updatePhone(
@@ -202,50 +630,90 @@ class SurAuthService implements AuthProvider {
     countryCode: string,
     rawPhone: string
   ): Promise<User> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.updatePhone(token, countryCode, rawPhone);
     }
-    const res = await fetch(apiUrl("/api/me/phone"), {
-      method: "PATCH",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ countryCode, rawPhone }),
-    });
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
 
-    const data = await safeParseJson<{ user: User }>(
-      res,
-      "Failed to update phone number."
-    );
-    return data.user;
+    const { e164 } = formatPhoneE164(countryCode.trim(), rawPhone);
+    if (!isValidE164(e164)) {
+      throw new Error("Please enter a valid phone number.");
+    }
+
+    try {
+      const existingQ = query(
+        collection(firebaseDb, "users"),
+        where("phone", "==", e164),
+        limit(2)
+      );
+      const snap = await getDocs(existingQ);
+      const clash = snap.docs.find((d) => d.id !== uid);
+      if (clash) {
+        throw new Error(
+          "This phone number is already registered with another SUR account."
+        );
+      }
+      await updateDoc(doc(firebaseDb, "users", uid), {
+        countryCode: countryCode.trim(),
+        phone: e164,
+        lastSeenAt: Date.now(),
+      });
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        err.message.includes("already registered")
+      ) {
+        throw err;
+      }
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+
+    const updated = await fetchUserProfileWithSettings(uid);
+    if (!updated) throw new Error("Failed to update phone number.");
+    setCachedUser(updated);
+    saveDeviceAccount(updated);
+    return updated;
   }
 
   async updatePreferences(
     token: string,
     updates: Partial<NonNullable<User["preferences"]>>
   ): Promise<User> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.updatePreferences(token, updates);
     }
-    const res = await fetch(apiUrl("/api/me/preferences"), {
-      method: "PATCH",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(updates),
-    });
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
 
-    const data = await safeParseJson<{ user: User }>(
-      res,
-      "Failed to save preferences."
-    );
-    return data.user;
+    const current = await fetchUserProfileWithSettings(uid);
+    const mergedPrefs: UserPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(current?.preferences || {}),
+      ...updates,
+    };
+
+    try {
+      await setDoc(
+        doc(firebaseDb, "users", uid, "private", "settings"),
+        {
+          preferences: mergedPrefs,
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${uid}/private/settings`
+      );
+    }
+
+    const updated = await fetchUserProfileWithSettings(uid);
+    if (!updated) throw new Error("Failed to save preferences.");
+    setCachedUser(updated);
+    return updated;
   }
 
   async updateSecurityPin(
@@ -253,97 +721,128 @@ class SurAuthService implements AuthProvider {
     twoStepEnabled: boolean,
     pin?: string
   ): Promise<User> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.updateSecurityPin(token, twoStepEnabled, pin);
     }
-    const res = await fetch(apiUrl("/api/me/security"), {
-      method: "PATCH",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ twoStepEnabled, pin }),
-    });
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
 
-    const data = await safeParseJson<{ user: User }>(
-      res,
-      "Failed to update Two-Step Verification."
-    );
-    return data.user;
+    const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+    let existingPin = "";
+    let currentPrefs = { ...DEFAULT_PREFERENCES };
+    try {
+      const snap = await getDoc(settingsRef);
+      if (snap.exists()) {
+        const data = snap.data() as {
+          twoStepPin?: string;
+          preferences?: Partial<UserPreferences>;
+        };
+        existingPin = data.twoStepPin || "";
+        currentPrefs = {
+          ...DEFAULT_PREFERENCES,
+          ...(data.preferences || {}),
+        };
+      }
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.GET,
+        `users/${uid}/private/settings`
+      );
+    }
+
+    if (twoStepEnabled) {
+      if (pin && !/^\d{4,6}$/.test(pin.trim())) {
+        throw new Error("PIN must be 4 to 6 digits.");
+      }
+      if (!pin && !existingPin) {
+        throw new Error("Please enter a 4 to 6 digit PIN.");
+      }
+    }
+
+    const nextPrefs: UserPreferences = {
+      ...currentPrefs,
+      twoStepEnabled,
+    };
+
+    const payload: Record<string, unknown> = {
+      preferences: nextPrefs,
+      updatedAt: Date.now(),
+    };
+    if (pin) {
+      payload.twoStepPin = pin.trim();
+    } else if (existingPin) {
+      payload.twoStepPin = existingPin;
+    }
+
+    try {
+      await setDoc(settingsRef, payload, { merge: true });
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.UPDATE,
+        `users/${uid}/private/settings`
+      );
+    }
+
+    const updated = await fetchUserProfileWithSettings(uid);
+    if (!updated) throw new Error("Failed to update Two-Step Verification.");
+    setCachedUser(updated);
+    return updated;
   }
 
   async getLinkedAccounts(token: string): Promise<User[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.getLinkedAccounts(token);
     }
-    const res = await fetch(apiUrl("/api/auth/accounts"), {
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const data = await safeParseJson<{ accounts: User[] }>(
-      res,
-      "Failed to load accounts."
-    );
-    return data.accounts;
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
+    const current = await fetchUserProfileWithSettings(uid);
+    const saved = loadDeviceAccounts();
+    const byId = new Map<string, User>();
+    if (current) byId.set(current.id, current);
+    for (const item of saved) {
+      if (!byId.has(item.id)) {
+        byId.set(item.id, {
+          ...item,
+          preferences: { ...DEFAULT_PREFERENCES },
+        });
+      }
+    }
+    return Array.from(byId.values());
   }
 
   async addLinkedAccount(
     token: string,
     params: SignInParams
   ): Promise<AuthSession & { accounts: User[] }> {
-    if (isStandaloneNative()) {
-      const session = localStore.addLinkedAccount(token, params);
-      setStoredToken(session.token);
-      return session;
+    if (token.startsWith("local_tok_")) {
+      return localStore.addLinkedAccount(token, params);
     }
-    const res = await fetch(apiUrl("/api/auth/add-account"), {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(params),
-    });
-    const session = await safeParseJson<AuthSession & { accounts: User[] }>(
-      res,
-      "Failed to add account."
-    );
-    setStoredToken(session.token);
-    return session;
+    const session = await this.signInWithPhone(params);
+    const accounts = await this.getLinkedAccounts(session.token);
+    return { ...session, accounts };
   }
 
   async switchLinkedAccount(
     token: string,
     targetUserId: string
   ): Promise<{ user: User; token: string }> {
-    if (isStandaloneNative()) {
-      const switched = localStore.switchLinkedAccount(token, targetUserId);
-      setStoredToken(switched.token);
-      return switched;
+    if (token.startsWith("local_tok_")) {
+      return localStore.switchLinkedAccount(token, targetUserId);
     }
-    const res = await fetch(apiUrl("/api/auth/switch"), {
-      method: "POST",
-      credentials: "include",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ targetUserId }),
+    const saved = loadDeviceAccounts().find((a) => a.id === targetUserId);
+    if (!saved) {
+      throw new Error("Account not found on this device.");
+    }
+    const rawDigits = saved.phone.replace(saved.countryCode, "");
+    const switched = await this.signInWithPhone({
+      name: saved.name,
+      countryCode: saved.countryCode,
+      rawPhone: rawDigits || saved.phone,
+      preferredLanguage: saved.preferredLanguage,
     });
-    const switched = await safeParseJson<{ user: User; token: string }>(
-      res,
-      "Failed to switch account."
-    );
-    setStoredToken(switched.token);
-    return switched;
+    return { user: switched.user, token: switched.token };
   }
 }
 

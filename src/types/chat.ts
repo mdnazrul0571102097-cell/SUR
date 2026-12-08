@@ -17,17 +17,29 @@ export type ChatBackgroundId =
   | "soft_blue"
   | "cool_gray"
   | "mint_tint"
+  | "warm_sand"
+  | "soft_lavender"
   | "ocean_wave"
   | "soft_dots";
 export type ChatFontSize = "small" | "medium" | "large";
+export type CallRingtoneId =
+  | "sur_chime"
+  | "classic_ring"
+  | "soft_marimba"
+  | "crystal_bell"
+  | "gentle_pulse";
+export type AutoDownloadMode = "wifi" | "mobile" | "never";
 export type FileCategory = "photos" | "voice" | "videos" | "documents";
 
 export interface UserPreferences {
   soundEnabled: boolean;
   vibrationEnabled: boolean;
+  callSoundEnabled?: boolean;
+  callRingtone?: CallRingtoneId;
   chatBackground: ChatBackgroundId;
   chatFontSize: ChatFontSize;
   weakNetworkMode: boolean;
+  autoDownloadMedia?: AutoDownloadMode;
   lastSeenVisibility: PrivacyAudience;
   profilePhotoVisibility: PrivacyAudience;
   twoStepEnabled: boolean;
@@ -95,6 +107,7 @@ export interface Message {
   type: MessageType;
   text: string;
   audioBase64?: string;
+  audioUrl?: string;
   audioMimeType?: string;
   durationSec?: number;
   mediaBase64?: string;
@@ -150,8 +163,10 @@ export interface StatusPost {
   text: string;
   mood?: string;
   bgStyle?: StatusBgStyle;
+  mediaUrl?: string;
   mediaBase64?: string;
   mediaMimeType?: string;
+  audioUrl?: string;
   audioBase64?: string;
   audioMimeType?: string;
   durationSec?: number;

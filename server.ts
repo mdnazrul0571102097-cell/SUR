@@ -88,7 +88,35 @@ function isSafeCookieMutation(req: Request): boolean {
   return false;
 }
 
-function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+const firebaseTokenUidCache = new Map<string, { uid: string; expiresAt: number }>();
+
+async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
+  const cached = firebaseTokenUidCache.get(idToken);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.uid;
+  }
+  const apiKey = process.env.FIREBASE_WEB_API_KEY || "AIzaSyCvi1W9zAUeLtV0_C1kaTbfAGc1_DjhagM";
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { users?: Array<{ localId?: string }> };
+    const uid = data.users?.[0]?.localId;
+    if (!uid) return null;
+    firebaseTokenUidCache.set(idToken, { uid, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return uid;
+  } catch {
+    return null;
+  }
+}
+
+async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   const bearerToken =
     authHeader && authHeader.startsWith("Bearer ")
@@ -99,6 +127,13 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
     const userId = store.getUserIdBySessionToken(bearerToken);
     if (userId) {
       req.userId = userId;
+      req.sessionToken = bearerToken;
+      next();
+      return;
+    }
+    const firebaseUid = await verifyFirebaseIdToken(bearerToken);
+    if (firebaseUid) {
+      req.userId = firebaseUid;
       req.sessionToken = bearerToken;
       next();
       return;

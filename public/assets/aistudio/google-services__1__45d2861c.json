@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "973279948379",
+    "project_id": "sur-292c2",
+    "storage_bucket": "sur-292c2.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:973279948379:android:bb16bcd972b9272c7b597e",
+        "android_client_info": {
+          "package_name": "com.sahojtechnology.sur"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCvi1W9zAUeLtV0_C1kaTbfAGc1_DjhagM"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -18,6 +18,8 @@ import {
   subscribeRootBackToast,
   useBackHandler,
 } from "./utils/backNavigation";
+import { playMessageSound, triggerVibration } from "./utils/sound";
+import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import type {
   AuthSession,
   ContactItem,
@@ -27,7 +29,9 @@ import type {
   User,
 } from "./types/chat";
 
-const SUR_ICON_SRC = "/src/assets/images/sur_icon_v2_1796392950648.jpg";
+import surIconAsset from "./assets/images/sur_user_icon.png";
+
+const SUR_ICON_SRC = surIconAsset;
 
 const EXIT_PROMPT_BY_LANG: Record<LanguageCode, string> = {
   en: "Press back again to exit",
@@ -39,7 +43,14 @@ const EXIT_PROMPT_BY_LANG: Record<LanguageCode, string> = {
 };
 
 export default function App() {
-  const [language, setLanguage] = useState<LanguageCode>("en");
+  const [language, setLanguage] = useState<LanguageCode>(() => {
+    try {
+      const saved = localStorage.getItem(APP_LANGUAGE_STORAGE_KEY) as LanguageCode | null;
+      return saved && ["en", "bn", "ar", "ur", "hi", "es"].includes(saved) ? saved : "en";
+    } catch {
+      return "en";
+    }
+  });
   const [session, setSession] = useState<AuthSession | null>(null);
   const [restoringSession, setRestoringSession] = useState(true);
   const [activeTab, setActiveTab] = useState<TabKey>("chats");
@@ -80,41 +91,18 @@ export default function App() {
     if (peerId && prefs?.mutedConversationIds?.includes(peerId)) {
       return;
     }
-    if (prefs?.vibrationEnabled !== false && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
-      try {
-        navigator.vibrate(60);
-      } catch {
-        // Ignore vibration permission errors
-      }
-    }
-    if (prefs?.soundEnabled !== false && typeof window !== "undefined") {
-      try {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(660, ctx.currentTime);
-        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.08);
-        gain.gain.setValueAtTime(0.05, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.16);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.17);
-        osc.onended = () => {
-          ctx.close().catch(() => {});
-        };
-      } catch {
-        // Ignore autoplay restrictions
-      }
-    }
+    triggerVibration(prefs?.vibrationEnabled !== false, 60);
+    playMessageSound(prefs?.soundEnabled !== false);
   }, []);
 
   useEffect(() => {
     document.documentElement.lang = language;
     document.documentElement.dir = isRtlLanguage(language) ? "rtl" : "ltr";
+    try {
+      localStorage.setItem(APP_LANGUAGE_STORAGE_KEY, language);
+    } catch {
+      // Ignore storage quota errors
+    }
   }, [language]);
 
   useEffect(() => {
@@ -410,7 +398,7 @@ export default function App() {
           <img
             src={SUR_ICON_SRC}
             alt="SUR"
-            className="w-full h-full object-cover border-0 scale-[1.18]"
+            className="w-full h-full object-cover border-0"
           />
         </div>
       </div>
@@ -450,15 +438,15 @@ export default function App() {
           activeContact ? "hidden md:flex" : "flex"
         } w-full md:w-[375px] lg:w-[405px] shrink-0 flex-col bg-white md:border-e border-slate-200/80 h-full relative`}
       >
-        {/* Premium Blue SUR Header matching SUR logo dark-to-light gradient, bold white wordmark, face-centered white-bordered profile avatar, and subtle shadow */}
-        {activeTab !== "search" && (
+        {/* Premium Blue SUR Header on Chats tab only (hidden on Status & Search) */}
+        {activeTab === "chats" && (
           <header className="relative z-10 bg-[linear-gradient(180deg,#1B55C4_0%,#0873DA_52%,#03A0EB_100%)] shadow-[0_6px_18px_-2px_rgba(6,86,198,0.32)] pt-safe shrink-0">
-            <div className="px-4 py-3 flex items-center justify-between">
+            <div className="px-4 py-2 flex items-center justify-between">
               <button
                 type="button"
                 onClick={() => setActiveTab("chats")}
                 aria-label="SUR Home"
-                className="inline-flex items-center justify-center h-[54px] focus:outline-none shrink-0"
+                className="inline-flex items-center h-[46px] focus:outline-none shrink-0"
               >
                 <SurHeaderLogo />
               </button>
@@ -467,12 +455,12 @@ export default function App() {
                 type="button"
                 onClick={() => setProfileOpen(true)}
                 aria-label={session.user.name}
-                className="w-[54px] h-[54px] rounded-full overflow-hidden border-[3px] border-white shadow-[0_3px_12px_rgba(0,35,105,0.30)] active:scale-95 transition-transform focus:outline-none shrink-0 bg-white/15 flex items-center justify-center"
+                className="w-[46px] h-[46px] rounded-full overflow-hidden border-[2.5px] border-white shadow-[0_3px_12px_rgba(0,35,105,0.30)] active:scale-95 transition-transform focus:outline-none shrink-0 bg-white/15 flex items-center justify-center"
               >
                 <Avatar
                   name={session.user.name}
                   src={session.user.avatar}
-                  size="md"
+                  size="header"
                   imgClassName="object-[50%_30%] scale-[1.22]"
                 />
               </button>
@@ -499,6 +487,7 @@ export default function App() {
               currentUser={session.user}
               contacts={contacts}
               language={language}
+              lowDataMode={lowDataMode}
               onSelectUserChat={handleOpenChat}
               onMessageSent={(msg) => handleMessageSent(msg)}
             />
@@ -555,6 +544,7 @@ export default function App() {
             contacts={contacts}
             language={language}
             lowDataMode={lowDataMode}
+            autoDownloadMedia={session.user.preferences?.autoDownloadMedia}
             chatBackground={session.user.preferences?.chatBackground}
             chatFontSize={session.user.preferences?.chatFontSize}
             onBack={() => setActivePeerId(null)}
@@ -589,11 +579,11 @@ export default function App() {
           />
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-            <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-lg shadow-blue-600/15">
+            <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-lg shadow-[#0B84E8]/15">
               <img
                 src={SUR_ICON_SRC}
                 alt="SUR"
-                className="w-full h-full object-cover border-0 scale-[1.18]"
+                className="w-full h-full object-cover border-0"
               />
             </div>
             <div className="space-y-1.5 max-w-md">
@@ -626,6 +616,9 @@ export default function App() {
         callType={callState?.callType || "audio"}
         language={language}
         lowDataMode={lowDataMode}
+        callSoundEnabled={session.user.preferences?.callSoundEnabled ?? true}
+        callRingtone={session.user.preferences?.callRingtone ?? "sur_chime"}
+        vibrationEnabled={session.user.preferences?.vibrationEnabled ?? true}
         onClose={async (endedAsMissed) => {
           const currentCall = callState;
           setCallState(null);
@@ -671,12 +664,8 @@ export default function App() {
           setSession(null);
           setLanguage("en");
         }}
-        onClearStorageCache={() => {
-          try {
-            localStorage.removeItem("sur_outbound_translate_enabled");
-          } catch {
-            // Ignore
-          }
+        onClearStorageCache={async () => {
+          await clearSurCache();
           setMessagesByPeer({});
           if (activePeerId) {
             loadMessagesForPeer(session.token, activePeerId);

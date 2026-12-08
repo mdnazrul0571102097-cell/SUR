@@ -61,7 +61,15 @@ import {
   dataUrlToFile,
   type CompressedMediaResult,
 } from "../utils/mediaCompress";
+import {
+  hasDownloadedMediaOnDevice,
+  markMediaDownloadedOnDevice,
+  OUTBOUND_TRANSLATE_STORAGE_KEY,
+  sessionMediaCache,
+  shouldAutoDownloadMedia,
+} from "../utils/storageCache";
 import type {
+  AutoDownloadMode,
   ChatBackgroundId,
   ChatFontSize,
   ContactItem,
@@ -82,6 +90,7 @@ interface ChatRoomProps {
   contacts: ContactItem[];
   language: LanguageCode;
   lowDataMode: boolean;
+  autoDownloadMedia?: AutoDownloadMode;
   chatBackground?: ChatBackgroundId;
   chatFontSize?: ChatFontSize;
   onBack: () => void;
@@ -99,6 +108,8 @@ const CHAT_BG_CLASSES: Record<ChatBackgroundId, string> = {
   soft_blue: "bg-[#EBF3FF]",
   cool_gray: "bg-[#ECEFF4]",
   mint_tint: "bg-[#ECFDF5]",
+  warm_sand: "bg-[#FAF5EB]",
+  soft_lavender: "bg-[#F3F0FF]",
   ocean_wave: "bg-gradient-to-b from-[#EDF4FF] via-[#F5F8FE] to-[#E2EEFF]",
   soft_dots:
     "bg-[#F4F7FB] bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:18px_18px]",
@@ -159,8 +170,6 @@ interface PendingMediaUpload {
 
 type BottomTrayMode = "none" | "attachments" | "emoji" | "sur_ai";
 type MediaTabKey = "album" | "voice" | "files" | "links";
-
-const OUTBOUND_TRANSLATE_STORAGE_KEY = "sur_outbound_translate_enabled";
 
 function isSameDay(a: Date, b: Date): boolean {
   return (
@@ -223,39 +232,6 @@ function formatBytes(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-const DOWNLOADED_MEDIA_IDS_KEY = "sur_downloaded_media_ids_v1";
-const sessionMediaCache = new Map<string, string>();
-
-function readDownloadedMediaIdSet(): Set<string> {
-  try {
-    const raw = localStorage.getItem(DOWNLOADED_MEDIA_IDS_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.filter((x) => typeof x === "string")) : new Set();
-  } catch {
-    return new Set();
-  }
-}
-
-function hasDownloadedMediaOnDevice(messageId: string): boolean {
-  if (!messageId) return false;
-  if (sessionMediaCache.has(messageId)) return true;
-  return readDownloadedMediaIdSet().has(messageId);
-}
-
-function markMediaDownloadedOnDevice(messageId: string): void {
-  if (!messageId) return;
-  try {
-    const set = readDownloadedMediaIdSet();
-    if (set.has(messageId)) return;
-    set.add(messageId);
-    const trimmed = Array.from(set).slice(-300);
-    localStorage.setItem(DOWNLOADED_MEDIA_IDS_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
 export function ChatRoom({
   token,
   currentUser,
@@ -265,6 +241,7 @@ export function ChatRoom({
   contacts,
   language,
   lowDataMode,
+  autoDownloadMedia = "wifi",
   chatBackground = "default",
   chatFontSize = "medium",
   onBack,
@@ -544,9 +521,10 @@ export function ChatRoom({
       return;
     }
     stopAudioPlayback();
-    const src = base64.startsWith("data:")
-      ? base64
-      : `data:${mimeType};base64,${base64}`;
+    const src =
+      base64.startsWith("data:") || /^https?:\/\//i.test(base64)
+        ? base64
+        : `data:${mimeType};base64,${base64}`;
     const audio = new Audio(src);
     audioPlayerRef.current = audio;
     setPlayingAudioId(playKey);
@@ -656,8 +634,9 @@ export function ChatRoom({
     }
   };
 
-  // Automatically restore user's own sent photos/videos & previously downloaded media across chat reopens
+  // Load sent/cached media, or auto-download incoming media when Weak Network Mode is off and Auto-Download allows it
   useEffect(() => {
+    const allowIncomingAuto = shouldAutoDownloadMedia(lowDataMode, autoDownloadMedia);
     for (const m of messages) {
       if (m.type !== "image" && m.type !== "video") continue;
       if (m.mediaExpired || expiredMediaIds[m.id]) continue;
@@ -669,14 +648,18 @@ export function ChatRoom({
         continue;
       }
 
-      if (m.senderId === currentUser.id || hasDownloadedMediaOnDevice(m.id)) {
+      if (
+        m.senderId === currentUser.id ||
+        hasDownloadedMediaOnDevice(m.id) ||
+        allowIncomingAuto
+      ) {
         if (!inFlightMediaRef.current[m.id]) {
           ensureMediaDataUrl(m).catch(() => {});
         }
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messages, currentUser.id, expiredMediaIds]);
+  }, [messages, currentUser.id, expiredMediaIds, lowDataMode, autoDownloadMedia]);
 
   const handleDownloadMediaToDevice = async (m: Message) => {
     try {
@@ -1735,7 +1718,7 @@ export function ChatRoom({
   return (
     <div className={`relative flex flex-col h-full ${bgClass}`}>
       {/* Modern SUR Blue Header: Back | Photo + Name & Online/Last Seen | Audio Call -> Video Call -> 3-Dots */}
-      <header className="relative z-30 h-[60px] px-2.5 sm:px-4 bg-[#0066D6] text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs">
+      <header className="relative z-30 h-[60px] px-2.5 sm:px-4 bg-[#0B84E8] text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs">
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -1823,7 +1806,7 @@ export function ChatRoom({
                 }}
                 className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
               >
-                <Search className="w-4 h-4 text-[#0066D6]" />
+                <Search className="w-4 h-4 text-[#0B84E8]" />
                 <span>{t.chatRoom.menuSearch}</span>
               </button>
 
@@ -1836,7 +1819,7 @@ export function ChatRoom({
                 }}
                 className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
               >
-                <Images className="w-4 h-4 text-[#0066D6]" />
+                <Images className="w-4 h-4 text-[#0B84E8]" />
                 <span>{t.chatRoom.menuMedia}</span>
               </button>
 
@@ -1850,7 +1833,7 @@ export function ChatRoom({
                 }}
                 className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
               >
-                <UserPlus className="w-4 h-4 text-[#0066D6]" />
+                <UserPlus className="w-4 h-4 text-[#0B84E8]" />
                 <span>{t.chatRoom.menuAddMembers}</span>
               </button>
 
@@ -1861,14 +1844,14 @@ export function ChatRoom({
               >
                 <span className="flex items-center gap-3">
                   {isMuted ? (
-                    <Bell className="w-4 h-4 text-[#0066D6]" />
+                    <Bell className="w-4 h-4 text-[#0B84E8]" />
                   ) : (
-                    <BellOff className="w-4 h-4 text-[#0066D6]" />
+                    <BellOff className="w-4 h-4 text-[#0B84E8]" />
                   )}
                   <span>{isMuted ? t.chatRoom.menuUnmute : t.chatRoom.menuMute}</span>
                 </span>
                 {isMuted && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-[#0066D6]">
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-[#0B84E8]">
                     ON
                   </span>
                 )}
@@ -1882,7 +1865,7 @@ export function ChatRoom({
                 }}
                 className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
               >
-                <Palette className="w-4 h-4 text-[#0066D6]" />
+                <Palette className="w-4 h-4 text-[#0B84E8]" />
                 <span>{t.chatRoom.menuWallpaper}</span>
               </button>
 
@@ -1892,7 +1875,7 @@ export function ChatRoom({
                 className="w-full px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-3 hover:bg-slate-50 text-start"
               >
                 <span className="flex items-center gap-3">
-                  <ShieldCheck className="w-4 h-4 text-[#0066D6]" />
+                  <ShieldCheck className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.menuPrivacyChat}</span>
                 </span>
                 {isPrivacyChat && (
@@ -1920,7 +1903,7 @@ export function ChatRoom({
               <div className="px-4 py-2 space-y-2">
                 <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
                   <span className="flex items-center gap-1.5">
-                    <Languages className="w-3.5 h-3.5 text-[#0066D6]" />
+                    <Languages className="w-3.5 h-3.5 text-[#0B84E8]" />
                     <span>{t.chatRoom.translateTo}</span>
                   </span>
                   <button
@@ -1928,7 +1911,7 @@ export function ChatRoom({
                     onClick={toggleOutboundTranslate}
                     className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
                       outboundTranslateEnabled
-                        ? "bg-blue-50 text-[#0066D6]"
+                        ? "bg-blue-50 text-[#0B84E8]"
                         : "bg-slate-100 text-slate-500"
                     }`}
                   >
@@ -1943,7 +1926,7 @@ export function ChatRoom({
                       onClick={() => setTranslateTarget(code)}
                       className={`py-1 px-1.5 rounded-lg text-[11px] font-semibold truncate transition-colors ${
                         translateTarget === code
-                          ? "bg-[#0066D6] text-white"
+                          ? "bg-[#0B84E8] text-white"
                           : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                       }`}
                     >
@@ -2079,7 +2062,7 @@ export function ChatRoom({
               >
                 {currentSwipeDx > 8 && (
                   <div
-                    className="absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#0066D6] text-white flex items-center justify-center shadow-sm pointer-events-none"
+                    className="absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shadow-sm pointer-events-none"
                     style={{ opacity: Math.min(1, currentSwipeDx / 44) }}
                   >
                     <CornerUpLeft className="w-4 h-4" />
@@ -2102,8 +2085,8 @@ export function ChatRoom({
                         </span>
                       )}
                       {msg.replyTo && (
-                        <div className="rounded-xl bg-white/90 border-s-3 border-[#0066D6] px-2.5 py-1 text-[11px] text-slate-700 shadow-xs">
-                          <span className="font-semibold text-[#0066D6] block">
+                        <div className="rounded-xl bg-white/90 border-s-3 border-[#0B84E8] px-2.5 py-1 text-[11px] text-slate-700 shadow-xs">
+                          <span className="font-semibold text-[#0B84E8] block">
                             {msg.replyTo.senderName}
                           </span>
                           <span className="truncate block max-w-[200px]">
@@ -2115,6 +2098,19 @@ export function ChatRoom({
                   )}
 
                   {/* Tablet Round Voice Pill */}
+                  {msg.mediaExpired || expiredMediaIds[msg.id] ? (
+                    <div
+                      className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 flex items-center gap-2 border ${
+                        isMine
+                          ? "bg-[#DCEBFF]/70 border-[#C4DEFF] text-slate-600"
+                          : "bg-slate-100/90 border-slate-200 text-slate-600"
+                      }`}
+                    >
+                      <Clock className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span className="text-xs font-medium">{t.chatRoom.mediaExpired}</span>
+                    </div>
+                  ) : (
+                  <>
                   <div
                     className={`max-w-[85%] sm:max-w-[70%] rounded-full px-3 py-2 flex items-center gap-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.06)] transition-all ${
                       isMine
@@ -2124,16 +2120,18 @@ export function ChatRoom({
                   >
                     <button
                       type="button"
-                      onClick={() =>
-                        msg.audioBase64 &&
-                        playBase64Audio(
-                          `voice_${msg.id}`,
-                          msg.audioBase64,
-                          msg.audioMimeType || "audio/webm"
-                        )
-                      }
+                      onClick={() => {
+                        const playable = msg.audioBase64 || msg.audioUrl;
+                        if (playable) {
+                          playBase64Audio(
+                            `voice_${msg.id}`,
+                            playable,
+                            msg.audioMimeType || "audio/webm"
+                          );
+                        }
+                      }}
                       aria-label={t.chatRoom.voiceMessage}
-                      className="w-9 h-9 rounded-full bg-[#0066D6] hover:bg-[#0055B8] text-white flex items-center justify-center shrink-0 transition-colors"
+                      className="w-9 h-9 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] text-white flex items-center justify-center shrink-0 transition-colors"
                     >
                       {isVoicePlaying ? (
                         <Pause className="w-4 h-4" />
@@ -2150,10 +2148,10 @@ export function ChatRoom({
                           style={{ height: `${h}%` }}
                           className={`w-[3px] rounded-full transition-colors ${
                             isVoicePlaying
-                              ? "bg-[#0066D6] animate-pulse"
+                              ? "bg-[#0B84E8] animate-pulse"
                               : isMine
-                                ? "bg-[#0066D6]/55"
-                                : "bg-[#0066D6]/50"
+                                ? "bg-[#0B84E8]/55"
+                                : "bg-[#0B84E8]/50"
                           }`}
                         />
                       ))}
@@ -2168,9 +2166,9 @@ export function ChatRoom({
                       <span>{formatTime(msg.createdAt, locale)}</span>
                       {isMine &&
                         (msg.pendingSync ? (
-                          <Clock className="w-3 h-3 text-[#0066D6]/70" />
+                          <Clock className="w-3 h-3 text-[#0B84E8]/70" />
                         ) : msg.status === "seen" ? (
-                          <CheckCheck className="w-3.5 h-3.5 text-[#0066D6]" />
+                          <CheckCheck className="w-3.5 h-3.5 text-[#0B84E8]" />
                         ) : (
                           <Check className="w-3.5 h-3.5 text-slate-500" />
                         ))}
@@ -2183,7 +2181,7 @@ export function ChatRoom({
                       <button
                         type="button"
                         onClick={() => handleTranslateVoice(msg)}
-                        className="rounded-full bg-white/95 border border-slate-200/80 shadow-xs px-3 py-1 text-[11.5px] font-semibold text-[#0066D6] hover:bg-blue-50 inline-flex items-center gap-1.5 transition-colors"
+                        className="rounded-full bg-white/95 border border-slate-200/80 shadow-xs px-3 py-1 text-[11.5px] font-semibold text-[#0B84E8] hover:bg-blue-50 inline-flex items-center gap-1.5 transition-colors"
                       >
                         <Languages className="w-3 h-3" />
                         <span>{t.chatRoom.transcribedPill}</span>
@@ -2192,14 +2190,14 @@ export function ChatRoom({
                       hasTranscriptOrTr && (
                         <div className="rounded-2xl bg-white/95 border border-slate-200/80 shadow-xs px-3.5 py-2 text-xs text-slate-700 space-y-1">
                           <div className="flex items-center justify-between gap-3">
-                            <span className="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wide text-[#0066D6]">
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wide text-[#0B84E8]">
                               <Sparkles className="w-3 h-3" />
                               <span>{t.chatRoom.transcribedPill}</span>
                             </span>
                             <button
                               type="button"
                               onClick={() => handleTranslateVoice(msg)}
-                              className="text-[11px] font-semibold text-[#0066D6] hover:underline"
+                              className="text-[11px] font-semibold text-[#0B84E8] hover:underline"
                             >
                               {voiceTr?.visible
                                 ? t.chatRoom.hideTranslation
@@ -2217,7 +2215,7 @@ export function ChatRoom({
                             <div className="space-y-1">
                               {voiceTr.loading ? (
                                 <span className="inline-flex items-center gap-1.5 text-slate-500">
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0066D6]" />
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0B84E8]" />
                                   <span>{t.chatRoom.translatingVoice}</span>
                                 </span>
                               ) : voiceTr.error ? (
@@ -2240,7 +2238,7 @@ export function ChatRoom({
                                           voiceTr.result!.translatedAudioMimeType || "audio/wav"
                                         )
                                       }
-                                      className="mt-0.5 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-[#0066D6] text-[11px] font-semibold inline-flex items-center gap-1"
+                                      className="mt-0.5 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-[#0B84E8] text-[11px] font-semibold inline-flex items-center gap-1"
                                     >
                                       {playingAudioId === `voice_tr_${msg.id}` ? (
                                         <Pause className="w-3 h-3" />
@@ -2258,6 +2256,8 @@ export function ChatRoom({
                       )
                     )}
                   </div>
+                  </>
+                  )}
                 </div>
               </div>
             );
@@ -2292,7 +2292,7 @@ export function ChatRoom({
             >
               {currentSwipeDx > 8 && (
                 <div
-                  className="absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#0066D6] text-white flex items-center justify-center shadow-sm pointer-events-none"
+                  className="absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shadow-sm pointer-events-none"
                   style={{ opacity: Math.min(1, currentSwipeDx / 44) }}
                 >
                   <CornerUpLeft className="w-4 h-4" />
@@ -2319,18 +2319,18 @@ export function ChatRoom({
                   )}
 
                   {isGroup && !isMine && msg.senderName && (
-                    <div className="text-[11px] font-semibold text-[#0066D6] mb-0.5">
+                    <div className="text-[11px] font-semibold text-[#0B84E8] mb-0.5">
                       {msg.senderName}
                     </div>
                   )}
 
                   {msg.replyTo && (
                     <div
-                      className={`mb-1.5 rounded-lg border-s-3 border-[#0066D6] px-2.5 py-1.5 text-xs ${
+                      className={`mb-1.5 rounded-lg border-s-3 border-[#0B84E8] px-2.5 py-1.5 text-xs ${
                         isMine ? "bg-white/65" : "bg-slate-100/80"
                       }`}
                     >
-                      <div className="font-semibold text-[11px] text-[#0066D6] truncate">
+                      <div className="font-semibold text-[11px] text-[#0B84E8] truncate">
                         {msg.replyTo.senderName}
                       </div>
                       <div className="text-slate-700 text-[11.5px] truncate">
@@ -2351,7 +2351,7 @@ export function ChatRoom({
                       ) : !resolvedMediaSrc ? (
                         isDownloadingMedia || isMine || hasDownloadedMediaOnDevice(msg.id) ? (
                           <div className="min-w-[215px] w-full rounded-[9px] bg-white/85 border border-slate-200/80 p-3 flex items-center gap-3">
-                            <div className="w-11 h-11 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0 shadow-xs">
+                            <div className="w-11 h-11 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0 shadow-xs">
                               <Loader2 className="w-5 h-5 animate-spin" />
                             </div>
                             <div className="flex-1 min-w-0">
@@ -2377,7 +2377,7 @@ export function ChatRoom({
                             }
                             className="min-w-[215px] w-full rounded-[9px] bg-white/85 hover:bg-white border border-slate-200/80 p-3 flex items-center gap-3 text-start transition-colors"
                           >
-                            <div className="w-11 h-11 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0 shadow-xs">
+                            <div className="w-11 h-11 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0 shadow-xs">
                               <Download className="w-5 h-5" />
                             </div>
                             <div className="flex-1 min-w-0">
@@ -2385,7 +2385,7 @@ export function ChatRoom({
                                 <span className="text-xs font-bold text-slate-900 truncate">
                                   {t.chatRoom.tapToDownload}
                                 </span>
-                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#0066D6] text-[10px] font-bold uppercase shrink-0">
+                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#0B84E8] text-[10px] font-bold uppercase shrink-0">
                                   {msg.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal}
                                 </span>
                               </div>
@@ -2460,7 +2460,7 @@ export function ChatRoom({
 
                   {msg.type === "file" && msg.mediaBase64 && (
                   <div className="flex items-center gap-3 min-w-[200px]">
-                    <div className="w-10 h-10 rounded-[10px] bg-white/80 border border-slate-200/80 text-[#0066D6] flex items-center justify-center shrink-0">
+                    <div className="w-10 h-10 rounded-[10px] bg-white/80 border border-slate-200/80 text-[#0B84E8] flex items-center justify-center shrink-0">
                       <FileText className="w-5 h-5" />
                     </div>
                     <div className="flex-1 min-w-0">
@@ -2474,7 +2474,7 @@ export function ChatRoom({
                     <a
                       href={`data:${msg.mediaMimeType || "application/octet-stream"};base64,${msg.mediaBase64}`}
                       download={msg.fileName || "sur_file"}
-                      className="w-8 h-8 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0 hover:bg-[#0055B8]"
+                      className="w-8 h-8 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0 hover:bg-[#0873DA]"
                       aria-label={t.chatRoom.downloadFile}
                     >
                       <Download className="w-4 h-4" />
@@ -2501,7 +2501,7 @@ export function ChatRoom({
                       href={`https://maps.google.com/?q=${msg.location.lat},${msg.location.lng}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0066D6] hover:underline"
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B84E8] hover:underline"
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>{t.chatRoom.openMap}</span>
@@ -2524,7 +2524,7 @@ export function ChatRoom({
                       <button
                         type="button"
                         onClick={() => onOpenPeerChat(msg.sharedContact!.id)}
-                        className="px-2.5 py-1 rounded-lg bg-[#0066D6] text-white text-[11px] font-semibold shrink-0"
+                        className="px-2.5 py-1 rounded-lg bg-[#0B84E8] text-white text-[11px] font-semibold shrink-0"
                       >
                         {t.searchTab.addAndChat}
                       </button>
@@ -2548,7 +2548,7 @@ export function ChatRoom({
                       >
                         {textTr.loading ? (
                           <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0066D6]" />
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0B84E8]" />
                             <span>{t.chatRoom.translating}</span>
                           </span>
                         ) : textTr.error ? (
@@ -2565,7 +2565,7 @@ export function ChatRoom({
                               type="button"
                               onClick={() => handleListenTranslatedText(msg.id)}
                               disabled={textTr.audioLoading}
-                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-slate-200/80 text-[#0066D6] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-slate-200/80 text-[#0B84E8] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
                             >
                               {textTr.audioLoading ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2593,7 +2593,7 @@ export function ChatRoom({
                     <button
                       type="button"
                       onClick={() => handleTranslateText(msg)}
-                      className="inline-flex items-center gap-1 font-medium text-[#0066D6] hover:text-[#0055B8] transition-colors"
+                      className="inline-flex items-center gap-1 font-medium text-[#0B84E8] hover:text-[#0873DA] transition-colors"
                     >
                       <Languages className="w-3 h-3" />
                       <span>
@@ -2610,9 +2610,9 @@ export function ChatRoom({
                     <span>{formatTime(msg.createdAt, locale)}</span>
                     {isMine &&
                       (msg.pendingSync ? (
-                        <Clock className="w-3 h-3 text-[#0066D6]/70" aria-label={t.chatRoom.queued2g} />
+                        <Clock className="w-3 h-3 text-[#0B84E8]/70" aria-label={t.chatRoom.queued2g} />
                       ) : msg.status === "seen" ? (
-                        <CheckCheck className="w-3.5 h-3.5 text-[#0066D6]" />
+                        <CheckCheck className="w-3.5 h-3.5 text-[#0B84E8]" />
                       ) : msg.status === "delivered" ? (
                         <CheckCheck className="w-3.5 h-3.5 text-slate-500" />
                       ) : (
@@ -2698,8 +2698,8 @@ export function ChatRoom({
 
           {replyTo && (
             <div className="mb-2 px-3 py-2 rounded-2xl bg-white shadow-sm border border-blue-100 flex items-center justify-between gap-2">
-              <div className="border-s-3 border-[#0066D6] ps-2.5 min-w-0">
-                <div className="text-[11px] font-bold text-[#0066D6] truncate">
+              <div className="border-s-3 border-[#0B84E8] ps-2.5 min-w-0">
+                <div className="text-[11px] font-bold text-[#0B84E8] truncate">
                   {t.chatRoom.replyingTo} · {replyTo.senderName}
                 </div>
                 <div className="text-xs text-slate-600 truncate">{replyTo.text}</div>
@@ -2719,7 +2719,7 @@ export function ChatRoom({
           {sendMenuOpen && outboundTranslateEnabled && !recording && !pendingVoice && (
             <div className="mb-2.5 p-2.5 rounded-2xl bg-white shadow-lg border border-blue-100 space-y-1.5">
               <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold text-[#0066D6]">
+                <span className="text-xs font-semibold text-[#0B84E8]">
                   {t.chatRoom.translate}
                 </span>
                 <button
@@ -2738,7 +2738,7 @@ export function ChatRoom({
                     type="button"
                     disabled={translatingSend}
                     onClick={() => handleTranslateAndSendText(opt.code)}
-                    className="min-h-[36px] px-2 py-1 rounded-xl bg-slate-50 hover:bg-[#0066D6] hover:text-white border border-slate-200 text-slate-800 text-xs font-semibold transition-colors disabled:opacity-50"
+                    className="min-h-[36px] px-2 py-1 rounded-xl bg-slate-50 hover:bg-[#0B84E8] hover:text-white border border-slate-200 text-slate-800 text-xs font-semibold transition-colors disabled:opacity-50"
                   >
                     {opt.label}
                   </button>
@@ -2748,7 +2748,7 @@ export function ChatRoom({
           )}
 
           {translatingSend && (
-            <div className="mb-2 px-3 py-1.5 rounded-full bg-white shadow-sm text-[#0066D6] text-xs font-medium inline-flex items-center gap-2">
+            <div className="mb-2 px-3 py-1.5 rounded-full bg-white shadow-sm text-[#0B84E8] text-xs font-medium inline-flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
               <span>{t.chatRoom.translatingBeforeSend}</span>
             </div>
@@ -2766,7 +2766,7 @@ export function ChatRoom({
                       pendingVoice.mimeType
                     )
                   }
-                  className="w-9 h-9 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0"
+                  className="w-9 h-9 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0"
                   aria-label={t.chatRoom.voiceMessage}
                 >
                   {playingAudioId === "draft_voice_preview" ? (
@@ -2811,7 +2811,7 @@ export function ChatRoom({
                         ""
                       )
                     }
-                    className="min-h-[38px] px-2 py-1.5 rounded-xl bg-[#0066D6] hover:bg-[#0055B8] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                    className="min-h-[38px] px-2 py-1.5 rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-xs font-semibold transition-colors disabled:opacity-50"
                   >
                     {t.chatRoom.sendOriginalVoice}
                   </button>
@@ -2863,7 +2863,7 @@ export function ChatRoom({
               <button
                 type="button"
                 onClick={stopRecording}
-                className="h-9 px-4 rounded-full bg-[#0066D6] hover:bg-[#0055B8] text-white text-xs font-semibold flex items-center gap-1.5"
+                className="h-9 px-4 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Square className="w-3 h-3 fill-current" />
                 <span>{outboundTranslateEnabled ? "Next" : t.chatRoom.tapToStop}</span>
@@ -2883,7 +2883,7 @@ export function ChatRoom({
                   aria-label="Attachments"
                   className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                     trayMode === "attachments"
-                      ? "bg-blue-50 text-[#0066D6]"
+                      ? "bg-blue-50 text-[#0B84E8]"
                       : "text-slate-500 hover:bg-slate-100"
                   }`}
                 >
@@ -2924,7 +2924,7 @@ export function ChatRoom({
                     }
                   }}
                   placeholder={t.chatRoom.messagePlaceholder}
-                  className="flex-1 min-w-0 min-h-[36px] max-h-[120px] py-1.5 px-1 bg-transparent text-[15px] leading-5 text-slate-900 placeholder:text-slate-400 resize-none overflow-y-auto focus:outline-none"
+                  className={`flex-1 min-w-0 min-h-[36px] max-h-[120px] py-1.5 px-1 bg-transparent ${fontClass} leading-5 text-slate-900 placeholder:text-slate-400 resize-none overflow-y-auto focus:outline-none`}
                 />
 
                 {draft.trim().length > 0 && outboundTranslateEnabled && (
@@ -2935,8 +2935,8 @@ export function ChatRoom({
                     aria-label={t.chatRoom.translate}
                     className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                       sendMenuOpen
-                        ? "bg-[#0066D6] text-white"
-                        : "bg-blue-50 text-[#0066D6] hover:bg-blue-100"
+                        ? "bg-[#0B84E8] text-white"
+                        : "bg-blue-50 text-[#0B84E8] hover:bg-blue-100"
                     }`}
                   >
                     <Languages className="w-4 h-4" />
@@ -2951,7 +2951,7 @@ export function ChatRoom({
                   aria-label="Emoji"
                   className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                     trayMode === "emoji"
-                      ? "bg-blue-50 text-[#0066D6]"
+                      ? "bg-blue-50 text-[#0B84E8]"
                       : "text-slate-500 hover:bg-slate-100"
                   }`}
                 >
@@ -2965,7 +2965,7 @@ export function ChatRoom({
                   type="submit"
                   disabled={sending || translatingSend}
                   aria-label={t.chatRoom.send}
-                  className="w-12 h-12 rounded-full bg-[#0066D6] hover:bg-[#0055B8] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(0,102,214,0.34)] transition-all"
+                  className="w-12 h-12 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(11,132,232,0.28)] transition-all"
                 >
                   <Send className="w-5 h-5 rtl:rotate-180" />
                 </button>
@@ -2974,7 +2974,7 @@ export function ChatRoom({
                   type="button"
                   onClick={startRecording}
                   aria-label={t.chatRoom.recordVoice}
-                  className="w-12 h-12 rounded-full bg-[#0066D6] hover:bg-[#0055B8] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(0,102,214,0.34)] transition-all"
+                  className="w-12 h-12 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(11,132,232,0.28)] transition-all"
                 >
                   <Mic className="w-5 h-5" />
                 </button>
@@ -2992,7 +2992,7 @@ export function ChatRoom({
                   key: "gallery",
                   label: t.chatRoom.attachGallery,
                   icon: ImageIcon,
-                  tone: "bg-blue-50 text-[#0066D6]",
+                  tone: "bg-blue-50 text-[#0B84E8]",
                   badge: undefined,
                   onClick: () => galleryInputRef.current?.click(),
                 },
@@ -3040,7 +3040,7 @@ export function ChatRoom({
                   key: "sur_ai",
                   label: t.chatRoom.attachSurAi,
                   icon: Sparkles,
-                  tone: "bg-[#0066D6] text-white",
+                  tone: "bg-[#0B84E8] text-white",
                   badge: undefined,
                   onClick: () => {
                     setSurAiPrompt("");
@@ -3055,7 +3055,7 @@ export function ChatRoom({
                     : t.chatRoom.translateButtonOff,
                   icon: Languages,
                   tone: outboundTranslateEnabled
-                    ? "bg-[#0066D6] text-white"
+                    ? "bg-[#0B84E8] text-white"
                     : "bg-slate-100 text-slate-500",
                   badge: outboundTranslateEnabled ? "ON" : "OFF",
                   onClick: toggleOutboundTranslate,
@@ -3121,7 +3121,7 @@ export function ChatRoom({
         {trayMode === "sur_ai" && (
           <div className="bg-white border-t border-slate-200/80 px-4 py-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-[#0066D6]">
+              <div className="flex items-center gap-1.5 text-sm font-bold text-[#0B84E8]">
                 <Sparkles className="w-4 h-4" />
                 <span>{t.chatRoom.surAiTitle}</span>
               </div>
@@ -3147,7 +3147,7 @@ export function ChatRoom({
               <button
                 type="submit"
                 disabled={surAiLoading || !surAiPrompt.trim()}
-                className="h-10 px-3.5 rounded-xl bg-[#0066D6] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                className="h-10 px-3.5 rounded-xl bg-[#0B84E8] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
               >
                 {surAiLoading ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -3181,7 +3181,7 @@ export function ChatRoom({
                       setTrayMode("none");
                       await dispatchTextMessage(text);
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-[#0066D6] text-white text-xs font-semibold hover:bg-[#0055B8]"
+                    className="px-3 py-1.5 rounded-lg bg-[#0B84E8] text-white text-xs font-semibold hover:bg-[#0873DA]"
                   >
                     {t.chatRoom.surAiSendNow}
                   </button>
@@ -3197,7 +3197,7 @@ export function ChatRoom({
       {/* Media Viewer Modal (Album / Voice / Files / Links) */}
       {mediaModalOpen && (
         <div className="fixed inset-0 z-50 bg-white flex flex-col">
-          <header className="h-[56px] px-3 bg-[#0066D6] text-white flex items-center gap-2 shrink-0 pt-safe">
+          <header className="h-[56px] px-3 bg-[#0B84E8] text-white flex items-center gap-2 shrink-0 pt-safe">
             <button
               type="button"
               onClick={() => setMediaModalOpen(false)}
@@ -3223,7 +3223,7 @@ export function ChatRoom({
                 onClick={() => setMediaTab(tab.id)}
                 className={`h-11 text-xs font-semibold border-b-2 transition-colors ${
                   mediaTab === tab.id
-                    ? "border-[#0066D6] text-[#0066D6]"
+                    ? "border-[#0B84E8] text-[#0B84E8]"
                     : "border-transparent text-slate-500"
                 }`}
               >
@@ -3248,7 +3248,7 @@ export function ChatRoom({
                           key={m.id}
                           type="button"
                           onClick={() => ensureMediaDataUrl(m).catch(() => {})}
-                          className="aspect-square rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-1 p-2 text-[#0066D6]"
+                          className="aspect-square rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-1 p-2 text-[#0B84E8]"
                         >
                           <Download className="w-5 h-5" />
                           <span className="text-[10px] font-semibold">
@@ -3323,7 +3323,7 @@ export function ChatRoom({
                             m.audioMimeType || "audio/webm"
                           )
                         }
-                        className="w-9 h-9 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0"
+                        className="w-9 h-9 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0"
                       >
                         {playingAudioId === `modal_v_${m.id}` ? (
                           <Pause className="w-4 h-4" />
@@ -3357,7 +3357,7 @@ export function ChatRoom({
                       className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <FileText className="w-5 h-5 text-[#0066D6] shrink-0" />
+                        <FileText className="w-5 h-5 text-[#0B84E8] shrink-0" />
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-900 truncate">
                             {m.fileName || "Document"}
@@ -3370,7 +3370,7 @@ export function ChatRoom({
                       <a
                         href={`data:${m.mediaMimeType || "application/octet-stream"};base64,${m.mediaBase64}`}
                         download={m.fileName || "sur_file"}
-                        className="px-3 py-1.5 rounded-lg bg-[#0066D6] text-white text-xs font-semibold shrink-0"
+                        className="px-3 py-1.5 rounded-lg bg-[#0B84E8] text-white text-xs font-semibold shrink-0"
                       >
                         {t.chatRoom.downloadFile}
                       </a>
@@ -3394,8 +3394,8 @@ export function ChatRoom({
                       rel="noopener noreferrer"
                       className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center gap-3 hover:bg-blue-50/50"
                     >
-                      <Link2 className="w-4 h-4 text-[#0066D6] shrink-0" />
-                      <span className="text-xs font-medium text-[#0066D6] truncate">
+                      <Link2 className="w-4 h-4 text-[#0B84E8] shrink-0" />
+                      <span className="text-xs font-medium text-[#0B84E8] truncate">
                         {item.url}
                       </span>
                     </a>
@@ -3467,7 +3467,7 @@ export function ChatRoom({
                     <span
                       className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${
                         checked
-                          ? "bg-[#0066D6] border-[#0066D6] text-white"
+                          ? "bg-[#0B84E8] border-[#0B84E8] text-white"
                           : "border-slate-300"
                       }`}
                     >
@@ -3481,7 +3481,7 @@ export function ChatRoom({
             <button
               type="submit"
               disabled={selectedMemberIds.length === 0 || addingMembers}
-              className="w-full min-h-[44px] rounded-xl bg-[#0066D6] hover:bg-[#0055B8] disabled:opacity-50 text-white text-sm font-semibold"
+              className="w-full min-h-[44px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-50 text-white text-sm font-semibold"
             >
               {addingMembers ? "..." : t.chatRoom.addSelected}
             </button>
@@ -3512,16 +3512,8 @@ export function ChatRoom({
                   { id: "soft_blue", label: t.profilePage.sections.bgSoftBlue, cls: "bg-[#EBF3FF]" },
                   { id: "cool_gray", label: t.profilePage.sections.bgCoolGray, cls: "bg-[#ECEFF4]" },
                   { id: "mint_tint", label: t.profilePage.sections.bgMintTint, cls: "bg-[#ECFDF5]" },
-                  {
-                    id: "ocean_wave",
-                    label: t.chatRoom.bgOceanWave,
-                    cls: "bg-gradient-to-b from-[#EDF4FF] to-[#D4E6FF]",
-                  },
-                  {
-                    id: "soft_dots",
-                    label: t.chatRoom.bgSoftDots,
-                    cls: "bg-[#F4F7FB] bg-[radial-gradient(#94a3b8_1px,transparent_1px)] [background-size:10px_10px]",
-                  },
+                  { id: "warm_sand", label: t.profilePage.sections.bgWarmSand, cls: "bg-[#FAF5EB]" },
+                  { id: "soft_lavender", label: t.profilePage.sections.bgSoftLavender, cls: "bg-[#F3F0FF]" },
                 ] as Array<{ id: ChatBackgroundId; label: string; cls: string }>
               ).map((wp) => (
                 <button
@@ -3533,7 +3525,7 @@ export function ChatRoom({
                   }}
                   className={`p-2 rounded-2xl border text-center space-y-1.5 transition-all ${
                     chatBackground === wp.id
-                      ? "border-[#0066D6] ring-2 ring-[#0066D6]/20"
+                      ? "border-[#0B84E8] ring-2 ring-[#0B84E8]/20"
                       : "border-slate-200"
                   }`}
                 >
@@ -3639,7 +3631,7 @@ export function ChatRoom({
                 <button
                   type="button"
                   onClick={() => cameraFallbackInputRef.current?.click()}
-                  className="px-5 py-2.5 rounded-full bg-[#0066D6] text-white text-sm font-semibold"
+                  className="px-5 py-2.5 rounded-full bg-[#0B84E8] text-white text-sm font-semibold"
                 >
                   {t.chatRoom.capturePhoto}
                 </button>
@@ -3743,7 +3735,7 @@ export function ChatRoom({
                       onClick={() => handleSelectMediaQuality(q)}
                       className={`p-3 rounded-2xl border text-start transition-all ${
                         selected
-                          ? "border-[#0066D6] bg-blue-50/70 ring-2 ring-[#0066D6]/20"
+                          ? "border-[#0B84E8] bg-blue-50/70 ring-2 ring-[#0B84E8]/20"
                           : "border-slate-200 bg-white hover:bg-slate-50"
                       }`}
                     >
@@ -3752,7 +3744,7 @@ export function ChatRoom({
                           {q === "normal" ? t.chatRoom.qualityNormal : t.chatRoom.qualityHd}
                         </span>
                         {variant && (
-                          <span className="text-[11px] font-semibold text-[#0066D6] tabular-nums">
+                          <span className="text-[11px] font-semibold text-[#0B84E8] tabular-nums">
                             {formatBytes(variant.sizeBytes)}
                           </span>
                         )}
@@ -3786,7 +3778,7 @@ export function ChatRoom({
                     )
                   }
                   placeholder={t.chatRoom.captionPlaceholder}
-                  className="flex-1 min-w-0 h-11 px-3.5 rounded-full bg-slate-100 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-[#0066D6]/20 focus:outline-none"
+                  className="flex-1 min-w-0 h-11 px-3.5 rounded-full bg-slate-100 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-[#0B84E8]/20 focus:outline-none"
                 />
                 <button
                   type="button"
@@ -3796,7 +3788,7 @@ export function ChatRoom({
                     !pendingMedia.variants[pendingMedia.selectedQuality]
                   }
                   onClick={handleSendPendingMedia}
-                  className="h-11 px-5 rounded-full bg-[#0066D6] hover:bg-[#0055B8] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
+                  className="h-11 px-5 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
                 >
                   <Send className="w-4 h-4 rtl:rotate-180" />
                   <span>{t.chatRoom.sendNow}</span>
@@ -3832,7 +3824,7 @@ export function ChatRoom({
                   }}
                   className="w-full py-3 px-2 flex items-center gap-3 text-sm font-medium text-slate-900 hover:bg-slate-50 rounded-xl"
                 >
-                  <Download className="w-4 h-4 text-[#0066D6]" />
+                  <Download className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.downloadFile}</span>
                 </button>
                 <button
@@ -3844,7 +3836,7 @@ export function ChatRoom({
                   }}
                   className="w-full py-3 px-2 flex items-center gap-3 text-sm font-medium text-slate-900 hover:bg-slate-50 rounded-xl"
                 >
-                  <Share2 className="w-4 h-4 text-[#0066D6]" />
+                  <Share2 className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.actionShare}</span>
                 </button>
                 <button
@@ -3856,7 +3848,7 @@ export function ChatRoom({
                   }}
                   className="w-full py-3 px-2 flex items-center gap-3 text-sm font-medium text-slate-900 hover:bg-slate-50 rounded-xl"
                 >
-                  <Forward className="w-4 h-4 text-[#0066D6]" />
+                  <Forward className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.actionForward}</span>
                 </button>
                 <button
@@ -3879,7 +3871,7 @@ export function ChatRoom({
                   }}
                   className="w-full py-3 px-2 flex items-center gap-3 text-sm font-medium text-slate-900 hover:bg-slate-50 rounded-xl"
                 >
-                  <CornerUpLeft className="w-4 h-4 text-[#0066D6]" />
+                  <CornerUpLeft className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.actionReply}</span>
                 </button>
                 <button
@@ -3891,7 +3883,7 @@ export function ChatRoom({
                   }}
                   className="w-full py-3 px-2 flex items-center gap-3 text-sm font-medium text-slate-900 hover:bg-slate-50 rounded-xl"
                 >
-                  <Copy className="w-4 h-4 text-[#0066D6]" />
+                  <Copy className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.actionCopy}</span>
                 </button>
                 <button
@@ -3903,7 +3895,7 @@ export function ChatRoom({
                   }}
                   className="w-full py-3 px-2 flex items-center gap-3 text-sm font-medium text-slate-900 hover:bg-slate-50 rounded-xl"
                 >
-                  <Forward className="w-4 h-4 text-[#0066D6]" />
+                  <Forward className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.actionForward}</span>
                 </button>
                 <button
@@ -3953,7 +3945,7 @@ export function ChatRoom({
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {c.isGroup ? (
-                      <div className="w-10 h-10 rounded-full bg-blue-50 text-[#0066D6] flex items-center justify-center shrink-0">
+                      <div className="w-10 h-10 rounded-full bg-blue-50 text-[#0B84E8] flex items-center justify-center shrink-0">
                         <Users className="w-5 h-5" />
                       </div>
                     ) : (
@@ -3968,7 +3960,7 @@ export function ChatRoom({
                       </div>
                     </div>
                   </div>
-                  <span className="px-3 py-1.5 rounded-full bg-[#0066D6] text-white text-xs font-semibold shrink-0">
+                  <span className="px-3 py-1.5 rounded-full bg-[#0B84E8] text-white text-xs font-semibold shrink-0">
                     {forwardingToId === c.user.id ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
@@ -4038,7 +4030,7 @@ export function ChatRoom({
                   }}
                   className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
                 >
-                  <Download className="w-4 h-4 text-[#0066D6]" />
+                  <Download className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.downloadFile}</span>
                 </button>
                 <button
@@ -4049,7 +4041,7 @@ export function ChatRoom({
                   }}
                   className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
                 >
-                  <Share2 className="w-4 h-4 text-[#0066D6]" />
+                  <Share2 className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.actionShare}</span>
                 </button>
                 <button
@@ -4060,7 +4052,7 @@ export function ChatRoom({
                   }}
                   className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
                 >
-                  <Forward className="w-4 h-4 text-[#0066D6]" />
+                  <Forward className="w-4 h-4 text-[#0B84E8]" />
                   <span>{t.chatRoom.actionForward}</span>
                 </button>
                 <button

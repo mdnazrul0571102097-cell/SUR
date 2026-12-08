@@ -1,0 +1,260 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidLanguage(lang) {
+      return lang in ['en', 'bn', 'ar', 'ur', 'hi', 'es'];
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll(['id', 'name', 'phone', 'countryCode', 'preferredLanguage', 'createdAt', 'lastSeenAt'])
+        && data.keys().hasOnly(['id', 'name', 'phone', 'countryCode', 'avatar', 'status', 'preferredLanguage', 'online', 'createdAt', 'lastSeenAt'])
+        && data.id == uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 20
+        && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 6
+        && isValidLanguage(data.preferredLanguage)
+        && data.createdAt is number
+        && data.lastSeenAt is number
+        && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 160000))
+        && (!('status' in data) || (data.status is string && data.status.size() <= 120))
+        && (!('online' in data) || data.online is bool);
+    }
+
+    function isValidPrivateSettings(data) {
+      return data.keys().hasAll(['preferences', 'updatedAt'])
+        && data.keys().hasOnly(['preferences', 'twoStepPin', 'updatedAt'])
+        && data.preferences is map
+        && data.updatedAt is number
+        && (!('twoStepPin' in data) || (data.twoStepPin is string && data.twoStepPin.size() <= 12));
+    }
+
+    function isValidGroup(data) {
+      return data.keys().hasAll(['id', 'name', 'memberIds', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'memberIds', 'createdBy', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.memberIds is list && data.memberIds.size() >= 1 && data.memberIds.size() <= 100
+        && data.memberIds[0] is string
+        && data.createdBy is string && data.createdBy.size() <= 128
+        && data.createdAt is number;
+    }
+
+    function isValidConversation(data, convId) {
+      return data.keys().hasAll(['id', 'participantIds', 'isGroup', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'participantIds', 'isGroup', 'groupName', 'lastMessage', 'updatedAt'])
+        && data.id == convId
+        && data.participantIds is list
+        && data.participantIds.size() >= 1
+        && data.participantIds.size() <= 100
+        && data.participantIds[0] is string
+        && data.isGroup is bool
+        && data.updatedAt is number
+        && (!('groupName' in data) || (data.groupName is string && data.groupName.size() <= 60))
+        && (!('lastMessage' in data) || data.lastMessage == null || data.lastMessage is map);
+    }
+
+    function isValidMessage(data, convId, msgId) {
+      return data.keys().hasAll(['id', 'conversationId', 'senderId', 'receiverId', 'type', 'text', 'status', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'conversationId', 'senderId', 'receiverId', 'senderName', 'isGroup',
+          'type', 'text', 'audioUrl', 'audioMimeType', 'durationSec',
+          'mediaUrl', 'mediaStoragePath', 'mediaMimeType', 'mediaQuality',
+          'hasMedia', 'mediaExpired', 'expiresAt', 'fileName', 'fileSize',
+          'location', 'sharedContact', 'callType', 'replyTo', 'forwarded',
+          'status', 'createdAt'
+        ])
+        && data.id == msgId
+        && data.conversationId == convId
+        && isValidId(data.senderId)
+        && isValidId(data.receiverId)
+        && data.type in ['text', 'voice', 'image', 'video', 'file', 'location', 'contact', 'missed_call']
+        && data.text is string && data.text.size() <= 4000
+        && data.status in ['sent', 'delivered', 'seen']
+        && data.createdAt is number
+        && (!('senderName' in data) || (data.senderName is string && data.senderName.size() <= 60))
+        && (!('isGroup' in data) || data.isGroup is bool)
+        && (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 780000))
+        && (!('audioMimeType' in data) || (data.audioMimeType is string && data.audioMimeType.size() <= 120))
+        && (!('durationSec' in data) || data.durationSec is number)
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 780000))
+        && (!('mediaStoragePath' in data) || (data.mediaStoragePath is string && data.mediaStoragePath.size() <= 512))
+        && (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 120))
+        && (!('mediaQuality' in data) || data.mediaQuality in ['normal', 'hd'])
+        && (!('hasMedia' in data) || data.hasMedia is bool)
+        && (!('mediaExpired' in data) || data.mediaExpired is bool)
+        && (!('expiresAt' in data) || data.expiresAt is number)
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 260))
+        && (!('fileSize' in data) || data.fileSize is number)
+        && (!('location' in data) || data.location is map)
+        && (!('sharedContact' in data) || data.sharedContact is map)
+        && (!('callType' in data) || data.callType in ['audio', 'video'])
+        && (!('replyTo' in data) || data.replyTo is map)
+        && (!('forwarded' in data) || data.forwarded is bool);
+    }
+
+    function isValidStatus(data, statusId) {
+      return data.keys().hasAll(['id', 'userId', 'userName', 'type', 'text', 'privacy', 'allowShare', 'createdAt', 'expiresAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'userName', 'userAvatar', 'type', 'text', 'mood', 'bgStyle',
+          'mediaUrl', 'mediaStoragePath', 'mediaMimeType', 'audioUrl', 'audioMimeType',
+          'durationSec', 'sizeBytes', 'privacy', 'allowShare', 'createdAt', 'expiresAt'
+        ])
+        && data.id == statusId
+        && data.userId == request.auth.uid
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 60
+        && data.type in ['text', 'image', 'video', 'voice']
+        && data.text is string && data.text.size() <= 300
+        && data.privacy in ['friends', 'public']
+        && data.allowShare is bool
+        && data.createdAt is number
+        && data.expiresAt is number
+        && (!('userAvatar' in data) || (data.userAvatar is string && data.userAvatar.size() <= 160000))
+        && (!('mood' in data) || (data.mood is string && data.mood.size() <= 40))
+        && (!('bgStyle' in data) || data.bgStyle in ['ocean', 'sunset', 'emerald', 'midnight', 'violet'])
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 780000))
+        && (!('mediaStoragePath' in data) || (data.mediaStoragePath is string && data.mediaStoragePath.size() <= 512))
+        && (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 120))
+        && (!('audioUrl' in data) || (data.audioUrl is string && data.audioUrl.size() <= 780000))
+        && (!('audioMimeType' in data) || (data.audioMimeType is string && data.audioMimeType.size() <= 120))
+        && (!('durationSec' in data) || data.durationSec is number)
+        && (!('sizeBytes' in data) || data.sizeBytes is number);
+    }
+
+    function isConversationParticipant(convId) {
+      let conv = get(/databases/$(database)/documents/conversations/$(convId)).data;
+      return isSignedIn() && request.auth.uid in conv.participantIds;
+    }
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // SUR User Profiles (owner writes; signed-in SUR users can look up profiles for chat & directory)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn();
+      allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == existing().createdAt
+        && incoming().id == existing().id;
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get, list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(docId) && isValidPrivateSettings(incoming());
+        allow delete: if isOwner(userId) && isValidId(docId);
+      }
+
+      match /contacts/{contactUserId} {
+        allow get: if isOwner(userId) && isValidId(contactUserId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(contactUserId)
+          && incoming().keys().hasAll(['contactUserId', 'addedAt'])
+          && incoming().keys().hasOnly(['contactUserId', 'addedAt'])
+          && incoming().contactUserId == contactUserId
+          && incoming().addedAt is number;
+        allow delete: if isOwner(userId) && isValidId(contactUserId);
+      }
+
+      match /blocked/{targetUserId} {
+        allow get: if isOwner(userId) && isValidId(targetUserId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(targetUserId)
+          && incoming().keys().hasAll(['targetUserId', 'blockedAt'])
+          && incoming().keys().hasOnly(['targetUserId', 'blockedAt'])
+          && incoming().targetUserId == targetUserId
+          && incoming().blockedAt is number;
+        allow delete: if isOwner(userId) && isValidId(targetUserId);
+      }
+    }
+
+    // Group Chats
+    match /groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId) && request.auth.uid in existing().memberIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberIds;
+      allow create: if isSignedIn() && isValidId(groupId)
+        && isValidGroup(incoming())
+        && incoming().createdBy == request.auth.uid
+        && request.auth.uid in incoming().memberIds;
+      allow update: if isSignedIn() && isValidId(groupId)
+        && request.auth.uid in existing().memberIds
+        && isValidGroup(incoming())
+        && incoming().id == existing().id
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberIds']);
+      allow delete: if false;
+    }
+
+    // Conversations & Subcollection Messages (Master Gate pattern)
+    match /conversations/{conversationId} {
+      allow get: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().participantIds;
+      allow list: if isSignedIn() && request.auth.uid in resource.data.participantIds;
+      allow create: if isSignedIn() && isValidId(conversationId)
+        && isValidConversation(incoming(), conversationId)
+        && request.auth.uid in incoming().participantIds;
+      allow update: if isSignedIn() && isValidId(conversationId)
+        && request.auth.uid in existing().participantIds
+        && isValidConversation(incoming(), conversationId)
+        && incoming().id == existing().id
+        && incoming().isGroup == existing().isGroup
+        && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'groupName', 'lastMessage', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().participantIds;
+
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isConversationParticipant(conversationId);
+        allow list: if isValidId(conversationId) && isConversationParticipant(conversationId);
+        allow create: if isValidId(conversationId) && isValidId(messageId)
+          && isConversationParticipant(conversationId)
+          && isValidMessage(incoming(), conversationId, messageId)
+          && incoming().senderId == request.auth.uid;
+        allow update: if isValidId(conversationId) && isValidId(messageId)
+          && isConversationParticipant(conversationId)
+          && isValidMessage(incoming(), conversationId, messageId)
+          && incoming().id == existing().id
+          && incoming().conversationId == existing().conversationId
+          && incoming().senderId == existing().senderId
+          && incoming().receiverId == existing().receiverId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'mediaExpired', 'mediaUrl', 'audioUrl']);
+        allow delete: if isValidId(conversationId) && isValidId(messageId) && isConversationParticipant(conversationId);
+      }
+    }
+
+    // 24h Status Updates
+    match /statuses/{statusId} {
+      allow get: if isSignedIn() && isValidId(statusId);
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(statusId) && isValidStatus(incoming(), statusId);
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(statusId) && existing().userId == request.auth.uid;
+    }
+  }
+}

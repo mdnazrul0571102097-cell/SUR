@@ -11,13 +11,13 @@ interface AvatarProps {
 const SIZE_CLASSES: Record<NonNullable<AvatarProps["size"]>, string> = {
   sm: "w-9 h-9 text-xs",
   md: "w-12 h-12 text-sm",
-  header: "w-14 h-14 text-base",
+  header: "w-[41px] h-[41px] text-sm",
   lg: "w-14 h-14 text-base",
   xl: "w-20 h-20 text-xl",
 };
 
 const PALETTE = [
-  "bg-blue-600 text-white",
+  "bg-[#0B84E8] text-white",
   "bg-sky-600 text-white",
   "bg-indigo-600 text-white",
   "bg-teal-600 text-white",

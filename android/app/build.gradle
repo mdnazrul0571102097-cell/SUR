@@ -4,7 +4,7 @@ android {
     namespace "com.sur.messaging"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.sur.messaging"
+        applicationId "com.sahojtechnology.sur"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1

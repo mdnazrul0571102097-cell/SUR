@@ -3,13 +3,17 @@ import { Mic, MicOff, PhoneOff, Video, VideoOff, Volume2, Wifi } from "lucide-re
 import { Avatar } from "./Avatar";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useBackHandler } from "../utils/backNavigation";
-import type { LanguageCode, User } from "../types/chat";
+import { startCallRingback } from "../utils/sound";
+import type { CallRingtoneId, LanguageCode, User } from "../types/chat";
 
 interface VoiceCallModalProps {
   peer: User | null;
   callType?: "audio" | "video";
   language: LanguageCode;
   lowDataMode: boolean;
+  callSoundEnabled?: boolean;
+  callRingtone?: CallRingtoneId;
+  vibrationEnabled?: boolean;
   onClose: (endedAsMissed?: boolean) => void;
 }
 
@@ -18,6 +22,9 @@ export function VoiceCallModal({
   callType = "audio",
   language,
   lowDataMode,
+  callSoundEnabled = true,
+  callRingtone = "sur_chime",
+  vibrationEnabled = true,
   onClose,
 }: VoiceCallModalProps) {
   const t = TRANSLATIONS[language];
@@ -73,6 +80,13 @@ export function VoiceCallModal({
     };
   }, [peer, callType]);
 
+  // Play configured SUR ringtone & vibration while ringing/connecting (first 4 seconds)
+  useEffect(() => {
+    if (!peer || elapsed >= 4) return;
+    if (!callSoundEnabled && !vibrationEnabled) return;
+    return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
+  }, [peer, elapsed >= 4, callRingtone, callSoundEnabled, vibrationEnabled]);
+
   useBackHandler(Boolean(peer), () => onClose(elapsed < 4), 70);
 
   if (!peer) return null;
@@ -87,7 +101,7 @@ export function VoiceCallModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-gradient-to-b from-[#0058C4] to-[#006CE0] text-white flex flex-col items-center justify-between px-6 py-10 pt-safe pb-safe overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[linear-gradient(180deg,#1B55C4_0%,#0873DA_52%,#03A0EB_100%)] text-white flex flex-col items-center justify-between px-6 py-10 pt-safe pb-safe overflow-hidden">
       {/* Live Self-Camera Backdrop for Video Calls */}
       {callType === "video" && !cameraOff && (
         <video
@@ -143,7 +157,7 @@ export function VoiceCallModal({
         >
           <span
             className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-              muted ? "bg-white text-[#0066D6]" : "bg-white/15 hover:bg-white/25"
+              muted ? "bg-white text-[#0B84E8]" : "bg-white/15 hover:bg-white/25"
             }`}
           >
             {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
@@ -161,7 +175,7 @@ export function VoiceCallModal({
           >
             <span
               className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-                cameraOff ? "bg-white text-[#0066D6]" : "bg-white/15 hover:bg-white/25"
+                cameraOff ? "bg-white text-[#0B84E8]" : "bg-white/15 hover:bg-white/25"
               }`}
             >
               {cameraOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
@@ -190,7 +204,7 @@ export function VoiceCallModal({
         >
           <span
             className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-              speaker ? "bg-white text-[#0066D6]" : "bg-white/15 hover:bg-white/25"
+              speaker ? "bg-white text-[#0B84E8]" : "bg-white/15 hover:bg-white/25"
             }`}
           >
             <Volume2 className="w-5 h-5" />

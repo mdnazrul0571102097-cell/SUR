@@ -59,9 +59,12 @@ interface LocalStoreData {
 const DEFAULT_PREFERENCES: UserPreferences = {
   soundEnabled: true,
   vibrationEnabled: true,
+  callSoundEnabled: true,
+  callRingtone: "sur_chime",
   chatBackground: "default",
   chatFontSize: "medium",
   weakNetworkMode: true,
+  autoDownloadMedia: "wifi",
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
   twoStepEnabled: false,
@@ -350,10 +353,11 @@ class LocalSurStore {
     if (data.statuses.length !== beforeStatuses) changed = true;
 
     for (const msg of data.messages) {
-      if (msg.type === "image" || msg.type === "video") {
+      if (msg.type === "image" || msg.type === "video" || msg.type === "voice") {
         const exp = msg.expiresAt ?? msg.createdAt + MEDIA_EXPIRY_MS;
         if (exp <= now && !msg.mediaExpired) {
           delete msg.mediaBase64;
+          delete msg.audioBase64;
           msg.mediaExpired = true;
           msg.hasMedia = false;
           changed = true;
@@ -937,13 +941,15 @@ class LocalSurStore {
     if (this.purgeExpired(data)) {
       this.save(data);
     }
+    const now = Date.now();
     const blocked = new Set(data.blockedUsers[me.id] || []);
+    const friendIds = new Set(data.contacts[me.id] || []);
     return data.statuses
       .filter((st) => {
+        if ((st.expiresAt ?? st.createdAt + STATUS_EXPIRY_MS) <= now) return false;
         if (st.userId === me.id) return true;
         if (blocked.has(st.userId)) return false;
-        if (st.privacy === "public") return true;
-        return (data.contacts[me.id] || []).includes(st.userId);
+        return friendIds.has(st.userId);
       })
       .sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -1089,6 +1095,7 @@ class LocalSurStore {
     const isGroup = receiverId.startsWith("grp_");
     const createdAt = Date.now();
     const isPhotoOrVideo = fields.type === "image" || fields.type === "video";
+    const isExpirableMedia = isPhotoOrVideo || fields.type === "voice";
     const record: Message = {
       ...fields,
       id: makeId("msg"),
@@ -1098,8 +1105,8 @@ class LocalSurStore {
       receiverId,
       isGroup,
       mediaQuality: isPhotoOrVideo ? (fields.mediaQuality === "hd" ? "hd" : "normal") : undefined,
-      mediaExpired: isPhotoOrVideo ? false : undefined,
-      expiresAt: isPhotoOrVideo ? createdAt + MEDIA_EXPIRY_MS : undefined,
+      mediaExpired: isExpirableMedia ? false : undefined,
+      expiresAt: isExpirableMedia ? createdAt + MEDIA_EXPIRY_MS : undefined,
       status: "delivered",
       createdAt,
     };

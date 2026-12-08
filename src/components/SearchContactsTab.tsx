@@ -101,7 +101,7 @@ export function SearchContactsTab({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t.searchTab.searchPlaceholder}
-            className="w-full h-11 ps-10 pe-10 rounded-full bg-slate-100 border border-slate-200/80 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#0066D6]/50 focus:outline-none transition-colors"
+            className="w-full h-11 ps-10 pe-10 rounded-full bg-slate-100 border border-slate-200/80 text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-[#0B84E8]/50 focus:outline-none transition-colors"
           />
           {query && (
             <button
@@ -154,7 +154,7 @@ export function SearchContactsTab({
                 className="w-full min-h-[66px] px-4 py-2.5 flex items-center gap-3 cursor-pointer hover:bg-slate-50 active:bg-slate-100 transition-colors"
               >
                 {item.isGroup ? (
-                  <div className="w-12 h-12 rounded-full bg-[#0066D6] text-white flex items-center justify-center shrink-0">
+                  <div className="w-12 h-12 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0">
                     <Users className="w-5 h-5" />
                   </div>
                 ) : (
@@ -183,7 +183,7 @@ export function SearchContactsTab({
                       e.stopPropagation();
                       onStartCall(item.user);
                     }}
-                    className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-full text-[#0066D6] hover:bg-blue-50 active:scale-95 shrink-0 transition-all"
+                    className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-full text-[#0B84E8] hover:bg-blue-50 active:scale-95 shrink-0 transition-all"
                   >
                     <Phone className="w-[20px] h-[20px] fill-current" />
                   </button>
@@ -220,7 +220,7 @@ export function SearchContactsTab({
                   <button
                     type="button"
                     onClick={() => handleAddAndChat(user.id)}
-                    className="min-h-[36px] px-3 rounded-lg bg-[#0066D6] hover:bg-[#0055B8] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                    className="min-h-[36px] px-3 rounded-lg bg-[#0B84E8] hover:bg-[#0873DA] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>{t.searchTab.addAndChat}</span>

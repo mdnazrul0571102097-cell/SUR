@@ -1,3 +1,18 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from "firebase/firestore";
 import type {
   ContactItem,
   LanguageCode,
@@ -14,8 +29,250 @@ import type {
   UserFileItem,
   VoiceTranslationResult,
 } from "../types/chat";
-import { apiUrl, isStandaloneNative, wsUrl } from "../utils/apiUrl";
+import { apiUrl, isStandaloneNative } from "../utils/apiUrl";
+import {
+  firebaseAuth,
+  firebaseDb,
+  handleFirestoreError,
+  OperationType,
+} from "./firebaseClient";
+import {
+  deleteStorageObjectSafe,
+  fetchUrlAsBase64,
+  uploadBase64ToStorage,
+} from "./firebaseMedia";
 import { localStore } from "./localStore";
+
+const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
+const STATUS_EXPIRY_MS = 24 * 60 * 60 * 1000;
+
+interface FirestoreMessageRecord extends Omit<Message, "audioBase64" | "mediaBase64"> {
+  audioUrl?: string;
+  mediaUrl?: string;
+  mediaStoragePath?: string;
+}
+
+interface FirestoreStatusRecord
+  extends Omit<StatusPost, "mediaBase64" | "audioBase64"> {
+  mediaUrl?: string;
+  mediaStoragePath?: string;
+  audioUrl?: string;
+}
+
+interface ConversationDoc {
+  id: string;
+  participantIds: string[];
+  isGroup: boolean;
+  groupName?: string;
+  lastMessage?: Pick<
+    Message,
+    | "id"
+    | "senderId"
+    | "receiverId"
+    | "senderName"
+    | "isGroup"
+    | "type"
+    | "text"
+    | "durationSec"
+    | "callType"
+    | "fileName"
+    | "status"
+    | "createdAt"
+  > | null;
+  updatedAt: number;
+}
+
+const messageConvIndex = new Map<string, string>();
+const messageMediaUrlCache = new Map<
+  string,
+  {
+    mediaUrl: string;
+    mediaMimeType?: string;
+    fileName?: string;
+    fileSize?: number;
+    mediaQuality?: MediaQuality;
+    expiresAt?: number;
+  }
+>();
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`;
+  }
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+}
+
+function getConversationId(userA: string, userB: string): string {
+  if (userB.startsWith("grp_")) return userB;
+  if (userA.startsWith("grp_")) return userA;
+  return [userA, userB].sort().join("__");
+}
+
+function sanitizeFileName(name: string): string {
+  return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "file";
+}
+
+function requireFirebaseUid(): string {
+  const uid = firebaseAuth.currentUser?.uid;
+  if (!uid) {
+    throw new Error("Authentication required.");
+  }
+  return uid;
+}
+
+async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
+  messageConvIndex.set(rec.id, rec.conversationId);
+  const isExpirableChatMedia =
+    rec.type === "image" || rec.type === "video" || rec.type === "voice";
+  const computedExp = isExpirableChatMedia
+    ? rec.expiresAt ?? rec.createdAt + MEDIA_EXPIRY_MS
+    : rec.expiresAt;
+  const isExpired = Boolean(
+    rec.mediaExpired ||
+      (isExpirableChatMedia && computedExp && computedExp <= Date.now())
+  );
+
+  if (isExpired && isExpirableChatMedia && !rec.mediaExpired) {
+    // Automatically scrub expired chat photo/video/voice metadata in Firestore after 30 days
+    updateDoc(
+      doc(firebaseDb, "conversations", rec.conversationId, "messages", rec.id),
+      { mediaExpired: true, mediaUrl: "", audioUrl: "" }
+    ).catch(() => {});
+  }
+
+  if (rec.mediaUrl && !isExpired) {
+    messageMediaUrlCache.set(rec.id, {
+      mediaUrl: rec.mediaUrl,
+      mediaMimeType: rec.mediaMimeType,
+      fileName: rec.fileName,
+      fileSize: rec.fileSize,
+      mediaQuality: rec.mediaQuality,
+      expiresAt: computedExp,
+    });
+  }
+
+  const msg: Message = {
+    id: rec.id,
+    conversationId: rec.conversationId,
+    senderId: rec.senderId,
+    receiverId: rec.receiverId,
+    senderName: rec.senderName,
+    isGroup: rec.isGroup,
+    type: rec.type,
+    text: rec.text,
+    audioMimeType: rec.audioMimeType,
+    durationSec: rec.durationSec,
+    mediaMimeType: rec.mediaMimeType,
+    mediaQuality: rec.mediaQuality,
+    hasMedia: Boolean(rec.mediaUrl || rec.hasMedia) && !isExpired,
+    mediaExpired: isExpired,
+    expiresAt: computedExp,
+    fileName: rec.fileName,
+    fileSize: rec.fileSize,
+    location: rec.location,
+    sharedContact: rec.sharedContact,
+    callType: rec.callType,
+    replyTo: rec.replyTo,
+    forwarded: rec.forwarded,
+    status: rec.status,
+    createdAt: rec.createdAt,
+  };
+
+  if (rec.type === "voice" && rec.audioUrl && !isExpired) {
+    msg.audioUrl = rec.audioUrl;
+    try {
+      msg.audioBase64 = await fetchUrlAsBase64(rec.audioUrl);
+    } catch {
+      // Keep direct audioUrl playable on weak network
+    }
+  }
+  if (rec.type === "file" && rec.mediaUrl && (rec.fileSize || 0) <= 1_500_000) {
+    try {
+      msg.mediaBase64 = await fetchUrlAsBase64(rec.mediaUrl);
+    } catch {
+      // Download on demand if offline
+    }
+  }
+  return msg;
+}
+
+async function hydrateStatus(rec: FirestoreStatusRecord): Promise<StatusPost> {
+  const post: StatusPost = {
+    id: rec.id,
+    userId: rec.userId,
+    userName: rec.userName,
+    userAvatar: rec.userAvatar || "",
+    type: rec.type,
+    text: rec.text,
+    mood: rec.mood,
+    bgStyle: rec.bgStyle,
+    mediaUrl: rec.mediaUrl,
+    mediaMimeType: rec.mediaMimeType,
+    audioUrl: rec.audioUrl,
+    audioMimeType: rec.audioMimeType,
+    durationSec: rec.durationSec,
+    sizeBytes: rec.sizeBytes,
+    privacy: rec.privacy,
+    allowShare: rec.allowShare,
+    createdAt: rec.createdAt,
+    expiresAt: rec.expiresAt,
+  };
+  return post;
+}
+
+async function ensureConversationDoc(
+  convId: string,
+  uid: string,
+  receiverId: string
+): Promise<void> {
+  const convRef = doc(firebaseDb, "conversations", convId);
+  const existing = await getDoc(convRef);
+  if (existing.exists()) return;
+
+  if (receiverId.startsWith("grp_")) {
+    const grpSnap = await getDoc(doc(firebaseDb, "groups", receiverId));
+    if (!grpSnap.exists()) {
+      throw new Error("Group not found.");
+    }
+    const grp = grpSnap.data() as { name: string; memberIds: string[] };
+    await setDoc(convRef, {
+      id: convId,
+      participantIds: grp.memberIds,
+      isGroup: true,
+      groupName: grp.name,
+      lastMessage: null,
+      updatedAt: Date.now(),
+    });
+    return;
+  }
+
+  const participants = Array.from(new Set([uid, receiverId])).sort();
+  await setDoc(convRef, {
+    id: convId,
+    participantIds: participants,
+    isGroup: false,
+    lastMessage: null,
+    updatedAt: Date.now(),
+  });
+}
+
+function toLastMessageSummary(msg: Message): ConversationDoc["lastMessage"] {
+  const summary: NonNullable<ConversationDoc["lastMessage"]> = {
+    id: msg.id,
+    senderId: msg.senderId,
+    receiverId: msg.receiverId,
+    type: msg.type,
+    text: msg.text,
+    status: msg.status,
+    createdAt: msg.createdAt,
+  };
+  if (msg.senderName) summary.senderName = msg.senderName;
+  if (typeof msg.isGroup === "boolean") summary.isGroup = msg.isGroup;
+  if (typeof msg.durationSec === "number") summary.durationSec = msg.durationSec;
+  if (msg.callType) summary.callType = msg.callType;
+  if (msg.fileName) summary.fileName = msg.fileName;
+  return summary;
+}
 
 export interface RealtimeHandlers {
   onNewMessage?: (msg: Message) => void;
@@ -39,7 +296,10 @@ export interface RealtimeHandlers {
   onReconnect?: () => void;
 }
 
-async function parseJsonResponse<T>(res: Response, fallbackError: string): Promise<T> {
+async function parseJsonResponse<T>(
+  res: Response,
+  fallbackError: string
+): Promise<T> {
   const raw = await res.text();
   let parsed: Record<string, unknown> | null = null;
   try {
@@ -52,7 +312,8 @@ async function parseJsonResponse<T>(res: Response, fallbackError: string): Promi
     );
   }
   if (!res.ok) {
-    const errMsg = typeof parsed?.error === "string" ? parsed.error : fallbackError;
+    const errMsg =
+      typeof parsed?.error === "string" ? parsed.error : fallbackError;
     throw new Error(errMsg);
   }
   return parsed as T;
@@ -68,166 +329,379 @@ class SurDatabaseService {
   }
 
   async fetchContacts(token: string): Promise<ContactItem[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.fetchContacts(token);
     }
-    const res = await fetch(apiUrl("/api/contacts"), {
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const data = await parseJsonResponse<{ contacts: ContactItem[] }>(
-      res,
-      "Failed to load contacts."
-    );
-    return data.contacts;
+    const uid = requireFirebaseUid();
+
+    try {
+      const [contactsSnap, convsSnap, groupsSnap] = await Promise.all([
+        getDocs(
+          query(collection(firebaseDb, "users", uid, "contacts"), limit(100))
+        ),
+        getDocs(
+          query(
+            collection(firebaseDb, "conversations"),
+            where("participantIds", "array-contains", uid),
+            limit(100)
+          )
+        ),
+        getDocs(
+          query(
+            collection(firebaseDb, "groups"),
+            where("memberIds", "array-contains", uid),
+            limit(50)
+          )
+        ),
+      ]);
+
+      const peerLastMessage = new Map<
+        string,
+        ConversationDoc["lastMessage"]
+      >();
+      const directPeerIds = new Set<string>();
+
+      for (const d of contactsSnap.docs) {
+        const data = d.data() as { contactUserId: string };
+        if (data.contactUserId && data.contactUserId !== uid) {
+          directPeerIds.add(data.contactUserId);
+        }
+      }
+
+      const convsById = new Map<string, ConversationDoc>();
+      for (const d of convsSnap.docs) {
+        const conv = d.data() as ConversationDoc;
+        convsById.set(conv.id, conv);
+        if (!conv.isGroup) {
+          const peerId = conv.participantIds.find((p) => p !== uid);
+          if (peerId) {
+            directPeerIds.add(peerId);
+            if (conv.lastMessage) {
+              peerLastMessage.set(peerId, conv.lastMessage);
+            }
+          }
+        }
+      }
+
+      const list: ContactItem[] = [];
+
+      const peerFetches = Array.from(directPeerIds).map(async (peerId) => {
+        const snap = await getDoc(doc(firebaseDb, "users", peerId));
+        if (!snap.exists()) return;
+        const peer = snap.data() as User;
+        const lastMessage = peerLastMessage.get(peerId) || null;
+        const unreadCount =
+          lastMessage &&
+          lastMessage.senderId !== uid &&
+          lastMessage.status !== "seen"
+            ? 1
+            : 0;
+        list.push({
+          user: { ...peer, avatar: peer.avatar || "" },
+          isGroup: false,
+          lastMessage,
+          unreadCount,
+        });
+      });
+      await Promise.all(peerFetches);
+
+      for (const d of groupsSnap.docs) {
+        const grp = d.data() as {
+          id: string;
+          name: string;
+          memberIds: string[];
+          createdAt: number;
+        };
+        const conv = convsById.get(grp.id);
+        const lastMessage = conv?.lastMessage || null;
+        const unreadCount =
+          lastMessage &&
+          lastMessage.senderId !== uid &&
+          lastMessage.status !== "seen"
+            ? 1
+            : 0;
+        list.push({
+          user: {
+            id: grp.id,
+            name: grp.name,
+            phone: `${grp.memberIds.length} members`,
+            countryCode: "",
+            avatar: "",
+            status: `${grp.memberIds.length} members`,
+            preferredLanguage: "en",
+            createdAt: grp.createdAt,
+            lastSeenAt: conv?.updatedAt || grp.createdAt,
+          },
+          isGroup: true,
+          memberCount: grp.memberIds.length,
+          lastMessage,
+          unreadCount,
+        });
+      }
+
+      list.sort((a, b) => {
+        const tA = a.lastMessage ? a.lastMessage.createdAt : a.user.createdAt;
+        const tB = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
+        return tB - tA;
+      });
+      return list;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "conversations");
+    }
   }
 
   async fetchDirectoryUsers(token: string): Promise<User[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.fetchDirectoryUsers(token);
     }
-    const res = await fetch(apiUrl("/api/users/directory"), {
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const data = await parseJsonResponse<{ users: User[] }>(
-      res,
-      "Failed to load SUR directory."
-    );
-    return data.users;
+    const uid = requireFirebaseUid();
+    try {
+      const snap = await getDocs(query(collection(firebaseDb, "users"), limit(100)));
+      return snap.docs
+        .map((d) => d.data() as User)
+        .filter((u) => u.id !== uid)
+        .map((u) => ({ ...u, avatar: u.avatar || "" }));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "users");
+    }
   }
 
   async searchUsersByPhone(token: string, phoneQuery: string): Promise<User[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.searchUsersByPhone(token, phoneQuery);
     }
-    const res = await fetch(
-      apiUrl(`/api/users/search?phone=${encodeURIComponent(phoneQuery)}`),
-      {
-        credentials: "include",
-        headers: {
-          "X-Requested-With": "SUR-App",
-          Authorization: `Bearer ${token}`,
-        },
-      }
+    const all = await this.fetchDirectoryUsers(token);
+    const q = phoneQuery.trim().toLowerCase();
+    const digits = phoneQuery.replace(/\D/g, "");
+    if (!q) return all;
+    return all.filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.phone.toLowerCase().includes(q) ||
+        (digits.length >= 2 && u.phone.replace(/\D/g, "").includes(digits))
     );
-    const data = await parseJsonResponse<{ users: User[] }>(res, "Search failed.");
-    return data.users;
   }
 
   async addContact(token: string, contactUserId: string): Promise<User | null> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.addContact(token, contactUserId);
     }
-    const res = await fetch(apiUrl("/api/contacts/add"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ contactUserId }),
-    });
-    const data = await parseJsonResponse<{ contact?: User | null }>(
-      res,
-      "Failed to add contact."
-    );
-    return data.contact || null;
+    const uid = requireFirebaseUid();
+    if (contactUserId === uid) return null;
+
+    try {
+      const targetSnap = await getDoc(doc(firebaseDb, "users", contactUserId));
+      if (!targetSnap.exists()) return null;
+      await setDoc(
+        doc(firebaseDb, "users", uid, "contacts", contactUserId),
+        {
+          contactUserId,
+          addedAt: Date.now(),
+        },
+        { merge: true }
+      );
+      const target = targetSnap.data() as User;
+      return { ...target, avatar: target.avatar || "" };
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `users/${uid}/contacts/${contactUserId}`
+      );
+    }
   }
 
   async fetchBlockedUsers(token: string): Promise<User[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.fetchBlockedUsers(token);
     }
-    const res = await fetch(apiUrl("/api/contacts/blocked"), {
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const data = await parseJsonResponse<{ users: User[] }>(
-      res,
-      "Failed to load blocked users."
-    );
-    return data.users;
+    const uid = requireFirebaseUid();
+    try {
+      const snap = await getDocs(
+        query(collection(firebaseDb, "users", uid, "blocked"), limit(100))
+      );
+      const users = await Promise.all(
+        snap.docs.map(async (d) => {
+          const data = d.data() as { targetUserId: string };
+          const uSnap = await getDoc(doc(firebaseDb, "users", data.targetUserId));
+          if (!uSnap.exists()) return null;
+          const u = uSnap.data() as User;
+          return { ...u, avatar: u.avatar || "" };
+        })
+      );
+      return users.filter((u): u is User => Boolean(u));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, `users/${uid}/blocked`);
+    }
   }
 
   async blockUser(token: string, targetUserId: string): Promise<User[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.blockUser(token, targetUserId);
     }
-    const res = await fetch(apiUrl("/api/contacts/block"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ targetUserId }),
-    });
-    const data = await parseJsonResponse<{ users: User[] }>(
-      res,
-      "Failed to block user."
-    );
-    return data.users;
+    const uid = requireFirebaseUid();
+    try {
+      await setDoc(
+        doc(firebaseDb, "users", uid, "blocked", targetUserId),
+        {
+          targetUserId,
+          blockedAt: Date.now(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `users/${uid}/blocked/${targetUserId}`
+      );
+    }
+    return this.fetchBlockedUsers(token);
   }
 
   async unblockUser(token: string, targetUserId: string): Promise<User[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.unblockUser(token, targetUserId);
     }
-    const res = await fetch(apiUrl("/api/contacts/unblock"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ targetUserId }),
-    });
-    const data = await parseJsonResponse<{ users: User[] }>(
-      res,
-      "Failed to unblock user."
-    );
-    return data.users;
+    const uid = requireFirebaseUid();
+    try {
+      await deleteDoc(doc(firebaseDb, "users", uid, "blocked", targetUserId));
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `users/${uid}/blocked/${targetUserId}`
+      );
+    }
+    return this.fetchBlockedUsers(token);
   }
 
   async fetchUserFiles(
     token: string
   ): Promise<{ files: UserFileItem[]; storageBytes: number }> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.fetchUserFiles(token);
     }
-    const res = await fetch(apiUrl("/api/files"), {
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    return parseJsonResponse<{ files: UserFileItem[]; storageBytes: number }>(
-      res,
-      "Failed to load files."
-    );
+    const uid = requireFirebaseUid();
+    try {
+      const convsSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations"),
+          where("participantIds", "array-contains", uid),
+          limit(40)
+        )
+      );
+
+      let storageBytes = 0;
+      const files: UserFileItem[] = [];
+
+      await Promise.all(
+        convsSnap.docs.map(async (convDoc) => {
+          const conv = convDoc.data() as ConversationDoc;
+          const peerId = conv.isGroup
+            ? conv.id
+            : conv.participantIds.find((p) => p !== uid) || conv.id;
+          let peerName = conv.groupName || "SUR Friend";
+          if (!conv.isGroup && peerId !== conv.id) {
+            const uSnap = await getDoc(doc(firebaseDb, "users", peerId));
+            if (uSnap.exists()) {
+              peerName = (uSnap.data() as User).name || peerName;
+            }
+          }
+
+          const msgSnap = await getDocs(
+            query(
+              collection(firebaseDb, "conversations", conv.id, "messages"),
+              orderBy("createdAt", "desc"),
+              limit(50)
+            )
+          );
+
+          for (const md of msgSnap.docs) {
+            const msg = md.data() as FirestoreMessageRecord;
+            messageConvIndex.set(msg.id, conv.id);
+            const size = msg.fileSize || (msg.text || "").length;
+            storageBytes += size;
+
+            const voiceExp = msg.expiresAt ?? msg.createdAt + MEDIA_EXPIRY_MS;
+            if (
+              msg.type === "voice" &&
+              msg.audioUrl &&
+              !msg.mediaExpired &&
+              voiceExp > Date.now()
+            ) {
+              let audioBase64: string | undefined;
+              try {
+                audioBase64 = await fetchUrlAsBase64(msg.audioUrl);
+              } catch {
+                audioBase64 = undefined;
+              }
+              files.push({
+                id: msg.id,
+                category: "voice",
+                peerId,
+                peerName,
+                title: msg.text?.trim() || `Voice (${msg.durationSec || 1}s)`,
+                mimeType: msg.audioMimeType || "audio/webm",
+                sizeBytes: msg.fileSize || 0,
+                durationSec: msg.durationSec || 1,
+                audioBase64,
+                createdAt: msg.createdAt,
+              });
+            } else if (msg.type === "image" && msg.mediaUrl && !msg.mediaExpired) {
+              files.push({
+                id: msg.id,
+                category: "photos",
+                peerId,
+                peerName,
+                title: msg.fileName || "Photo",
+                mimeType: msg.mediaMimeType || "image/jpeg",
+                sizeBytes: msg.fileSize || 0,
+                createdAt: msg.createdAt,
+              });
+            } else if (msg.type === "video" && msg.mediaUrl && !msg.mediaExpired) {
+              files.push({
+                id: msg.id,
+                category: "videos",
+                peerId,
+                peerName,
+                title: msg.fileName || "Video",
+                mimeType: msg.mediaMimeType || "video/mp4",
+                sizeBytes: msg.fileSize || 0,
+                createdAt: msg.createdAt,
+              });
+            } else if (msg.type === "file" && msg.mediaUrl) {
+              files.push({
+                id: msg.id,
+                category: "documents",
+                peerId,
+                peerName,
+                title: msg.fileName || "Document",
+                mimeType: msg.mediaMimeType || "application/octet-stream",
+                sizeBytes: msg.fileSize || 0,
+                createdAt: msg.createdAt,
+              });
+            }
+          }
+        })
+      );
+
+      files.sort((a, b) => b.createdAt - a.createdAt);
+      return { files, storageBytes };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "conversations");
+    }
   }
 
   async deleteUserFile(
     token: string,
     messageId: string
   ): Promise<{ files: UserFileItem[]; storageBytes: number }> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.deleteUserFile(token, messageId);
     }
-    const res = await fetch(apiUrl(`/api/files/${encodeURIComponent(messageId)}`), {
-      method: "DELETE",
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    return parseJsonResponse<{ files: UserFileItem[]; storageBytes: number }>(
-      res,
-      "Failed to delete file."
-    );
+    await this.deleteMessage(token, messageId);
+    return this.fetchUserFiles(token);
   }
 
   async createGroup(
@@ -235,58 +709,219 @@ class SurDatabaseService {
     name: string,
     memberIds: string[]
   ): Promise<{ id: string; name: string }> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.createGroup(token, name, memberIds);
     }
-    const res = await fetch(apiUrl("/api/groups"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ name, memberIds }),
-    });
-    const data = await parseJsonResponse<{ group: { id: string; name: string } }>(
-      res,
-      "Failed to create group."
-    );
-    return data.group;
+    const uid = requireFirebaseUid();
+    const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+    const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
+    const groupId = makeId("grp");
+    const uniqueMembers = Array.from(new Set([uid, ...memberIds])).slice(0, 100);
+    const cleanName = name.trim().slice(0, 60) || "SUR Group";
+    const now = Date.now();
+
+    const firstMsg: FirestoreMessageRecord = {
+      id: makeId("msg"),
+      conversationId: groupId,
+      senderId: uid,
+      senderName: myName,
+      receiverId: groupId,
+      isGroup: true,
+      type: "text",
+      text: `${myName} created "${cleanName}"`,
+      status: "delivered",
+      createdAt: now,
+    };
+
+    try {
+      await setDoc(doc(firebaseDb, "groups", groupId), {
+        id: groupId,
+        name: cleanName,
+        memberIds: uniqueMembers,
+        createdBy: uid,
+        createdAt: now,
+      });
+      await setDoc(doc(firebaseDb, "conversations", groupId), {
+        id: groupId,
+        participantIds: uniqueMembers,
+        isGroup: true,
+        groupName: cleanName,
+        lastMessage: toLastMessageSummary(firstMsg),
+        updatedAt: now,
+      });
+      await setDoc(
+        doc(firebaseDb, "conversations", groupId, "messages", firstMsg.id),
+        firstMsg
+      );
+      return { id: groupId, name: cleanName };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `groups/${groupId}`);
+    }
   }
 
   async addGroupMembers(
     token: string,
     groupId: string,
     memberIds: string[]
-  ): Promise<{ group: { id: string; name: string; memberIds: string[] }; message: Message | null }> {
-    if (isStandaloneNative()) {
+  ): Promise<{
+    group: { id: string; name: string; memberIds: string[] };
+    message: Message | null;
+  }> {
+    if (token.startsWith("local_tok_")) {
       return localStore.addGroupMembers(token, groupId, memberIds);
     }
-    const res = await fetch(apiUrl(`/api/groups/${encodeURIComponent(groupId)}/members`), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ memberIds }),
-    });
-    return parseJsonResponse<{
-      group: { id: string; name: string; memberIds: string[] };
-      message: Message | null;
-    }>(res, "Failed to add members.");
+    const uid = requireFirebaseUid();
+    try {
+      const grpRef = doc(firebaseDb, "groups", groupId);
+      const grpSnap = await getDoc(grpRef);
+      if (!grpSnap.exists()) throw new Error("Group not found.");
+      const grp = grpSnap.data() as {
+        id: string;
+        name: string;
+        memberIds: string[];
+      };
+
+      const addedNames: string[] = [];
+      const nextMembers = [...grp.memberIds];
+      for (const mId of memberIds) {
+        if (!nextMembers.includes(mId) && nextMembers.length < 100) {
+          const uSnap = await getDoc(doc(firebaseDb, "users", mId));
+          if (uSnap.exists()) {
+            nextMembers.push(mId);
+            addedNames.push((uSnap.data() as User).name);
+          }
+        }
+      }
+
+      const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+      const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
+      const now = Date.now();
+      let notice: Message | null = null;
+
+      await updateDoc(grpRef, { memberIds: nextMembers });
+      await updateDoc(doc(firebaseDb, "conversations", groupId), {
+        participantIds: nextMembers,
+        updatedAt: now,
+      });
+
+      if (addedNames.length > 0) {
+        const noticeRec: FirestoreMessageRecord = {
+          id: makeId("msg"),
+          conversationId: groupId,
+          senderId: uid,
+          senderName: myName,
+          receiverId: groupId,
+          isGroup: true,
+          type: "text",
+          text: `${myName} added ${addedNames.join(", ")}`,
+          status: "delivered",
+          createdAt: now,
+        };
+        await setDoc(
+          doc(firebaseDb, "conversations", groupId, "messages", noticeRec.id),
+          noticeRec
+        );
+        await updateDoc(doc(firebaseDb, "conversations", groupId), {
+          lastMessage: toLastMessageSummary(noticeRec),
+          updatedAt: now,
+        });
+        notice = noticeRec;
+      }
+
+      return {
+        group: { id: grp.id, name: grp.name, memberIds: nextMembers },
+        message: notice,
+      };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `groups/${groupId}`);
+    }
   }
 
   async fetchStatuses(token: string): Promise<StatusPost[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.fetchStatuses(token);
     }
-    const res = await fetch(apiUrl("/api/statuses"), {
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const data = await parseJsonResponse<{ statuses: StatusPost[] }>(
-      res,
-      "Failed to load status updates."
-    );
-    return data.statuses;
+    const uid = requireFirebaseUid();
+    try {
+      const now = Date.now();
+      const [statusSnap, myStatusSnap, contactsSnap, convsSnap, blockedSnap] =
+        await Promise.all([
+          getDocs(
+            query(
+              collection(firebaseDb, "statuses"),
+              where("expiresAt", ">", now),
+              orderBy("expiresAt", "desc"),
+              limit(80)
+            )
+          ),
+          getDocs(
+            query(
+              collection(firebaseDb, "statuses"),
+              where("userId", "==", uid),
+              limit(30)
+            )
+          ),
+          getDocs(
+            query(collection(firebaseDb, "users", uid, "contacts"), limit(150))
+          ),
+          getDocs(
+            query(
+              collection(firebaseDb, "conversations"),
+              where("participantIds", "array-contains", uid),
+              limit(150)
+            )
+          ),
+          getDocs(
+            query(collection(firebaseDb, "users", uid, "blocked"), limit(100))
+          ),
+        ]);
+
+      // Best-effort 24h auto-delete cleanup on backend for expired statuses owned by current user
+      for (const d of myStatusSnap.docs) {
+        const rec = d.data() as FirestoreStatusRecord;
+        if ((rec.expiresAt || rec.createdAt + STATUS_EXPIRY_MS) <= now) {
+          deleteDoc(d.ref).catch(() => {});
+          if (rec.mediaStoragePath) {
+            deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+          }
+        }
+      }
+
+      const friendIds = new Set(
+        contactsSnap.docs.map(
+          (d) => (d.data() as { contactUserId: string }).contactUserId
+        )
+      );
+      for (const d of convsSnap.docs) {
+        const conv = d.data() as ConversationDoc;
+        if (!conv.isGroup) {
+          const peerId = conv.participantIds.find((p) => p !== uid);
+          if (peerId) friendIds.add(peerId);
+        }
+      }
+
+      const blockedIds = new Set(
+        blockedSnap.docs.map(
+          (d) => (d.data() as { targetUserId: string }).targetUserId
+        )
+      );
+
+      // Strict SUR contacts-only visibility (never expose strangers' statuses)
+      const visibleDocs = statusSnap.docs
+        .map((d) => d.data() as FirestoreStatusRecord)
+        .filter((st) => {
+          const exp = st.expiresAt ?? st.createdAt + STATUS_EXPIRY_MS;
+          if (exp <= now) return false;
+          if (st.userId === uid) return true;
+          if (blockedIds.has(st.userId)) return false;
+          return friendIds.has(st.userId);
+        })
+        .sort((a, b) => b.createdAt - a.createdAt);
+
+      return Promise.all(visibleDocs.map(hydrateStatus));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, "statuses");
+    }
   }
 
   async postStatus(
@@ -308,58 +943,131 @@ class SurDatabaseService {
           allowShare: boolean;
         }
   ): Promise<StatusPost> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.postStatus(token, payload);
     }
+    const uid = requireFirebaseUid();
+    const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+    const me = mySnap.exists() ? (mySnap.data() as User) : null;
     const body =
       typeof payload === "string"
-        ? { type: "text", text: payload, privacy: "friends", allowShare: true }
+        ? {
+            type: "text" as StatusType,
+            text: payload,
+            privacy: "friends" as StatusPrivacy,
+            allowShare: true,
+          }
         : payload;
-    const res = await fetch(apiUrl("/api/statuses"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify(body),
-    });
-    const data = await parseJsonResponse<{ status: StatusPost }>(
-      res,
-      "Failed to share status."
-    );
-    return data.status;
+
+    const statusId = makeId("st");
+    const now = Date.now();
+    let mediaUrl: string | undefined;
+    let mediaStoragePath: string | undefined;
+    let audioUrl: string | undefined;
+
+    if (body.mediaBase64) {
+      const ext = body.type === "video" ? "webm" : "jpg";
+      mediaStoragePath = `status_media/${uid}/${statusId}.${ext}`;
+      mediaUrl = await uploadBase64ToStorage(
+        mediaStoragePath,
+        body.mediaBase64,
+        body.mediaMimeType
+      );
+    }
+    if (body.audioBase64) {
+      mediaStoragePath = `status_media/${uid}/${statusId}_voice.webm`;
+      audioUrl = await uploadBase64ToStorage(
+        mediaStoragePath,
+        body.audioBase64,
+        body.audioMimeType || "audio/webm"
+      );
+    }
+
+    const record: Record<string, unknown> = {
+      id: statusId,
+      userId: uid,
+      userName: me?.name || "SUR User",
+      userAvatar: me?.avatar || "",
+      type: body.type,
+      text: body.text.trim().slice(0, 300),
+      privacy: "friends" as StatusPrivacy,
+      allowShare: true,
+      createdAt: now,
+      expiresAt: now + STATUS_EXPIRY_MS,
+    };
+    if (body.mood) record.mood = body.mood.slice(0, 40);
+    if (body.bgStyle) record.bgStyle = body.bgStyle;
+    if (mediaUrl) record.mediaUrl = mediaUrl;
+    if (mediaStoragePath) record.mediaStoragePath = mediaStoragePath;
+    if (body.mediaMimeType) record.mediaMimeType = body.mediaMimeType;
+    if (audioUrl) record.audioUrl = audioUrl;
+    if (body.audioMimeType) record.audioMimeType = body.audioMimeType;
+    if (typeof body.durationSec === "number") {
+      record.durationSec = body.durationSec;
+    }
+    if (typeof body.sizeBytes === "number") record.sizeBytes = body.sizeBytes;
+
+    try {
+      await setDoc(doc(firebaseDb, "statuses", statusId), record);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `statuses/${statusId}`);
+    }
+
+    return {
+      ...(record as unknown as StatusPost),
+      mediaUrl,
+      audioUrl,
+      mediaBase64: body.mediaBase64,
+      audioBase64: body.audioBase64,
+    };
   }
 
   async deleteStatus(token: string, statusId: string): Promise<void> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       localStore.deleteStatus(token, statusId);
       return;
     }
-    const res = await fetch(apiUrl(`/api/statuses/${encodeURIComponent(statusId)}`), {
-      method: "DELETE",
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    await parseJsonResponse<{ success: boolean }>(res, "Failed to delete status.");
+    const uid = requireFirebaseUid();
+    try {
+      const refDoc = doc(firebaseDb, "statuses", statusId);
+      const snap = await getDoc(refDoc);
+      if (snap.exists()) {
+        const data = snap.data() as FirestoreStatusRecord;
+        if (data.userId === uid) {
+          await deleteDoc(refDoc);
+          await deleteStorageObjectSafe(data.mediaStoragePath);
+        }
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `statuses/${statusId}`);
+    }
   }
 
   async fetchMessages(token: string, peerId: string): Promise<Message[]> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.fetchMessages(token, peerId);
     }
-    const res = await fetch(apiUrl(`/api/messages/${encodeURIComponent(peerId)}`), {
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    const data = await parseJsonResponse<{ messages: Message[] }>(
-      res,
-      "Failed to load messages."
-    );
-    return data.messages;
+    const uid = requireFirebaseUid();
+    const convId = getConversationId(uid, peerId);
+    const path = `conversations/${convId}/messages`;
+
+    try {
+      const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
+      if (!convSnap.exists()) return [];
+
+      const msgSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations", convId, "messages"),
+          orderBy("createdAt", "asc"),
+          limit(150)
+        )
+      );
+      return Promise.all(
+        msgSnap.docs.map((d) => hydrateMessage(d.data() as FirestoreMessageRecord))
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
   }
 
   async fetchMessageMedia(
@@ -373,36 +1081,223 @@ class SurDatabaseService {
     mediaQuality?: MediaQuality;
     expiresAt?: number;
   }> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.fetchMessageMedia(token, messageId);
     }
-    const res = await fetch(
-      apiUrl(`/api/messages/item/${encodeURIComponent(messageId)}/media`),
-      {
-        credentials: "include",
-        headers: {
-          "X-Requested-With": "SUR-App",
-          Authorization: `Bearer ${token}`,
-        },
+    const uid = requireFirebaseUid();
+
+    let meta = messageMediaUrlCache.get(messageId);
+    if (!meta) {
+      const convId = messageConvIndex.get(messageId);
+      if (convId) {
+        const snap = await getDoc(
+          doc(firebaseDb, "conversations", convId, "messages", messageId)
+        );
+        if (snap.exists()) {
+          const rec = snap.data() as FirestoreMessageRecord;
+          if (rec.mediaUrl) {
+            meta = {
+              mediaUrl: rec.mediaUrl,
+              mediaMimeType: rec.mediaMimeType,
+              fileName: rec.fileName,
+              fileSize: rec.fileSize,
+              mediaQuality: rec.mediaQuality,
+              expiresAt: rec.expiresAt,
+            };
+          }
+        }
+      } else {
+        const convsSnap = await getDocs(
+          query(
+            collection(firebaseDb, "conversations"),
+            where("participantIds", "array-contains", uid),
+            limit(30)
+          )
+        );
+        for (const c of convsSnap.docs) {
+          const snap = await getDoc(
+            doc(firebaseDb, "conversations", c.id, "messages", messageId)
+          );
+          if (snap.exists()) {
+            const rec = snap.data() as FirestoreMessageRecord;
+            messageConvIndex.set(messageId, c.id);
+            if (rec.mediaUrl) {
+              meta = {
+                mediaUrl: rec.mediaUrl,
+                mediaMimeType: rec.mediaMimeType,
+                fileName: rec.fileName,
+                fileSize: rec.fileSize,
+                mediaQuality: rec.mediaQuality,
+                expiresAt: rec.expiresAt,
+              };
+            }
+            break;
+          }
+        }
       }
-    );
-    return parseJsonResponse(res, "Failed to download media.");
+    }
+
+    if (!meta?.mediaUrl || (meta.expiresAt && meta.expiresAt <= Date.now())) {
+      const convId = messageConvIndex.get(messageId);
+      if (convId) {
+        updateDoc(
+          doc(firebaseDb, "conversations", convId, "messages", messageId),
+          { mediaExpired: true, mediaUrl: "" }
+        ).catch(() => {});
+      }
+      throw new Error(
+        "This photo or video expired after 30 days or is no longer stored."
+      );
+    }
+
+    const mediaBase64 = await fetchUrlAsBase64(meta.mediaUrl);
+    return {
+      mediaBase64,
+      mediaMimeType: meta.mediaMimeType,
+      fileName: meta.fileName,
+      fileSize: meta.fileSize,
+      mediaQuality: meta.mediaQuality,
+      expiresAt: meta.expiresAt,
+    };
   }
 
   async deleteMessage(token: string, messageId: string): Promise<void> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       localStore.deleteMessage(token, messageId);
       return;
     }
-    const res = await fetch(apiUrl(`/api/messages/item/${encodeURIComponent(messageId)}`), {
-      method: "DELETE",
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    await parseJsonResponse<{ success: boolean }>(res, "Failed to delete message.");
+    const uid = requireFirebaseUid();
+    let convId = messageConvIndex.get(messageId);
+    if (!convId) {
+      const convsSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations"),
+          where("participantIds", "array-contains", uid),
+          limit(30)
+        )
+      );
+      for (const c of convsSnap.docs) {
+        const mSnap = await getDoc(
+          doc(firebaseDb, "conversations", c.id, "messages", messageId)
+        );
+        if (mSnap.exists()) {
+          convId = c.id;
+          break;
+        }
+      }
+    }
+    if (!convId) return;
+
+    try {
+      const msgRef = doc(firebaseDb, "conversations", convId, "messages", messageId);
+      const snap = await getDoc(msgRef);
+      if (snap.exists()) {
+        const rec = snap.data() as FirestoreMessageRecord;
+        await deleteDoc(msgRef);
+        await deleteStorageObjectSafe(rec.mediaStoragePath);
+
+        const latestSnap = await getDocs(
+          query(
+            collection(firebaseDb, "conversations", convId, "messages"),
+            orderBy("createdAt", "desc"),
+            limit(1)
+          )
+        );
+        const nextLast = latestSnap.empty
+          ? null
+          : toLastMessageSummary(latestSnap.docs[0].data() as Message);
+        await updateDoc(doc(firebaseDb, "conversations", convId), {
+          lastMessage: nextLast,
+          updatedAt: Date.now(),
+        });
+      }
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `conversations/${convId}/messages/${messageId}`
+      );
+    }
+  }
+
+  private async persistMessage(
+    receiverId: string,
+    builder: (params: {
+      uid: string;
+      myName: string;
+      convId: string;
+      msgId: string;
+      createdAt: number;
+      isGroup: boolean;
+    }) => Promise<{
+      firestoreFields: Record<string, unknown>;
+      returnExtras?: Partial<Message>;
+    }>
+  ): Promise<Message> {
+    const uid = requireFirebaseUid();
+    const convId = getConversationId(uid, receiverId);
+    const isGroup = receiverId.startsWith("grp_");
+    const msgId = makeId("msg");
+    const createdAt = Date.now();
+
+    const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+    const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
+
+    try {
+      await ensureConversationDoc(convId, uid, receiverId);
+      const { firestoreFields, returnExtras } = await builder({
+        uid,
+        myName,
+        convId,
+        msgId,
+        createdAt,
+        isGroup,
+      });
+
+      const docData: Record<string, unknown> = {
+        id: msgId,
+        conversationId: convId,
+        senderId: uid,
+        senderName: myName,
+        receiverId,
+        isGroup,
+        status: "delivered",
+        createdAt,
+        ...firestoreFields,
+      };
+
+      await setDoc(
+        doc(firebaseDb, "conversations", convId, "messages", msgId),
+        docData
+      );
+      messageConvIndex.set(msgId, convId);
+
+      const messageObj: Message = {
+        ...(docData as unknown as Message),
+        ...(returnExtras || {}),
+      };
+
+      await updateDoc(doc(firebaseDb, "conversations", convId), {
+        lastMessage: toLastMessageSummary(messageObj),
+        updatedAt: createdAt,
+      });
+
+      if (!isGroup && receiverId !== uid) {
+        setDoc(
+          doc(firebaseDb, "users", uid, "contacts", receiverId),
+          { contactUserId: receiverId, addedAt: createdAt },
+          { merge: true }
+        ).catch(() => {});
+      }
+
+      return messageObj;
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.CREATE,
+        `conversations/${convId}/messages/${msgId}`
+      );
+    }
   }
 
   async sendTextMessage(
@@ -411,26 +1306,18 @@ class SurDatabaseService {
     text: string,
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.sendTextMessage(token, receiverId, text, options);
     }
-    const res = await fetch(apiUrl("/api/messages"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({
-        receiverId,
+    return this.persistMessage(receiverId, async () => {
+      const fields: Record<string, unknown> = {
         type: "text",
-        text,
-        replyTo: options?.replyTo,
-        forwarded: options?.forwarded,
-      }),
+        text: text.trim().slice(0, 4000),
+      };
+      if (options?.replyTo) fields.replyTo = options.replyTo;
+      if (options?.forwarded) fields.forwarded = true;
+      return { firestoreFields: fields };
     });
-    const data = await parseJsonResponse<{ message: Message }>(
-      res,
-      "Failed to send message."
-    );
-    return data.message;
   }
 
   async sendVoiceMessage(
@@ -442,7 +1329,7 @@ class SurDatabaseService {
     text?: string,
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.sendVoiceMessage(
         token,
         receiverId,
@@ -453,26 +1340,32 @@ class SurDatabaseService {
         options
       );
     }
-    const res = await fetch(apiUrl("/api/messages"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({
-        receiverId,
-        type: "voice",
+    return this.persistMessage(receiverId, async ({ convId, msgId, createdAt }) => {
+      const storagePath = `chat_media/${convId}/${msgId}_voice.webm`;
+      const audioUrl = await uploadBase64ToStorage(
+        storagePath,
         audioBase64,
-        audioMimeType,
+        audioMimeType || "audio/webm"
+      );
+      const expiresAt = createdAt + MEDIA_EXPIRY_MS;
+      const fields: Record<string, unknown> = {
+        type: "voice",
+        text: (text || "").slice(0, 4000),
+        audioUrl,
+        mediaStoragePath: storagePath,
+        audioMimeType: audioMimeType || "audio/webm",
         durationSec,
-        text: text || "",
-        replyTo: options?.replyTo,
-        forwarded: options?.forwarded,
-      }),
+        mediaExpired: false,
+        expiresAt,
+        fileSize: Math.floor((audioBase64.length * 3) / 4),
+      };
+      if (options?.replyTo) fields.replyTo = options.replyTo;
+      if (options?.forwarded) fields.forwarded = true;
+      return {
+        firestoreFields: fields,
+        returnExtras: { audioBase64, expiresAt, mediaExpired: false },
+      };
     });
-    const data = await parseJsonResponse<{ message: Message }>(
-      res,
-      "Failed to send voice message."
-    );
-    return data.message;
   }
 
   async sendMediaMessage(
@@ -490,20 +1383,53 @@ class SurDatabaseService {
       forwarded?: boolean;
     }
   ): Promise<Message> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.sendMediaMessage(token, receiverId, payload);
     }
-    const res = await fetch(apiUrl("/api/messages"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ receiverId, ...payload }),
+    return this.persistMessage(receiverId, async ({ convId, msgId, createdAt }) => {
+      const safeName = sanitizeFileName(payload.fileName);
+      const storagePath = `chat_media/${convId}/${msgId}_${safeName}`;
+      const mediaUrl = await uploadBase64ToStorage(
+        storagePath,
+        payload.mediaBase64,
+        payload.mediaMimeType
+      );
+      const isPhotoOrVideo = payload.type === "image" || payload.type === "video";
+      const expiresAt = isPhotoOrVideo ? createdAt + MEDIA_EXPIRY_MS : undefined;
+
+      messageMediaUrlCache.set(msgId, {
+        mediaUrl,
+        mediaMimeType: payload.mediaMimeType,
+        fileName: payload.fileName,
+        fileSize: payload.fileSize,
+        mediaQuality: payload.mediaQuality,
+        expiresAt,
+      });
+
+      const fields: Record<string, unknown> = {
+        type: payload.type,
+        text: (payload.text || "").slice(0, 4000),
+        mediaUrl,
+        mediaStoragePath: storagePath,
+        mediaMimeType: payload.mediaMimeType,
+        hasMedia: true,
+        mediaExpired: false,
+        fileName: payload.fileName.slice(0, 260),
+        fileSize: payload.fileSize,
+      };
+      if (isPhotoOrVideo) {
+        fields.mediaQuality = payload.mediaQuality === "hd" ? "hd" : "normal";
+        fields.expiresAt = expiresAt;
+      }
+      if (payload.replyTo) fields.replyTo = payload.replyTo;
+      if (payload.forwarded) fields.forwarded = true;
+
+      return {
+        firestoreFields: fields,
+        returnExtras:
+          payload.type === "file" ? { mediaBase64: payload.mediaBase64 } : {},
+      };
     });
-    const data = await parseJsonResponse<{ message: Message }>(
-      res,
-      "Failed to send attachment."
-    );
-    return data.message;
   }
 
   async sendLocationMessage(
@@ -512,27 +1438,19 @@ class SurDatabaseService {
     location: { lat: number; lng: number; label?: string },
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.sendLocationMessage(token, receiverId, location, options);
     }
-    const res = await fetch(apiUrl("/api/messages"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({
-        receiverId,
+    return this.persistMessage(receiverId, async () => {
+      const fields: Record<string, unknown> = {
         type: "location",
-        text: location.label || "Shared Location",
+        text: (location.label || "Shared Location").slice(0, 4000),
         location,
-        replyTo: options?.replyTo,
-        forwarded: options?.forwarded,
-      }),
+      };
+      if (options?.replyTo) fields.replyTo = options.replyTo;
+      if (options?.forwarded) fields.forwarded = true;
+      return { firestoreFields: fields };
     });
-    const data = await parseJsonResponse<{ message: Message }>(
-      res,
-      "Failed to share location."
-    );
-    return data.message;
   }
 
   async sendContactMessage(
@@ -541,27 +1459,24 @@ class SurDatabaseService {
     sharedContact: { id: string; name: string; phone: string },
     options?: { replyTo?: ReplyPreview; forwarded?: boolean }
   ): Promise<Message> {
-    if (isStandaloneNative()) {
-      return localStore.sendContactMessage(token, receiverId, sharedContact, options);
-    }
-    const res = await fetch(apiUrl("/api/messages"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({
+    if (token.startsWith("local_tok_")) {
+      return localStore.sendContactMessage(
+        token,
         receiverId,
-        type: "contact",
-        text: sharedContact.name,
         sharedContact,
-        replyTo: options?.replyTo,
-        forwarded: options?.forwarded,
-      }),
+        options
+      );
+    }
+    return this.persistMessage(receiverId, async () => {
+      const fields: Record<string, unknown> = {
+        type: "contact",
+        text: sharedContact.name.slice(0, 4000),
+        sharedContact,
+      };
+      if (options?.replyTo) fields.replyTo = options.replyTo;
+      if (options?.forwarded) fields.forwarded = true;
+      return { firestoreFields: fields };
     });
-    const data = await parseJsonResponse<{ message: Message }>(
-      res,
-      "Failed to share contact."
-    );
-    return data.message;
   }
 
   async sendMissedCallMessage(
@@ -569,41 +1484,104 @@ class SurDatabaseService {
     receiverId: string,
     callType: "audio" | "video"
   ): Promise<Message> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return localStore.sendMissedCallMessage(token, receiverId, callType);
     }
-    const res = await fetch(apiUrl("/api/messages"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({
-        receiverId,
+    return this.persistMessage(receiverId, async () => ({
+      firestoreFields: {
         type: "missed_call",
         callType,
         text: callType === "video" ? "Missed Video Call" : "Missed Audio Call",
-      }),
-    });
-    const data = await parseJsonResponse<{ message: Message }>(
-      res,
-      "Failed to log missed call."
-    );
-    return data.message;
+      },
+    }));
   }
 
   async clearChatHistory(token: string, peerId: string): Promise<void> {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       localStore.clearChatHistory(token, peerId);
       return;
     }
-    const res = await fetch(apiUrl(`/api/messages/${encodeURIComponent(peerId)}`), {
-      method: "DELETE",
-      credentials: "include",
-      headers: {
-        "X-Requested-With": "SUR-App",
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    await parseJsonResponse<{ success: boolean }>(res, "Failed to clear chat history.");
+    const uid = requireFirebaseUid();
+    const convId = getConversationId(uid, peerId);
+    try {
+      const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
+      if (!convSnap.exists()) return;
+      const msgsSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations", convId, "messages"),
+          limit(200)
+        )
+      );
+      const batch = writeBatch(firebaseDb);
+      for (const d of msgsSnap.docs) {
+        const rec = d.data() as FirestoreMessageRecord;
+        batch.delete(d.ref);
+        if (rec.mediaStoragePath) {
+          deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+        }
+      }
+      batch.update(doc(firebaseDb, "conversations", convId), {
+        lastMessage: null,
+        updatedAt: Date.now(),
+      });
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `conversations/${convId}/messages`
+      );
+    }
+  }
+
+  async markSeen(token: string, peerId: string): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.markSeen(token, peerId);
+      return;
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return;
+    const convId = getConversationId(uid, peerId);
+
+    try {
+      const convRef = doc(firebaseDb, "conversations", convId);
+      const convSnap = await getDoc(convRef);
+      if (!convSnap.exists()) return;
+      const conv = convSnap.data() as ConversationDoc;
+
+      if (
+        conv.lastMessage &&
+        conv.lastMessage.senderId !== uid &&
+        conv.lastMessage.status !== "seen"
+      ) {
+        await updateDoc(convRef, {
+          lastMessage: { ...conv.lastMessage, status: "seen" },
+          updatedAt: Date.now(),
+        });
+      }
+
+      const msgsSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations", convId, "messages"),
+          orderBy("createdAt", "desc"),
+          limit(30)
+        )
+      );
+      const batch = writeBatch(firebaseDb);
+      let updates = 0;
+      for (const d of msgsSnap.docs) {
+        const m = d.data() as FirestoreMessageRecord;
+        if (m.senderId !== uid && m.status !== "seen") {
+          batch.update(d.ref, { status: "seen" });
+          updates++;
+        }
+      }
+      if (updates > 0) {
+        await batch.commit();
+      }
+    } catch {
+      // Non-fatal on weak network
+    }
   }
 
   async askSurAi(
@@ -612,7 +1590,7 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     recentMessages?: string[]
   ): Promise<{ reply: string }> {
-    if (isStandaloneNative()) {
+    if (isStandaloneNative() || token.startsWith("local_tok_")) {
       return localStore.askSurAi(prompt, targetLanguage);
     }
     const res = await fetch(apiUrl("/api/chat-ai"), {
@@ -624,25 +1602,12 @@ class SurDatabaseService {
     return parseJsonResponse<{ reply: string }>(res, "SUR AI could not respond.");
   }
 
-  async markSeen(token: string, peerId: string): Promise<void> {
-    if (isStandaloneNative()) {
-      localStore.markSeen(token, peerId);
-      return;
-    }
-    await fetch(apiUrl("/api/messages/seen"), {
-      method: "POST",
-      credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ peerId }),
-    });
-  }
-
   async translateText(
     token: string,
     text: string,
     targetLanguage: LanguageCode
   ): Promise<TextTranslationResult> {
-    if (isStandaloneNative()) {
+    if (isStandaloneNative() || token.startsWith("local_tok_")) {
       return localStore.translateText(text, targetLanguage);
     }
     const res = await fetch(apiUrl("/api/translate/text"), {
@@ -661,7 +1626,7 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     includeAudio = true
   ): Promise<VoiceTranslationResult> {
-    if (isStandaloneNative()) {
+    if (isStandaloneNative() || token.startsWith("local_tok_")) {
       return localStore.translateVoice(audioBase64, mimeType, targetLanguage);
     }
     const res = await fetch(apiUrl("/api/translate/voice"), {
@@ -670,7 +1635,10 @@ class SurDatabaseService {
       headers: this.authHeaders(token),
       body: JSON.stringify({ audioBase64, mimeType, targetLanguage, includeAudio }),
     });
-    return parseJsonResponse<VoiceTranslationResult>(res, "Voice translation failed.");
+    return parseJsonResponse<VoiceTranslationResult>(
+      res,
+      "Voice translation failed."
+    );
   }
 
   async speakText(
@@ -678,7 +1646,7 @@ class SurDatabaseService {
     text: string,
     targetLanguage: LanguageCode
   ): Promise<{ audioBase64: string; mimeType: string }> {
-    if (isStandaloneNative()) {
+    if (isStandaloneNative() || token.startsWith("local_tok_")) {
       throw new Error("Connect a SUR server URL to enable AI speech playback.");
     }
     const res = await fetch(apiUrl("/api/tts"), {
@@ -694,84 +1662,82 @@ class SurDatabaseService {
   }
 
   connectRealtime(token: string, handlers: RealtimeHandlers): () => void {
-    if (isStandaloneNative()) {
+    if (token.startsWith("local_tok_")) {
       return () => {};
     }
-    let closed = false;
-    let ws: WebSocket | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let retryDelay = 1000;
-    let hasConnectedOnce = false;
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return () => {};
 
-    const connect = () => {
-      if (closed) return;
-      const socketUrl = wsUrl(`/ws?token=${encodeURIComponent(token)}`);
-      ws = new WebSocket(socketUrl);
+    const knownLastMessageByConv = new Map<string, string>();
+    let initialLoad = true;
 
-      ws.onopen = () => {
-        retryDelay = 1000;
-        if (hasConnectedOnce) {
-          handlers.onReconnect?.();
-        }
-        hasConnectedOnce = true;
-      };
+    const convQuery = query(
+      collection(firebaseDb, "conversations"),
+      where("participantIds", "array-contains", uid),
+      limit(100)
+    );
 
-      ws.onmessage = (evt) => {
-        try {
-          const parsed = JSON.parse(String(evt.data)) as {
-            event: string;
-            payload: unknown;
-          };
-          if (parsed.event === "message:new") {
-            handlers.onNewMessage?.(parsed.payload as Message);
-          } else if (parsed.event === "message:deleted") {
-            handlers.onMessageDeleted?.(
-              parsed.payload as {
-                messageId: string;
-                conversationId: string;
-                senderId: string;
-                receiverId: string;
-                isGroup: boolean;
-              }
-            );
-          } else if (parsed.event === "message:status") {
-            handlers.onStatusUpdate?.(
-              parsed.payload as {
-                messageIds: string[];
-                status: MessageStatus;
-                peerId: string;
-              }
-            );
-          } else if (parsed.event === "presence:update") {
-            handlers.onPresenceUpdate?.(
-              parsed.payload as {
-                userId: string;
-                online: boolean;
-                lastSeenAt: number;
-              }
-            );
+    const unsubscribeConvs = onSnapshot(
+      convQuery,
+      async (snapshot) => {
+        if (initialLoad) {
+          for (const d of snapshot.docs) {
+            const conv = d.data() as ConversationDoc;
+            if (conv.lastMessage?.id) {
+              knownLastMessageByConv.set(
+                conv.id,
+                `${conv.lastMessage.id}:${conv.lastMessage.status}`
+              );
+            }
           }
-        } catch {
-          // Ignore malformed frame
+          initialLoad = false;
+          return;
         }
-      };
 
-      ws.onclose = () => {
-        if (!closed) {
-          reconnectTimer = setTimeout(() => {
-            retryDelay = Math.min(retryDelay * 1.5, 8000);
-            connect();
-          }, retryDelay);
+        for (const change of snapshot.docChanges()) {
+          const conv = change.doc.data() as ConversationDoc;
+          const lm = conv.lastMessage;
+          if (!lm) continue;
+
+          const prevKey = knownLastMessageByConv.get(conv.id);
+          const nextKey = `${lm.id}:${lm.status}`;
+          if (prevKey === nextKey) continue;
+          knownLastMessageByConv.set(conv.id, nextKey);
+
+          const prevId = prevKey?.split(":")[0];
+          if (prevId !== lm.id) {
+            try {
+              const msgSnap = await getDoc(
+                doc(firebaseDb, "conversations", conv.id, "messages", lm.id)
+              );
+              if (msgSnap.exists()) {
+                const hydrated = await hydrateMessage(
+                  msgSnap.data() as FirestoreMessageRecord
+                );
+                handlers.onNewMessage?.(hydrated);
+              }
+            } catch {
+              // Fallback to summary if detail fetch fails offline
+            }
+          } else {
+            const peerId = conv.isGroup
+              ? conv.id
+              : conv.participantIds.find((p) => p !== uid) || conv.id;
+            handlers.onStatusUpdate?.({
+              messageIds: [lm.id],
+              status: lm.status,
+              peerId,
+            });
+          }
         }
-      };
-    };
-
-    connect();
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, "conversations");
+      }
+    );
 
     return () => {
-      closed = true;
-      if (reconnectTimer) clearTimeout(reconnectTimer);
-      if (ws) ws.close();
+      unsubscribeConvs();
     };
   }
 }

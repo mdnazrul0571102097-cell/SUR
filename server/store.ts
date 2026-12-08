@@ -1239,14 +1239,13 @@ class Store {
 
   getStatusesForUser(userId: string): StatusPost[] {
     this.purgeExpiredStatuses();
+    const myContacts = new Set(this.data.contacts[userId] || []);
     return this.data.statuses
       .filter((st) => {
         if (st.userId === userId) return true;
         if (this.isBlockedBetween(userId, st.userId)) return false;
-        if (st.privacy === "public") return true;
-        // Friends-only: viewer must be in the author's SUR contacts
         const authorContacts = this.data.contacts[st.userId] || [];
-        return authorContacts.includes(userId);
+        return myContacts.has(st.userId) || authorContacts.includes(userId);
       })
       .map((st) => {
         const author = this.data.users[st.userId];
