@@ -1,8 +1,4 @@
-import avatarKhalid from "../assets/images/avatar_khalid_sa_1796391254766.jpg";
-import avatarOmar from "../assets/images/avatar_omar_ae_1796391254838.jpg";
-import avatarPriya from "../assets/images/avatar_priya_in_1796391254959.jpg";
-import avatarTariq from "../assets/images/avatar_tariq_bd_1796391255501.jpg";
-import { getDemoUsers } from "../data/demoContacts";
+import { getDemoStatuses, getDemoUsers } from "../data/demoContacts";
 import type {
   AuthSession,
   ContactItem,
@@ -128,54 +124,6 @@ function getConversationId(userA: string, userB: string): string {
   return [userA, userB].sort().join("__");
 }
 
-function createSeededStatuses(): StatusPost[] {
-  const now = Date.now();
-  return [
-    {
-      id: "st_1",
-      userId: "user_tariq_bd",
-      userName: "Tariq Rahman",
-      userAvatar: avatarTariq,
-      type: "text",
-      text: "গ্রামের দুর্বল নেটেও SUR দারুণ ফাস্ট চলছে!",
-      mood: "Happy",
-      bgStyle: "ocean",
-      privacy: "public",
-      allowShare: true,
-      createdAt: now - 1000 * 60 * 25,
-      expiresAt: now - 1000 * 60 * 25 + STATUS_EXPIRY_MS,
-    },
-    {
-      id: "st_2",
-      userId: "user_khalid_sa",
-      userName: "Khalid Al-Mansoor",
-      userAvatar: avatarKhalid,
-      type: "text",
-      text: "مساء الخير للجميع من الرياض ☀️",
-      mood: "Grateful",
-      bgStyle: "sunset",
-      privacy: "public",
-      allowShare: true,
-      createdAt: now - 1000 * 60 * 90,
-      expiresAt: now - 1000 * 60 * 90 + STATUS_EXPIRY_MS,
-    },
-    {
-      id: "st_3",
-      userId: "user_priya_in",
-      userName: "Priya Sharma",
-      userAvatar: avatarPriya,
-      type: "text",
-      text: "Good evening! Happy to connect across borders on SUR.",
-      mood: "Travel",
-      bgStyle: "emerald",
-      privacy: "friends",
-      allowShare: true,
-      createdAt: now - 1000 * 60 * 180,
-      expiresAt: now - 1000 * 60 * 180 + STATUS_EXPIRY_MS,
-    },
-  ];
-}
-
 function createInitialStore(): LocalStoreData {
   const users: Record<string, LocalUser> = {};
   const phoneIndex: Record<string, string> = {};
@@ -192,7 +140,7 @@ function createInitialStore(): LocalStoreData {
     phoneIndex,
     contacts,
     groups: {},
-    statuses: createSeededStatuses(),
+    statuses: getDemoStatuses(),
     messages: [],
     sessions: {},
     blockedUsers: {},
@@ -236,13 +184,9 @@ class LocalSurStore {
         try {
           const parsed = JSON.parse(raw) as Partial<LocalStoreData>;
           if (parsed && parsed.users && parsed.phoneIndex) {
-            const avatarBySeedId: Record<string, string> = {
-              user_tariq_bd: avatarTariq,
-              user_khalid_sa: avatarKhalid,
-              user_priya_in: avatarPriya,
-              user_omar_ae: avatarOmar,
-            };
+            const avatarBySeedId: Record<string, string> = {};
             for (const u of SEEDED_USERS) {
+              avatarBySeedId[u.id] = u.avatar;
               if (!parsed.users[u.id]) {
                 parsed.users[u.id] = { ...u };
                 parsed.phoneIndex[u.phone] = u.id;
@@ -284,6 +228,7 @@ class LocalSurStore {
                 }
               }
             }
+            const fallbackStatuses = getDemoStatuses();
             return {
               users: parsed.users,
               phoneIndex: parsed.phoneIndex,
@@ -294,7 +239,7 @@ class LocalSurStore {
                     ...s,
                     userAvatar: avatarBySeedId[s.userId] || s.userAvatar,
                   }))
-                : createSeededStatuses(),
+                : fallbackStatuses,
               messages: existingMsgs,
               sessions: parsed.sessions || {},
               blockedUsers: parsed.blockedUsers || {},
@@ -471,6 +416,11 @@ class LocalSurStore {
           sender: SEEDED_USERS[3],
           text: "Thanks! Sounds good, talk to you on SUR.",
           offsetMs: 86400000 * 2,
+        },
+        {
+          sender: SEEDED_USERS[4],
+          text: "السلام علیکم! SUR پر بات کر کے اچھا لگا۔",
+          offsetMs: 60000 * 240,
         },
       ];
 
