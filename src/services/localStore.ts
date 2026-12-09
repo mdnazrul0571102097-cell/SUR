@@ -121,6 +121,66 @@ const SEEDED_USERS: LocalUser[] = [
     lastSeenAt: Date.now() - 180000,
     online: false,
   },
+  {
+    id: "user_fatima_pk",
+    name: "Fatima Noor",
+    phone: "+923001234567",
+    countryCode: "+92",
+    avatar: "",
+    status: "اسلام آباد · SUR پر دستیاب",
+    preferredLanguage: "ur",
+    createdAt: Date.now() - 86400000 * 1,
+    lastSeenAt: Date.now() - 45000,
+    online: true,
+  },
+  {
+    id: "user_carlos_es",
+    name: "Carlos Mendoza",
+    phone: "+34600123456",
+    countryCode: "+34",
+    avatar: "",
+    status: "Madrid · Conectado en SUR",
+    preferredLanguage: "es",
+    createdAt: Date.now() - 86400000 * 6,
+    lastSeenAt: Date.now() - 900000,
+    online: false,
+  },
+  {
+    id: "user_aaliyah_uk",
+    name: "Aaliyah Smith",
+    phone: "+447700900077",
+    countryCode: "+44",
+    avatar: "",
+    status: "London · Global SUR user",
+    preferredLanguage: "en",
+    createdAt: Date.now() - 86400000 * 7,
+    lastSeenAt: Date.now() - 30000,
+    online: true,
+  },
+  {
+    id: "user_chen_cn",
+    name: "Chen Wei",
+    phone: "+8613800138000",
+    countryCode: "+86",
+    avatar: "",
+    status: "Beijing · Online on SUR",
+    preferredLanguage: "en",
+    createdAt: Date.now() - 86400000 * 8,
+    lastSeenAt: Date.now() - 500000,
+    online: false,
+  },
+  {
+    id: "user_lucas_br",
+    name: "Lucas Silva",
+    phone: "+5511987654321",
+    countryCode: "+55",
+    avatar: "",
+    status: "São Paulo · SUR conectado",
+    preferredLanguage: "es",
+    createdAt: Date.now() - 86400000 * 9,
+    lastSeenAt: Date.now() - 75000,
+    online: true,
+  },
 ];
 
 const BUILTIN_TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
@@ -270,44 +330,62 @@ class LocalSurStore {
         return createInitialStore();
       }
       const raw = localStorage.getItem(LOCAL_STORE_KEY);
+      const fresh = createInitialStore();
       if (raw) {
-        const parsed = JSON.parse(raw) as Partial<LocalStoreData>;
-        if (parsed && parsed.users && parsed.phoneIndex && Array.isArray(parsed.messages)) {
-          const avatarBySeedId: Record<string, string> = {
-            user_tariq_bd: avatarTariq,
-            user_khalid_sa: avatarKhalid,
-            user_priya_in: avatarPriya,
-            user_omar_ae: avatarOmar,
-          };
-          for (const [id, url] of Object.entries(avatarBySeedId)) {
-            if (parsed.users[id]) {
-              parsed.users[id].avatar = url;
+        try {
+          const parsed = JSON.parse(raw) as Partial<LocalStoreData>;
+          if (parsed && parsed.users && parsed.phoneIndex) {
+            const avatarBySeedId: Record<string, string> = {
+              user_tariq_bd: avatarTariq,
+              user_khalid_sa: avatarKhalid,
+              user_priya_in: avatarPriya,
+              user_omar_ae: avatarOmar,
+            };
+            for (const u of SEEDED_USERS) {
+              if (!parsed.users[u.id]) {
+                parsed.users[u.id] = { ...u };
+                parsed.phoneIndex[u.phone] = u.id;
+              }
+              if (u.avatar && !parsed.users[u.id].avatar) {
+                parsed.users[u.id].avatar = u.avatar;
+              }
             }
+            if (!parsed.contacts) {
+              parsed.contacts = {};
+            }
+            for (const [uid] of Object.entries(parsed.users)) {
+              if (!parsed.contacts[uid]) {
+                parsed.contacts[uid] = Object.keys(parsed.users).filter((o) => o !== uid);
+              }
+            }
+            return {
+              users: parsed.users,
+              phoneIndex: parsed.phoneIndex,
+              contacts: parsed.contacts || fresh.contacts,
+              groups: parsed.groups || {},
+              statuses: Array.isArray(parsed.statuses) && parsed.statuses.length > 0
+                ? parsed.statuses.map((s) => ({
+                    ...s,
+                    userAvatar: avatarBySeedId[s.userId] || s.userAvatar,
+                  }))
+                : createSeededStatuses(),
+              messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+              sessions: parsed.sessions || {},
+              blockedUsers: parsed.blockedUsers || {},
+              deviceAccounts: Array.isArray(parsed.deviceAccounts) ? parsed.deviceAccounts : [],
+            };
           }
-          return {
-            users: parsed.users,
-            phoneIndex: parsed.phoneIndex,
-            contacts: parsed.contacts || {},
-            groups: parsed.groups || {},
-            statuses: Array.isArray(parsed.statuses)
-              ? parsed.statuses.map((s) => ({
-                  ...s,
-                  userAvatar: avatarBySeedId[s.userId] || s.userAvatar,
-                }))
-              : createSeededStatuses(),
-            messages: parsed.messages,
-            sessions: parsed.sessions || {},
-            blockedUsers: parsed.blockedUsers || {},
-            deviceAccounts: Array.isArray(parsed.deviceAccounts) ? parsed.deviceAccounts : [],
-          };
+        } catch {
+          // Fallback to fresh store
         }
       }
+      this.save(fresh);
+      return fresh;
     } catch {
-      // Corrupt cache -> reset cleanly
+      const fresh = createInitialStore();
+      this.save(fresh);
+      return fresh;
     }
-    const fresh = createInitialStore();
-    this.save(fresh);
-    return fresh;
   }
 
   private save(data: LocalStoreData): void {

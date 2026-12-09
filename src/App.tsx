@@ -438,9 +438,9 @@ export default function App() {
           activeContact ? "hidden md:flex" : "flex"
         } w-full md:w-[375px] lg:w-[405px] shrink-0 flex-col bg-white md:border-e border-slate-200/80 h-full relative`}
       >
-        {/* Premium Blue SUR Header on Chats tab only (hidden on Status & Search) */}
+        {/* Soft professional subtle gradient SUR Header on Chats tab only */}
         {activeTab === "chats" && (
-          <header className="relative z-10 bg-[linear-gradient(180deg,#1B55C4_0%,#0873DA_52%,#03A0EB_100%)] shadow-[0_6px_18px_-2px_rgba(6,86,198,0.32)] pt-safe shrink-0">
+          <header className="relative z-10 bg-[linear-gradient(180deg,#0E84F0_0%,#096CCF_100%)] shadow-[0_2px_8px_rgba(9,108,207,0.20)] pt-safe shrink-0">
             <div className="px-4 py-2 flex items-center justify-between">
               <button
                 type="button"
@@ -455,7 +455,7 @@ export default function App() {
                 type="button"
                 onClick={() => setProfileOpen(true)}
                 aria-label={session.user.name}
-                className="w-[46px] h-[46px] rounded-full overflow-hidden border-[2.5px] border-white shadow-[0_3px_12px_rgba(0,35,105,0.30)] active:scale-95 transition-transform focus:outline-none shrink-0 bg-white/15 flex items-center justify-center"
+                className="w-[46px] h-[46px] rounded-full overflow-hidden border-[3px] border-white shadow-[0_2px_10px_rgba(0,0,0,0.18)] active:scale-95 transition-transform focus:outline-none shrink-0 bg-white/20 flex items-center justify-center"
               >
                 <Avatar
                   name={session.user.name}

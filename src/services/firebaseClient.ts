@@ -106,13 +106,8 @@ export async function testFirestoreConnection(): Promise<void> {
   if (connectionTested) return;
   connectionTested = true;
   try {
-    await getDocFromServer(doc(firebaseDb, "test", "connection"));
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes("the client is offline")
-    ) {
-      console.error("Please check your Firebase configuration.");
-    }
+    await getDocFromServer(doc(firebaseDb, "test", "connection")).catch(() => {});
+  } catch {
+    // Graceful offline fallback
   }
 }
