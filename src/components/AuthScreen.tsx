@@ -71,7 +71,7 @@ export function AuthScreen({
       {/* Top Language Switcher */}
       <div className="w-full max-w-5xl mx-auto flex items-center justify-end gap-4">
         <div className="flex items-center gap-2 bg-white border border-slate-200/80 rounded-xl px-2.5 h-10 shadow-xs">
-          <Globe className="w-4 h-4 text-[#0B84E8] shrink-0" />
+          <Globe className="w-4 h-4 text-[#167BE0] shrink-0" />
           <select
             aria-label={t.languageLabel}
             value={language}
@@ -91,7 +91,7 @@ export function AuthScreen({
       <div className="w-full max-w-5xl mx-auto my-auto py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
         {/* Brand Visual Hero (Desktop & Mobile Top) */}
         <div className="lg:col-span-6 flex flex-col items-center lg:items-start text-center lg:text-start space-y-5">
-          <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-[26px] overflow-hidden shadow-xl shadow-[#0B84E8]/20">
+          <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-[26px] overflow-hidden shadow-xl shadow-[#167BE0]/20">
             <img
               src={SUR_ICON_SRC}
               alt="SUR App Icon"
@@ -108,7 +108,7 @@ export function AuthScreen({
           </div>
           <div className="hidden lg:flex items-center gap-4 text-sm text-slate-500 pt-2">
             <span className="inline-flex items-center gap-1.5">
-              <Globe className="w-4 h-4 text-[#0B84E8]" />
+              <Globe className="w-4 h-4 text-[#167BE0]" />
               <span>English · বাংলা · العربية · اردو · हिन्दी · Español</span>
             </span>
           </div>
@@ -136,7 +136,7 @@ export function AuthScreen({
                 placeholder={t.fullNamePlaceholder}
                 autoComplete="name"
                 maxLength={60}
-                className="w-full h-12 px-4 rounded-xl bg-slate-50 border border-slate-200 text-base text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/25 focus:border-[#0B84E8] transition-colors"
+                className="w-full h-12 px-4 rounded-xl bg-slate-50 border border-slate-200 text-base text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/25 focus:border-[#167BE0] transition-colors"
               />
             </div>
 
@@ -170,7 +170,7 @@ export function AuthScreen({
                   onChange={(e) => setRawPhone(e.target.value)}
                   placeholder={country.example}
                   autoComplete="tel-national"
-                  className="flex-1 min-w-0 h-12 px-4 rounded-xl bg-slate-50 border border-slate-200 text-base text-slate-900 placeholder:text-slate-400 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/25 focus:border-[#0B84E8] transition-colors"
+                  className="flex-1 min-w-0 h-12 px-4 rounded-xl bg-slate-50 border border-slate-200 text-base text-slate-900 placeholder:text-slate-400 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/25 focus:border-[#167BE0] transition-colors"
                 />
               </div>
 
@@ -178,7 +178,7 @@ export function AuthScreen({
               {rawPhone.trim().length > 0 && (
                 <div className="pt-1 space-y-0.5 text-xs text-slate-500">
                   {hadLeadingZero && (
-                    <p className="text-[#0873DA] font-medium">
+                    <p className="text-[#1268C4] font-medium">
                       {t.leadingZeroNotice}
                     </p>
                   )}
@@ -204,7 +204,7 @@ export function AuthScreen({
             <button
               type="submit"
               disabled={loading}
-              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] active:scale-[0.99] disabled:opacity-60 text-white font-display font-semibold text-base flex items-center justify-center gap-2 shadow-md shadow-[#0B84E8]/20 transition-all"
+              className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] active:scale-[0.99] disabled:opacity-60 text-white font-display font-semibold text-base flex items-center justify-center gap-2 shadow-md shadow-[#167BE0]/20 transition-all"
             >
               <span>{loading ? t.signingIn : t.continueButton}</span>
               <ArrowRight className="w-4 h-4 rtl:rotate-180" />

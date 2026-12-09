@@ -50,7 +50,7 @@ export function SettingsTab({
         {/* 2G / Low-Data Mode Toggle */}
         <div className="p-3.5 rounded-2xl bg-[#F2F5FA] border border-slate-200/70 flex items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <span className="w-9 h-9 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0 mt-0.5">
+            <span className="w-9 h-9 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0 mt-0.5">
               <Wifi className="w-4 h-4" />
             </span>
             <div className="min-w-0">
@@ -69,7 +69,7 @@ export function SettingsTab({
             aria-checked={lowDataMode}
             onClick={() => onToggleLowDataMode(!lowDataMode)}
             className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
-              lowDataMode ? "bg-[#0B84E8]" : "bg-slate-300"
+              lowDataMode ? "bg-[#167BE0]" : "bg-slate-300"
             }`}
           >
             <span
@@ -83,7 +83,7 @@ export function SettingsTab({
         {/* App Language Switcher */}
         <div className="space-y-2.5 pt-2 border-t border-slate-100">
           <div className="flex items-center gap-2 text-sm font-medium text-slate-700">
-            <Globe className="w-4 h-4 text-[#0B84E8]" />
+            <Globe className="w-4 h-4 text-[#167BE0]" />
             <span>{t.settings.interfaceLanguage}</span>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -96,12 +96,12 @@ export function SettingsTab({
                   onClick={() => handleLanguagePick(code)}
                   className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-sm font-medium flex items-center justify-between transition-colors ${
                     active
-                      ? "bg-blue-50 border-[#0B84E8] text-[#0B84E8]"
+                      ? "bg-blue-50 border-[#167BE0] text-[#167BE0]"
                       : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
                   }`}
                 >
                   <span>{LANGUAGE_LABELS[code].native}</span>
-                  {active && <Check className="w-4 h-4 text-[#0B84E8]" />}
+                  {active && <Check className="w-4 h-4 text-[#167BE0]" />}
                 </button>
               );
             })}

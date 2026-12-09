@@ -41,6 +41,12 @@ import {
   fetchUrlAsBase64,
   uploadBase64ToStorage,
 } from "./firebaseMedia";
+import {
+  getDemoStarterMessage,
+  getDemoStatuses,
+  getDemoUserById,
+  getDemoUsers,
+} from "../data/demoContacts";
 import { localStore } from "./localStore";
 
 const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
@@ -334,120 +340,158 @@ class SurDatabaseService {
     }
     const uid = requireFirebaseUid();
 
-    try {
-      const [contactsSnap, convsSnap, groupsSnap] = await Promise.all([
-        getDocs(
-          query(collection(firebaseDb, "users", uid, "contacts"), limit(100))
-        ),
-        getDocs(
-          query(
-            collection(firebaseDb, "conversations"),
-            where("participantIds", "array-contains", uid),
-            limit(100)
-          )
-        ),
-        getDocs(
-          query(
-            collection(firebaseDb, "groups"),
-            where("memberIds", "array-contains", uid),
-            limit(50)
-          )
-        ),
-      ]);
+    const demoUsers = getDemoUsers();
+    const demoIds = new Set(demoUsers.map((u) => u.id));
 
-      const peerLastMessage = new Map<
-        string,
-        ConversationDoc["lastMessage"]
-      >();
-      const directPeerIds = new Set<string>();
+    const [contactsRes, convsRes, groupsRes] = await Promise.allSettled([
+      getDocs(
+        query(collection(firebaseDb, "users", uid, "contacts"), limit(100))
+      ),
+      getDocs(
+        query(
+          collection(firebaseDb, "conversations"),
+          where("participantIds", "array-contains", uid),
+          limit(100)
+        )
+      ),
+      getDocs(
+        query(
+          collection(firebaseDb, "groups"),
+          where("memberIds", "array-contains", uid),
+          limit(50)
+        )
+      ),
+    ]);
 
-      for (const d of contactsSnap.docs) {
-        const data = d.data() as { contactUserId: string };
-        if (data.contactUserId && data.contactUserId !== uid) {
-          directPeerIds.add(data.contactUserId);
-        }
+    const contactsDocs =
+      contactsRes.status === "fulfilled" ? contactsRes.value.docs : [];
+    const convsDocs = convsRes.status === "fulfilled" ? convsRes.value.docs : [];
+    const groupsDocs =
+      groupsRes.status === "fulfilled" ? groupsRes.value.docs : [];
+
+    const peerLastMessage = new Map<string, ConversationDoc["lastMessage"]>();
+    const directPeerIds = new Set<string>();
+
+    for (const d of contactsDocs) {
+      const data = d.data() as { contactUserId: string };
+      if (data.contactUserId && data.contactUserId !== uid) {
+        directPeerIds.add(data.contactUserId);
       }
+    }
 
-      const convsById = new Map<string, ConversationDoc>();
-      for (const d of convsSnap.docs) {
-        const conv = d.data() as ConversationDoc;
-        convsById.set(conv.id, conv);
-        if (!conv.isGroup) {
-          const peerId = conv.participantIds.find((p) => p !== uid);
-          if (peerId) {
-            directPeerIds.add(peerId);
-            if (conv.lastMessage) {
-              peerLastMessage.set(peerId, conv.lastMessage);
-            }
+    const convsById = new Map<string, ConversationDoc>();
+    for (const d of convsDocs) {
+      const conv = d.data() as ConversationDoc;
+      convsById.set(conv.id, conv);
+      if (!conv.isGroup) {
+        const peerId = conv.participantIds.find((p) => p !== uid);
+        if (peerId) {
+          directPeerIds.add(peerId);
+          if (conv.lastMessage) {
+            peerLastMessage.set(peerId, conv.lastMessage);
           }
         }
       }
-
-      const list: ContactItem[] = [];
-
-      const peerFetches = Array.from(directPeerIds).map(async (peerId) => {
-        const snap = await getDoc(doc(firebaseDb, "users", peerId));
-        if (!snap.exists()) return;
-        const peer = snap.data() as User;
-        const lastMessage = peerLastMessage.get(peerId) || null;
-        const unreadCount =
-          lastMessage &&
-          lastMessage.senderId !== uid &&
-          lastMessage.status !== "seen"
-            ? 1
-            : 0;
-        list.push({
-          user: { ...peer, avatar: peer.avatar || "" },
-          isGroup: false,
-          lastMessage,
-          unreadCount,
-        });
-      });
-      await Promise.all(peerFetches);
-
-      for (const d of groupsSnap.docs) {
-        const grp = d.data() as {
-          id: string;
-          name: string;
-          memberIds: string[];
-          createdAt: number;
-        };
-        const conv = convsById.get(grp.id);
-        const lastMessage = conv?.lastMessage || null;
-        const unreadCount =
-          lastMessage &&
-          lastMessage.senderId !== uid &&
-          lastMessage.status !== "seen"
-            ? 1
-            : 0;
-        list.push({
-          user: {
-            id: grp.id,
-            name: grp.name,
-            phone: `${grp.memberIds.length} members`,
-            countryCode: "",
-            avatar: "",
-            status: `${grp.memberIds.length} members`,
-            preferredLanguage: "en",
-            createdAt: grp.createdAt,
-            lastSeenAt: conv?.updatedAt || grp.createdAt,
-          },
-          isGroup: true,
-          memberCount: grp.memberIds.length,
-          lastMessage,
-          unreadCount,
-        });
-      }
-
-      list.sort((a, b) => {
-        const tA = a.lastMessage ? a.lastMessage.createdAt : a.user.createdAt;
-        const tB = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
-        return tB - tA;
-      });
-      return list;
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, "conversations");
     }
+
+    for (const demo of demoUsers) {
+      if (demo.id !== uid) {
+        directPeerIds.add(demo.id);
+      }
+    }
+
+    const list: ContactItem[] = [];
+
+    const peerFetches = Array.from(directPeerIds).map(async (peerId) => {
+      let peer: User | undefined;
+      try {
+        const snap = await getDoc(doc(firebaseDb, "users", peerId));
+        if (snap.exists()) {
+          peer = snap.data() as User;
+        }
+      } catch {
+        // Offline/network error falls back to demo user below when applicable
+      }
+      if (!peer && demoIds.has(peerId)) {
+        peer = getDemoUserById(peerId);
+      }
+      if (!peer) return;
+
+      const convId = getConversationId(uid, peerId);
+      const existingConv = convsById.get(convId);
+      let lastMessage = peerLastMessage.get(peerId) || null;
+      if (!existingConv && demoIds.has(peerId)) {
+        const starter = getDemoStarterMessage(uid, peerId, convId);
+        if (starter) {
+          lastMessage = {
+            id: starter.id,
+            senderId: starter.senderId,
+            receiverId: starter.receiverId,
+            senderName: starter.senderName,
+            isGroup: false,
+            type: starter.type,
+            text: starter.text,
+            status: starter.status,
+            createdAt: starter.createdAt,
+          };
+        }
+      }
+      const unreadCount =
+        lastMessage &&
+        lastMessage.senderId !== uid &&
+        lastMessage.status !== "seen" &&
+        Boolean(existingConv)
+          ? 1
+          : 0;
+      list.push({
+        user: { ...peer, avatar: peer.avatar || "" },
+        isGroup: false,
+        lastMessage,
+        unreadCount,
+      });
+    });
+    await Promise.all(peerFetches);
+
+    for (const d of groupsDocs) {
+      const grp = d.data() as {
+        id: string;
+        name: string;
+        memberIds: string[];
+        createdAt: number;
+      };
+      const conv = convsById.get(grp.id);
+      const lastMessage = conv?.lastMessage || null;
+      const unreadCount =
+        lastMessage &&
+        lastMessage.senderId !== uid &&
+        lastMessage.status !== "seen"
+          ? 1
+          : 0;
+      list.push({
+        user: {
+          id: grp.id,
+          name: grp.name,
+          phone: `${grp.memberIds.length} members`,
+          countryCode: "",
+          avatar: "",
+          status: `${grp.memberIds.length} members`,
+          preferredLanguage: "en",
+          createdAt: grp.createdAt,
+          lastSeenAt: conv?.updatedAt || grp.createdAt,
+        },
+        isGroup: true,
+        memberCount: grp.memberIds.length,
+        lastMessage,
+        unreadCount,
+      });
+    }
+
+    list.sort((a, b) => {
+      const tA = a.lastMessage ? a.lastMessage.createdAt : a.user.createdAt;
+      const tB = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
+      return tB - tA;
+    });
+    return list;
   }
 
   async fetchDirectoryUsers(token: string): Promise<User[]> {
@@ -455,15 +499,24 @@ class SurDatabaseService {
       return localStore.fetchDirectoryUsers(token);
     }
     const uid = requireFirebaseUid();
+    const byId = new Map<string, User>();
     try {
       const snap = await getDocs(query(collection(firebaseDb, "users"), limit(100)));
-      return snap.docs
-        .map((d) => d.data() as User)
-        .filter((u) => u.id !== uid)
-        .map((u) => ({ ...u, avatar: u.avatar || "" }));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, "users");
+      for (const d of snap.docs) {
+        const u = d.data() as User;
+        if (u.id !== uid) {
+          byId.set(u.id, { ...u, avatar: u.avatar || "" });
+        }
+      }
+    } catch {
+      // Offline/network fallback still exposes seeded SUR directory users
     }
+    for (const demo of getDemoUsers()) {
+      if (demo.id !== uid && !byId.has(demo.id)) {
+        byId.set(demo.id, demo);
+      }
+    }
+    return Array.from(byId.values());
   }
 
   async searchUsersByPhone(token: string, phoneQuery: string): Promise<User[]> {
@@ -491,7 +544,8 @@ class SurDatabaseService {
 
     try {
       const targetSnap = await getDoc(doc(firebaseDb, "users", contactUserId));
-      if (!targetSnap.exists()) return null;
+      const demoTarget = getDemoUserById(contactUserId);
+      if (!targetSnap.exists() && !demoTarget) return null;
       await setDoc(
         doc(firebaseDb, "users", uid, "contacts", contactUserId),
         {
@@ -500,7 +554,9 @@ class SurDatabaseService {
         },
         { merge: true }
       );
-      const target = targetSnap.data() as User;
+      const target = targetSnap.exists()
+        ? (targetSnap.data() as User)
+        : demoTarget!;
       return { ...target, avatar: target.avatar || "" };
     } catch (err) {
       handleFirestoreError(
@@ -524,9 +580,11 @@ class SurDatabaseService {
         snap.docs.map(async (d) => {
           const data = d.data() as { targetUserId: string };
           const uSnap = await getDoc(doc(firebaseDb, "users", data.targetUserId));
-          if (!uSnap.exists()) return null;
-          const u = uSnap.data() as User;
-          return { ...u, avatar: u.avatar || "" };
+          if (uSnap.exists()) {
+            const u = uSnap.data() as User;
+            return { ...u, avatar: u.avatar || "" };
+          }
+          return getDemoUserById(data.targetUserId) || null;
         })
       );
       return users.filter((u): u is User => Boolean(u));
@@ -606,6 +664,9 @@ class SurDatabaseService {
             const uSnap = await getDoc(doc(firebaseDb, "users", peerId));
             if (uSnap.exists()) {
               peerName = (uSnap.data() as User).name || peerName;
+            } else {
+              const demoPeer = getDemoUserById(peerId);
+              if (demoPeer) peerName = demoPeer.name;
             }
           }
 
@@ -789,6 +850,12 @@ class SurDatabaseService {
           if (uSnap.exists()) {
             nextMembers.push(mId);
             addedNames.push((uSnap.data() as User).name);
+          } else {
+            const demoPeer = getDemoUserById(mId);
+            if (demoPeer) {
+              nextMembers.push(mId);
+              addedNames.push(demoPeer.name);
+            }
           }
         }
       }
@@ -915,12 +982,18 @@ class SurDatabaseService {
           if (st.userId === uid) return true;
           if (blockedIds.has(st.userId)) return false;
           return friendIds.has(st.userId);
-        })
-        .sort((a, b) => b.createdAt - a.createdAt);
+        });
 
-      return Promise.all(visibleDocs.map(hydrateStatus));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, "statuses");
+      const hydrated = await Promise.all(visibleDocs.map(hydrateStatus));
+      const demoStatuses = getDemoStatuses().filter(
+        (st) => st.userId !== uid && !blockedIds.has(st.userId)
+      );
+      const mergedStatuses = [...hydrated, ...demoStatuses].sort(
+        (a, b) => b.createdAt - a.createdAt
+      );
+      return mergedStatuses;
+    } catch {
+      return getDemoStatuses().filter((st) => st.userId !== uid);
     }
   }
 
@@ -1051,10 +1124,14 @@ class SurDatabaseService {
     const convId = getConversationId(uid, peerId);
     const path = `conversations/${convId}/messages`;
 
+    const starter = getDemoStarterMessage(uid, peerId, convId);
     try {
       const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
-      if (!convSnap.exists()) return [];
+      if (!convSnap.exists()) {
+        return starter ? [starter] : [];
+      }
 
+      const convData = convSnap.data() as ConversationDoc;
       const msgSnap = await getDocs(
         query(
           collection(firebaseDb, "conversations", convId, "messages"),
@@ -1062,10 +1139,17 @@ class SurDatabaseService {
           limit(150)
         )
       );
-      return Promise.all(
+      const realMsgs = await Promise.all(
         msgSnap.docs.map((d) => hydrateMessage(d.data() as FirestoreMessageRecord))
       );
+      if (starter && convData.lastMessage !== null) {
+        return [starter, ...realMsgs];
+      }
+      return realMsgs;
     } catch (err) {
+      if (starter) {
+        return [starter];
+      }
       handleFirestoreError(err, OperationType.LIST, path);
     }
   }

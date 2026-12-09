@@ -17,7 +17,7 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps["size"]>, string> = {
 };
 
 const PALETTE = [
-  "bg-[#0B84E8] text-white",
+  "bg-[#167BE0] text-white",
   "bg-sky-600 text-white",
   "bg-indigo-600 text-white",
   "bg-teal-600 text-white",

@@ -282,6 +282,20 @@ export interface TranslationStrings {
         crystal_bell: string;
         gentle_pulse: string;
       };
+      messageTone: string;
+      messageTonePickerTitle: string;
+      messageToneTapHint: string;
+      messageTones: {
+        sur_note: string;
+        crystal_drop: string;
+        soft_bubble: string;
+        feather_chime: string;
+      };
+      chooseFromPhone: string;
+      changeFromPhone: string;
+      defaultBadge: string;
+      customSoundLabel: string;
+      customSoundInvalidError: string;
       chats: string;
       chatBackground: string;
       bgDefault: string;
@@ -344,6 +358,15 @@ export interface TranslationStrings {
       logoutConfirm: string;
       yes: string;
       no: string;
+      myTranslationLang: string;
+      autoTranslateIncoming: string;
+      autoTranslateDesc: string;
+      resetPin: string;
+      openChats: string;
+      shareOptionsTitle: string;
+      imo: string;
+      messenger: string;
+      tapAgainRemove: string;
     };
   };
   settings: {
@@ -686,7 +709,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         callSound: "Call Sound",
         callRingtone: "Call Ringtone",
         ringtonePickerTitle: "Choose Call Ringtone",
-        ringtoneTapHint: "Tap any tone to preview & save",
+        ringtoneTapHint: "Tap Play to listen, tap name to select",
         ringtones: {
           sur_chime: "SUR Chime",
           classic_ring: "Classic Ring",
@@ -694,6 +717,20 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_bell: "Crystal Bell",
           gentle_pulse: "Gentle Pulse",
         },
+        messageTone: "Message Tone",
+        messageTonePickerTitle: "Choose Message Tone",
+        messageToneTapHint: "Tap Play to listen, tap name to select",
+        messageTones: {
+          sur_note: "SUR Soft Note",
+          crystal_drop: "Crystal Drop",
+          soft_bubble: "Soft Bubble",
+          feather_chime: "Feather Chime",
+        },
+        chooseFromPhone: "Choose from phone",
+        changeFromPhone: "Change file from phone",
+        defaultBadge: "Default",
+        customSoundLabel: "Phone Audio",
+        customSoundInvalidError: "Please choose a valid audio file (max 15 MB).",
         chats: "Chats",
         chatBackground: "Chat Background",
         bgDefault: "Light",
@@ -756,6 +793,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         logoutConfirm: "Are you sure?",
         yes: "Yes",
         no: "No",
+        myTranslationLang: "My Translation Language",
+        autoTranslateIncoming: "Auto-Translate Incoming Messages",
+        autoTranslateDesc: "Automatically translate incoming chat messages into your language.",
+        resetPin: "Reset PIN",
+        openChats: "Open Chats",
+        shareOptionsTitle: "Share SUR via",
+        imo: "Imo",
+        messenger: "Messenger",
+        tapAgainRemove: "Confirm Remove",
       },
     },
     settings: {
@@ -1061,7 +1107,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         callSound: "কল সাউন্ড",
         callRingtone: "কল রিংটোন",
         ringtonePickerTitle: "কল রিংটোন বাছাই করুন",
-        ringtoneTapHint: "ট্যাপ করে শুনে সরাসরি সেভ করুন",
+        ringtoneTapHint: "শুনতে Play চাপুন, সিলেক্ট করতে নামের ওপর চাপুন",
         ringtones: {
           sur_chime: "SUR চাইম",
           classic_ring: "ক্লাসিক রিং",
@@ -1069,6 +1115,20 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_bell: "ক্রিস্টাল বেল",
           gentle_pulse: "হালকা পালস",
         },
+        messageTone: "মেসেজ টোন",
+        messageTonePickerTitle: "মেসেজ টোন বাছাই করুন",
+        messageToneTapHint: "শুনতে Play চাপুন, সিলেক্ট করতে নামের ওপর চাপুন",
+        messageTones: {
+          sur_note: "SUR সফট নোট",
+          crystal_drop: "ক্রিস্টাল ড্রপ",
+          soft_bubble: "সফট বাবল",
+          feather_chime: "ফেদার চাইম",
+        },
+        chooseFromPhone: "ফোন থেকে সাউন্ড দিন",
+        changeFromPhone: "অন্য সাউন্ড বাছুন",
+        defaultBadge: "ডিফল্ট",
+        customSoundLabel: "ফোন অডিও",
+        customSoundInvalidError: "সঠিক অডিও ফাইল বাছুন (সর্বোচ্চ ১৫ এমবি)।",
         chats: "চ্যাটস",
         chatBackground: "চ্যাট ব্যাকগ্রাউন্ড",
         bgDefault: "লাইট",
@@ -1131,6 +1191,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         logoutConfirm: "Are you sure?",
         yes: "Yes",
         no: "No",
+        myTranslationLang: "My Translation Language",
+        autoTranslateIncoming: "Auto-Translate Incoming Messages",
+        autoTranslateDesc: "ইনকামিং মেসেজ স্বয়ংক্রিয়ভাবে আপনার পছন্দের ভাষায় অনুবাদ হবে।",
+        resetPin: "পিন রিসেট",
+        openChats: "Open Chats",
+        shareOptionsTitle: "শেয়ার করার মাধ্যম বাছুন",
+        imo: "Imo",
+        messenger: "Messenger",
+        tapAgainRemove: "আবার চাপুন",
       },
     },
     settings: {
@@ -1435,7 +1504,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         callSound: "صوت المكالمات",
         callRingtone: "نغمة الرنين",
         ringtonePickerTitle: "اختر نغمة المكالمات",
-        ringtoneTapHint: "اضغط للاستماع والحفظ فوراً",
+        ringtoneTapHint: "اضغط تشغيل للاستماع، واضغط الاسم للاختيار",
         ringtones: {
           sur_chime: "رنة SUR",
           classic_ring: "رنة كلاسيكية",
@@ -1443,6 +1512,20 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_bell: "جرس كريستال",
           gentle_pulse: "نبض هادئ",
         },
+        messageTone: "نغمة الرسائل",
+        messageTonePickerTitle: "اختر نغمة الرسائل",
+        messageToneTapHint: "اضغط تشغيل للاستماع، واضغط الاسم للاختيار",
+        messageTones: {
+          sur_note: "نغمة SUR الهادئة",
+          crystal_drop: "قطرة كريستال",
+          soft_bubble: "فقاعة ناعمة",
+          feather_chime: "رنين ريشي",
+        },
+        chooseFromPhone: "اختر من الهاتف",
+        changeFromPhone: "تغيير الملف من الهاتف",
+        defaultBadge: "افتراضي",
+        customSoundLabel: "صوت الهاتف",
+        customSoundInvalidError: "يرجى اختيار ملف صوتي صالح (بحد أقصى 15 ميجابايت).",
         chats: "الدردشات",
         chatBackground: "خلفية الدردشة",
         bgDefault: "فاتح",
@@ -1505,6 +1588,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         logoutConfirm: "Are you sure?",
         yes: "Yes",
         no: "No",
+        myTranslationLang: "لغة الترجمة الخاصة بي",
+        autoTranslateIncoming: "ترجمة الرسائل الواردة تلقائياً",
+        autoTranslateDesc: "ترجمة الرسائل الواردة تلقائياً إلى لغتك المختارة.",
+        resetPin: "إعادة تعيين PIN",
+        openChats: "Open Chats",
+        shareOptionsTitle: "مشاركة SUR عبر",
+        imo: "Imo",
+        messenger: "Messenger",
+        tapAgainRemove: "تأكيد الحذف",
       },
     },
     settings: {
@@ -1809,7 +1901,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         callSound: "کال کی آواز",
         callRingtone: "کال رنگ ٹون",
         ringtonePickerTitle: "کال رنگ ٹون منتخب کریں",
-        ringtoneTapHint: "سننے اور محفوظ کرنے کے لیے ٹیپ کریں",
+        ringtoneTapHint: "سننے کے لیے Play دبائیں، منتخب کرنے کے لیے نام پر ٹیپ کریں",
         ringtones: {
           sur_chime: "SUR دھن",
           classic_ring: "کلاسک رنگ",
@@ -1817,6 +1909,20 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_bell: "کرسٹل گھنٹی",
           gentle_pulse: "ہلکی پلس",
         },
+        messageTone: "میسج ٹون",
+        messageTonePickerTitle: "میسج ٹون منتخب کریں",
+        messageToneTapHint: "سننے کے لیے Play دبائیں، منتخب کرنے کے لیے نام پر ٹیپ کریں",
+        messageTones: {
+          sur_note: "SUR نرم نوٹ",
+          crystal_drop: "کرسٹل ڈراپ",
+          soft_bubble: "سافٹ ببل",
+          feather_chime: "فیدر چائم",
+        },
+        chooseFromPhone: "فون سے آواز منتخب کریں",
+        changeFromPhone: "فون سے دوسری آواز چنیں",
+        defaultBadge: "ڈیفالٹ",
+        customSoundLabel: "فون آڈیو",
+        customSoundInvalidError: "براہ کرم درست آڈیو فائل منتخب کریں (زیادہ سے زیادہ 15 MB)۔",
         chats: "چیٹس",
         chatBackground: "چیٹ بیک گراؤنڈ",
         bgDefault: "لائٹ",
@@ -1879,6 +1985,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         logoutConfirm: "Are you sure?",
         yes: "Yes",
         no: "No",
+        myTranslationLang: "میری ترجمہ کی زبان",
+        autoTranslateIncoming: "آنے والے پیغامات خودکار ترجمہ کریں",
+        autoTranslateDesc: "آنے والے پیغامات خودکار طور پر آپ کی زبان میں ترجمہ ہوں گے۔",
+        resetPin: "پِن ری سیٹ کریں",
+        openChats: "Open Chats",
+        shareOptionsTitle: "SUR شیئر کریں",
+        imo: "Imo",
+        messenger: "Messenger",
+        tapAgainRemove: "دوبارہ دبائیں",
       },
     },
     settings: {
@@ -2184,7 +2299,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         callSound: "कॉल ध्वनि",
         callRingtone: "कॉल रिंगटोन",
         ringtonePickerTitle: "कॉल रिंगटोन चुनें",
-        ringtoneTapHint: "सुनने और सेव करने के लिए टैप करें",
+        ringtoneTapHint: "सुनने के लिए Play दबाएं, चुनने के लिए नाम पर टैप करें",
         ringtones: {
           sur_chime: "SUR चाइम",
           classic_ring: "क्लासिक रिंग",
@@ -2192,6 +2307,20 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_bell: "क्रिस्टल बेल",
           gentle_pulse: "हल्की पल्स",
         },
+        messageTone: "मैसेज टोन",
+        messageTonePickerTitle: "मैसेज टोन चुनें",
+        messageToneTapHint: "सुनने के लिए Play दबाएं, चुनने के लिए नाम पर टैप करें",
+        messageTones: {
+          sur_note: "SUR सॉफ्ट नोट",
+          crystal_drop: "क्रिस्टल ड्रॉप",
+          soft_bubble: "सॉफ्ट बबल",
+          feather_chime: "फेदर चाइम",
+        },
+        chooseFromPhone: "फोन से टोन चुनें",
+        changeFromPhone: "फोन से दूसरी फ़ाइल चुनें",
+        defaultBadge: "डिफ़ॉल्ट",
+        customSoundLabel: "फोन ऑडियो",
+        customSoundInvalidError: "कृपया सही ऑडियो फ़ाइल चुनें (अधिकतम 15 MB)।",
         chats: "चैट",
         chatBackground: "चैट बैकग्राउंड",
         bgDefault: "लाइट",
@@ -2254,6 +2383,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         logoutConfirm: "Are you sure?",
         yes: "Yes",
         no: "No",
+        myTranslationLang: "मेरी अनुवाद भाषा",
+        autoTranslateIncoming: "आने वाले संदेश ऑटो-अनुवाद करें",
+        autoTranslateDesc: "इनकमिंग चैट संदेश अपने-आप आपकी चुनी भाषा में अनुवाद होंगे।",
+        resetPin: "PIN रीसेट करें",
+        openChats: "Open Chats",
+        shareOptionsTitle: "SUR शेयर करें",
+        imo: "Imo",
+        messenger: "Messenger",
+        tapAgainRemove: "हटाने को दोबारा दबाएं",
       },
     },
     settings: {
@@ -2561,7 +2699,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         callSound: "Sonido de llamadas",
         callRingtone: "Tono de llamada",
         ringtonePickerTitle: "Elegir tono de llamada",
-        ringtoneTapHint: "Toca para escuchar y guardar",
+        ringtoneTapHint: "Pulsa Play para escuchar, toca el nombre para elegir",
         ringtones: {
           sur_chime: "Tono SUR",
           classic_ring: "Timbre clásico",
@@ -2569,6 +2707,20 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_bell: "Campana cristal",
           gentle_pulse: "Pulso suave",
         },
+        messageTone: "Tono de mensaje",
+        messageTonePickerTitle: "Elegir tono de mensaje",
+        messageToneTapHint: "Pulsa Play para escuchar, toca el nombre para elegir",
+        messageTones: {
+          sur_note: "Nota suave SUR",
+          crystal_drop: "Gota cristal",
+          soft_bubble: "Burbuja suave",
+          feather_chime: "Campanilla suave",
+        },
+        chooseFromPhone: "Elegir del teléfono",
+        changeFromPhone: "Cambiar archivo del teléfono",
+        defaultBadge: "Predet.",
+        customSoundLabel: "Audio del teléfono",
+        customSoundInvalidError: "Elige un archivo de audio válido (máx. 15 MB).",
         chats: "Chats",
         chatBackground: "Fondo del chat",
         bgDefault: "Claro",
@@ -2631,6 +2783,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         logoutConfirm: "Are you sure?",
         yes: "Yes",
         no: "No",
+        myTranslationLang: "Mi idioma de traducción",
+        autoTranslateIncoming: "Traducir mensajes entrantes automáticamente",
+        autoTranslateDesc: "Traduce automáticamente los mensajes recibidos a tu idioma.",
+        resetPin: "Restablecer PIN",
+        openChats: "Open Chats",
+        shareOptionsTitle: "Compartir SUR vía",
+        imo: "Imo",
+        messenger: "Messenger",
+        tapAgainRemove: "Confirmar",
       },
     },
     settings: {

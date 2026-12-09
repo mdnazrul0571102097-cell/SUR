@@ -19,6 +19,7 @@ import {
   useBackHandler,
 } from "./utils/backNavigation";
 import { playMessageSound, triggerVibration } from "./utils/sound";
+import { preloadCustomTones } from "./utils/customToneStore";
 import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import type {
   AuthSession,
@@ -92,7 +93,10 @@ export default function App() {
       return;
     }
     triggerVibration(prefs?.vibrationEnabled !== false, 60);
-    playMessageSound(prefs?.soundEnabled !== false);
+    playMessageSound(
+      prefs?.soundEnabled !== false,
+      prefs?.messageTone ?? "sur_note"
+    );
   }, []);
 
   useEffect(() => {
@@ -106,6 +110,7 @@ export default function App() {
   }, [language]);
 
   useEffect(() => {
+    void preloadCustomTones();
     let active = true;
     authService
       .restoreSession()
@@ -393,7 +398,7 @@ export default function App() {
 
   if (restoringSession) {
     return (
-      <div className="h-full w-full bg-[linear-gradient(180deg,#1B55C4_0%,#0873DA_52%,#03A0EB_100%)] flex flex-col items-center justify-center gap-4">
+      <div className="h-full w-full bg-[#167BE0] flex flex-col items-center justify-center gap-4">
         <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-xl">
           <img
             src={SUR_ICON_SRC}
@@ -438,9 +443,9 @@ export default function App() {
           activeContact ? "hidden md:flex" : "flex"
         } w-full md:w-[375px] lg:w-[405px] shrink-0 flex-col bg-white md:border-e border-slate-200/80 h-full relative`}
       >
-        {/* Soft professional subtle gradient SUR Header on Chats tab only */}
+        {/* Flat Soft International Blue SUR Header on Chats tab only */}
         {activeTab === "chats" && (
-          <header className="relative z-10 bg-[linear-gradient(180deg,#0E84F0_0%,#096CCF_100%)] shadow-[0_2px_8px_rgba(9,108,207,0.20)] pt-safe shrink-0">
+          <header className="relative z-10 bg-[#167BE0] shadow-[0_1px_4px_rgba(15,23,42,0.10)] pt-safe shrink-0">
             <div className="px-4 py-2 flex items-center justify-between">
               <button
                 type="button"
@@ -547,6 +552,8 @@ export default function App() {
             autoDownloadMedia={session.user.preferences?.autoDownloadMedia}
             chatBackground={session.user.preferences?.chatBackground}
             chatFontSize={session.user.preferences?.chatFontSize}
+            translationLanguage={session.user.preferences?.translationLanguage}
+            autoTranslateIncoming={session.user.preferences?.autoTranslateIncoming}
             onBack={() => setActivePeerId(null)}
             onStartCall={(peer, callType = "audio") =>
               setCallState({ peer, callType })
@@ -579,7 +586,7 @@ export default function App() {
           />
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-            <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-lg shadow-[#0B84E8]/15">
+            <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-lg shadow-[#167BE0]/15">
               <img
                 src={SUR_ICON_SRC}
                 alt="SUR"
@@ -645,6 +652,10 @@ export default function App() {
         language={language}
         contacts={contacts}
         onClose={() => setProfileOpen(false)}
+        onOpenChats={() => {
+          setActivePeerId(null);
+          setActiveTab("chats");
+        }}
         onChangeLanguage={setLanguage}
         onUserUpdated={handleUserUpdated}
         onSessionSwitched={({ user: nextUser, token: nextToken }) => {

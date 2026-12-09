@@ -97,7 +97,7 @@ export function ChatsTab({
               >
                 {/* Left Avatar */}
                 {item.isGroup ? (
-                  <div className="w-12 h-12 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0">
+                  <div className="w-12 h-12 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
                     <Users className="w-5 h-5" />
                   </div>
                 ) : (
@@ -120,7 +120,7 @@ export function ChatsTab({
                     {msg ? (
                       msg.type === "voice" ? (
                         <span className="inline-flex items-center gap-1 text-slate-600">
-                          <Mic className="w-3.5 h-3.5 text-[#0B84E8] shrink-0" />
+                          <Mic className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
                           <span>
                             {t.chats.voiceMessagePreview}
                             {msg.durationSec ? ` · ${msg.durationSec}s` : ""}
@@ -137,17 +137,17 @@ export function ChatsTab({
                         </span>
                       ) : msg.type === "image" ? (
                         <span className="inline-flex items-center gap-1 text-slate-600">
-                          <ImageIcon className="w-3.5 h-3.5 text-[#0B84E8] shrink-0" />
+                          <ImageIcon className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
                           <span>{t.chatRoom.attachGallery}</span>
                         </span>
                       ) : msg.type === "video" ? (
                         <span className="inline-flex items-center gap-1 text-slate-600">
-                          <Video className="w-3.5 h-3.5 text-[#0B84E8] shrink-0" />
+                          <Video className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
                           <span>Video</span>
                         </span>
                       ) : msg.type === "file" ? (
                         <span className="inline-flex items-center gap-1 text-slate-600">
-                          <FileText className="w-3.5 h-3.5 text-[#0B84E8] shrink-0" />
+                          <FileText className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
                           <span className="truncate">{msg.fileName || t.chatRoom.attachFile}</span>
                         </span>
                       ) : msg.type === "location" ? (
@@ -157,7 +157,7 @@ export function ChatsTab({
                         </span>
                       ) : msg.type === "contact" ? (
                         <span className="inline-flex items-center gap-1 text-slate-600">
-                          <UserCheck className="w-3.5 h-3.5 text-[#0B84E8] shrink-0" />
+                          <UserCheck className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
                           <span className="truncate">{msg.text || t.chatRoom.attachContacts}</span>
                         </span>
                       ) : (
@@ -178,7 +178,7 @@ export function ChatsTab({
                       {msg ? formatChatDayOrTime(msg.createdAt, locale) : ""}
                     </span>
                     {item.unreadCount > 0 ? (
-                      <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#0B84E8] text-white text-[10px] leading-none font-bold flex items-center justify-center tabular-nums">
+                      <span className="min-w-[16px] h-[16px] px-1 rounded-full bg-[#167BE0] text-white text-[10px] leading-none font-bold flex items-center justify-center tabular-nums">
                         {item.unreadCount > 99 ? "99+" : item.unreadCount}
                       </span>
                     ) : (
@@ -193,7 +193,7 @@ export function ChatsTab({
                       e.stopPropagation();
                       onStartCall(item.user);
                     }}
-                    className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-full text-[#0B84E8] hover:bg-blue-50 active:scale-95 shrink-0 transition-all"
+                    className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-full text-[#167BE0] hover:bg-blue-50 active:scale-95 shrink-0 transition-all"
                   >
                     <Phone className="w-[20px] h-[20px] fill-current" />
                   </button>
@@ -209,7 +209,7 @@ export function ChatsTab({
         type="button"
         aria-label="New chat or contact"
         onClick={onOpenPlusMenu}
-        className="fixed bottom-[62px] end-4 md:absolute md:bottom-5 md:end-4 z-30 w-14 h-14 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] active:scale-95 text-white shadow-lg shadow-[#0B84E8]/28 flex items-center justify-center transition-all"
+        className="fixed bottom-[62px] end-4 md:absolute md:bottom-5 md:end-4 z-30 w-14 h-14 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white shadow-lg shadow-[#167BE0]/28 flex items-center justify-center transition-all"
       >
         <Plus className="w-7 h-7" strokeWidth={2.4} />
       </button>

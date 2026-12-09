@@ -27,7 +27,14 @@ export type CallRingtoneId =
   | "classic_ring"
   | "soft_marimba"
   | "crystal_bell"
-  | "gentle_pulse";
+  | "gentle_pulse"
+  | "custom";
+export type MessageToneId =
+  | "sur_note"
+  | "crystal_drop"
+  | "soft_bubble"
+  | "feather_chime"
+  | "custom";
 export type AutoDownloadMode = "wifi" | "mobile" | "never";
 export type FileCategory = "photos" | "voice" | "videos" | "documents";
 
@@ -36,6 +43,9 @@ export interface UserPreferences {
   vibrationEnabled: boolean;
   callSoundEnabled?: boolean;
   callRingtone?: CallRingtoneId;
+  customCallRingtoneName?: string;
+  messageTone?: MessageToneId;
+  customMessageToneName?: string;
   chatBackground: ChatBackgroundId;
   chatFontSize: ChatFontSize;
   weakNetworkMode: boolean;
@@ -43,6 +53,8 @@ export interface UserPreferences {
   lastSeenVisibility: PrivacyAudience;
   profilePhotoVisibility: PrivacyAudience;
   twoStepEnabled: boolean;
+  translationLanguage?: LanguageCode;
+  autoTranslateIncoming?: boolean;
   mutedConversationIds?: string[];
   privacyConversationIds?: string[];
 }

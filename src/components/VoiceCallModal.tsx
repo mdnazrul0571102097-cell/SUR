@@ -3,7 +3,7 @@ import { Mic, MicOff, PhoneOff, Video, VideoOff, Volume2, Wifi } from "lucide-re
 import { Avatar } from "./Avatar";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useBackHandler } from "../utils/backNavigation";
-import { startCallRingback } from "../utils/sound";
+import { CALL_RING_TIMEOUT_SEC, startCallRingback } from "../utils/sound";
 import type { CallRingtoneId, LanguageCode, User } from "../types/chat";
 
 interface VoiceCallModalProps {
@@ -80,14 +80,23 @@ export function VoiceCallModal({
     };
   }, [peer, callType]);
 
-  // Play configured SUR ringtone & vibration while ringing/connecting (first 4 seconds)
+  // Play configured SUR ringtone & vibration with international pauses for up to 30 seconds
   useEffect(() => {
-    if (!peer || elapsed >= 4) return;
+    if (!peer || elapsed >= CALL_RING_TIMEOUT_SEC) return;
     if (!callSoundEnabled && !vibrationEnabled) return;
     return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
-  }, [peer, elapsed >= 4, callRingtone, callSoundEnabled, vibrationEnabled]);
+  }, [peer, elapsed >= CALL_RING_TIMEOUT_SEC, callRingtone, callSoundEnabled, vibrationEnabled]);
 
-  useBackHandler(Boolean(peer), () => onClose(elapsed < 4), 70);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // Automatically end unanswered call after 30 seconds (international standard)
+  useEffect(() => {
+    if (!peer || elapsed < CALL_RING_TIMEOUT_SEC) return;
+    onCloseRef.current(true);
+  }, [peer, elapsed]);
+
+  useBackHandler(Boolean(peer), () => onClose(true), 70);
 
   if (!peer) return null;
 
@@ -96,12 +105,11 @@ export function VoiceCallModal({
   const formatted = `${mins}:${secs < 10 ? "0" : ""}${secs}`;
 
   const handleEndCall = () => {
-    const isMissed = elapsed < 4;
-    onClose(isMissed);
+    onClose(true);
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[linear-gradient(180deg,#1B55C4_0%,#0873DA_52%,#03A0EB_100%)] text-white flex flex-col items-center justify-between px-6 py-10 pt-safe pb-safe overflow-hidden">
+    <div className="fixed inset-0 z-50 bg-[linear-gradient(180deg,#1268C4_0%,#167BE0_52%,#167BE0_100%)] text-white flex flex-col items-center justify-between px-6 py-10 pt-safe pb-safe overflow-hidden">
       {/* Live Self-Camera Backdrop for Video Calls */}
       {callType === "video" && !cameraOff && (
         <video
@@ -138,11 +146,10 @@ export function VoiceCallModal({
             {peer.name}
           </h2>
           <p className="text-sm text-blue-100 mt-1 tabular-nums">
-            {elapsed < 4
-              ? callType === "video"
-                ? t.callModal.videoCalling
-                : t.callModal.calling
-              : formatted}
+            {callType === "video"
+              ? t.callModal.videoCalling
+              : t.callModal.calling}{" "}
+            · {formatted}
           </p>
         </div>
       </div>
@@ -157,7 +164,7 @@ export function VoiceCallModal({
         >
           <span
             className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-              muted ? "bg-white text-[#0B84E8]" : "bg-white/15 hover:bg-white/25"
+              muted ? "bg-white text-[#167BE0]" : "bg-white/15 hover:bg-white/25"
             }`}
           >
             {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
@@ -175,7 +182,7 @@ export function VoiceCallModal({
           >
             <span
               className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-                cameraOff ? "bg-white text-[#0B84E8]" : "bg-white/15 hover:bg-white/25"
+                cameraOff ? "bg-white text-[#167BE0]" : "bg-white/15 hover:bg-white/25"
               }`}
             >
               {cameraOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
@@ -204,7 +211,7 @@ export function VoiceCallModal({
         >
           <span
             className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-              speaker ? "bg-white text-[#0B84E8]" : "bg-white/15 hover:bg-white/25"
+              speaker ? "bg-white text-[#167BE0]" : "bg-white/15 hover:bg-white/25"
             }`}
           >
             <Volume2 className="w-5 h-5" />

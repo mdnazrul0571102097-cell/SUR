@@ -46,6 +46,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   vibrationEnabled: true,
   callSoundEnabled: true,
   callRingtone: "sur_chime",
+  messageTone: "sur_note",
   chatBackground: "default",
   chatFontSize: "medium",
   weakNetworkMode: true,
@@ -53,6 +54,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
   twoStepEnabled: false,
+  autoTranslateIncoming: false,
   mutedConversationIds: [],
   privacyConversationIds: [],
 };
@@ -843,6 +845,29 @@ class SurAuthService implements AuthProvider {
       preferredLanguage: saved.preferredLanguage,
     });
     return { user: switched.user, token: switched.token };
+  }
+
+  async removeLinkedAccount(
+    token: string,
+    targetUserId: string
+  ): Promise<User[]> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.removeLinkedAccount(token, targetUserId);
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
+    if (uid === targetUserId) {
+      throw new Error("Cannot remove the currently active account.");
+    }
+    try {
+      const next = loadDeviceAccounts().filter((a) => a.id !== targetUserId);
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(next));
+      }
+    } catch {
+      // Ignore storage restriction
+    }
+    return this.getLinkedAccounts(token);
   }
 }
 

@@ -71,7 +71,7 @@ interface AuthorStoryGroup {
 }
 
 const BG_GRADIENTS: Record<StatusBgStyle, string> = {
-  ocean: "from-[#1B55C4] via-[#0B84E8] to-[#0A3A7A]",
+  ocean: "from-[#1268C4] via-[#167BE0] to-[#0A3A7A]",
   sunset: "from-[#C2410C] via-[#DB2777] to-[#4C1D95]",
   emerald: "from-[#065F46] via-[#059669] to-[#064E3B]",
   midnight: "from-[#0F172A] via-[#1E293B] to-[#020617]",
@@ -1159,7 +1159,7 @@ export function StatusTab({
           >
             <div className="relative shrink-0">
               <Avatar name={currentUser.name} src={currentUser.avatar} size="md" />
-              <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#0B84E8] text-white border-2 border-slate-950 flex items-center justify-center shadow-sm">
+              <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#167BE0] text-white border-2 border-slate-950 flex items-center justify-center shadow-sm">
                 <Plus className="w-3 h-3 stroke-[2.75]" />
               </span>
             </div>
@@ -1205,7 +1205,7 @@ export function StatusTab({
                   <div
                     className={`p-[2px] rounded-full transition-transform ${
                       isSelected
-                        ? "bg-[#0B84E8] scale-105"
+                        ? "bg-[#167BE0] scale-105"
                         : "bg-slate-600/80 group-hover:bg-slate-400"
                     }`}
                   >
@@ -1234,11 +1234,11 @@ export function StatusTab({
       >
         {loading && authorGroups.length === 0 ? (
           <div className="h-full flex items-center justify-center px-6">
-            <div className="w-8 h-8 rounded-full border-2 border-[#0B84E8] border-t-transparent animate-spin" />
+            <div className="w-8 h-8 rounded-full border-2 border-[#167BE0] border-t-transparent animate-spin" />
           </div>
         ) : authorGroups.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center p-8 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-[#0B84E8]/15 border border-[#0B84E8]/30 flex items-center justify-center text-[#0B84E8] mb-4">
+            <div className="w-16 h-16 rounded-2xl bg-[#167BE0]/15 border border-[#167BE0]/30 flex items-center justify-center text-[#167BE0] mb-4">
               <Camera className="w-7 h-7" />
             </div>
             <p className="text-[15px] font-semibold text-white mb-1.5">
@@ -1250,7 +1250,7 @@ export function StatusTab({
             <button
               type="button"
               onClick={openNewStatusComposer}
-              className="px-5 min-h-[44px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-[#0B84E8]/25 active:scale-[0.98] transition-all"
+              className="px-5 min-h-[44px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-[#167BE0]/25 active:scale-[0.98] transition-all"
             >
               <Plus className="w-4 h-4" />
               {t.statusTab.createStatus}
@@ -1492,7 +1492,7 @@ export function StatusTab({
                           handleToggleVoicePlay(post);
                         }}
                         disabled={!audioAvailable}
-                        className="w-20 h-20 rounded-full bg-white text-[#0B84E8] flex items-center justify-center shadow-xl active:scale-95 transition-transform mb-4"
+                        className="w-20 h-20 rounded-full bg-white text-[#167BE0] flex items-center justify-center shadow-xl active:scale-95 transition-transform mb-4"
                         aria-label={isVoicePlaying ? "Pause" : "Play"}
                       >
                         {isVoicePlaying ? (
@@ -1583,7 +1583,7 @@ export function StatusTab({
                             type="button"
                             onClick={() => handleSendStatusReply(stk)}
                             disabled={sendingReply}
-                            className="px-2 py-2 rounded-xl bg-white/10 hover:bg-[#0B84E8] text-white text-xs font-semibold transition-colors active:scale-95 truncate"
+                            className="px-2 py-2 rounded-xl bg-white/10 hover:bg-[#167BE0] text-white text-xs font-semibold transition-colors active:scale-95 truncate"
                           >
                             {stk}
                           </button>
@@ -1619,7 +1619,7 @@ export function StatusTab({
                           aria-label={t.statusTab.stickersTitle}
                           className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                             stickerOpen
-                              ? "bg-[#0B84E8] text-white"
+                              ? "bg-[#167BE0] text-white"
                               : "text-slate-200 hover:bg-white/10"
                           }`}
                         >
@@ -1644,7 +1644,7 @@ export function StatusTab({
                             onClick={() => handleSendStatusReply()}
                             disabled={sendingReply}
                             aria-label="Send"
-                            className="w-9 h-9 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] text-white flex items-center justify-center shrink-0 transition-colors"
+                            className="w-9 h-9 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors"
                           >
                             <Send className="w-4 h-4" />
                           </button>
@@ -1664,7 +1664,7 @@ export function StatusTab({
                         setShareSearch("");
                         setSentShareIds({});
                       }}
-                      className="h-11 px-3.5 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg shadow-[#0B84E8]/30 active:scale-95 transition-all shrink-0"
+                      className="h-11 px-3.5 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg shadow-[#167BE0]/30 active:scale-95 transition-all shrink-0"
                       aria-label={t.statusTab.share}
                     >
                       <Share2 className="w-4 h-4" />
@@ -1792,7 +1792,7 @@ export function StatusTab({
                         className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 ${
                           isSent
                             ? "bg-emerald-50 text-emerald-700"
-                            : "bg-[#0B84E8] hover:bg-[#0873DA] text-white"
+                            : "bg-[#167BE0] hover:bg-[#1268C4] text-white"
                         }`}
                       >
                         {isSent ? (
@@ -1868,7 +1868,7 @@ export function StatusTab({
                     }}
                     className={`min-h-[44px] py-2 rounded-xl flex flex-col items-center justify-center gap-1 text-xs font-semibold border transition-all ${
                       composeType === id
-                        ? "bg-[#0B84E8] text-white border-[#0B84E8] shadow-sm"
+                        ? "bg-[#167BE0] text-white border-[#167BE0] shadow-sm"
                         : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                     }`}
                   >
@@ -1936,7 +1936,7 @@ export function StatusTab({
                         onClick={() => setComposeBg(style)}
                         className={`w-8 h-8 rounded-full bg-gradient-to-br ${BG_GRADIENTS[style]} transition-transform ${
                           composeBg === style
-                            ? "ring-2 ring-offset-2 ring-[#0B84E8] scale-110"
+                            ? "ring-2 ring-offset-2 ring-[#167BE0] scale-110"
                             : "opacity-80"
                         }`}
                       />
@@ -1970,17 +1970,17 @@ export function StatusTab({
                       <button
                         type="button"
                         onClick={() => photoGalleryInputRef.current?.click()}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#0B84E8] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
+                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
                       >
-                        <ImageIcon className="w-5 h-5 text-[#0B84E8]" />
+                        <ImageIcon className="w-5 h-5 text-[#167BE0]" />
                         {t.statusTab.pickFromGallery}
                       </button>
                       <button
                         type="button"
                         onClick={() => photoCameraInputRef.current?.click()}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#0B84E8] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
+                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
                       >
-                        <Camera className="w-5 h-5 text-[#0B84E8]" />
+                        <Camera className="w-5 h-5 text-[#167BE0]" />
                         {t.statusTab.captureCamera}
                       </button>
                     </div>
@@ -1991,7 +1991,7 @@ export function StatusTab({
                     value={composeText}
                     onChange={(e) => setComposeText(e.target.value.slice(0, 200))}
                     placeholder={t.statusTab.captionPlaceholder}
-                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B84E8]"
+                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#167BE0]"
                   />
                 </div>
               )}
@@ -2022,17 +2022,17 @@ export function StatusTab({
                       <button
                         type="button"
                         onClick={() => videoGalleryInputRef.current?.click()}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#0B84E8] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
+                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
                       >
-                        <Video className="w-5 h-5 text-[#0B84E8]" />
+                        <Video className="w-5 h-5 text-[#167BE0]" />
                         {t.statusTab.pickFromGallery}
                       </button>
                       <button
                         type="button"
                         onClick={startLiveVideoCam}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#0B84E8] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
+                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
                       >
-                        <Camera className="w-5 h-5 text-[#0B84E8]" />
+                        <Camera className="w-5 h-5 text-[#167BE0]" />
                         {t.statusTab.recordVideoBtn}
                       </button>
                     </div>
@@ -2043,14 +2043,14 @@ export function StatusTab({
                     value={composeText}
                     onChange={(e) => setComposeText(e.target.value.slice(0, 200))}
                     placeholder={t.statusTab.captionPlaceholder}
-                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B84E8]"
+                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#167BE0]"
                   />
                 </div>
               )}
 
               {composeType === "voice" && (
                 <div className="space-y-3">
-                  <div className="w-full max-w-[260px] mx-auto aspect-square rounded-2xl bg-gradient-to-br from-[#1B55C4] via-[#0B84E8] to-[#0A3A7A] p-5 flex flex-col items-center justify-center text-center text-white">
+                  <div className="w-full max-w-[260px] mx-auto aspect-square rounded-2xl bg-gradient-to-br from-[#1268C4] via-[#167BE0] to-[#0A3A7A] p-5 flex flex-col items-center justify-center text-center text-white">
                     {stagedMedia ? (
                       <>
                         <audio
@@ -2074,7 +2074,7 @@ export function StatusTab({
                           className={`w-16 h-16 rounded-full flex items-center justify-center shadow-xl transition-all mb-3 ${
                             voiceRecording
                               ? "bg-rose-500 text-white animate-pulse"
-                              : "bg-white text-[#0B84E8]"
+                              : "bg-white text-[#167BE0]"
                           }`}
                         >
                           {voiceRecording ? (
@@ -2097,13 +2097,13 @@ export function StatusTab({
                     value={composeText}
                     onChange={(e) => setComposeText(e.target.value.slice(0, 200))}
                     placeholder={t.statusTab.captionPlaceholder}
-                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B84E8]"
+                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#167BE0]"
                   />
                 </div>
               )}
 
               {compressing && (
-                <div className="rounded-xl bg-blue-50 px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-[#0B84E8] tabular-nums">
+                <div className="rounded-xl bg-blue-50 px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-[#167BE0] tabular-nums">
                   <span>{t.statusTab.compressing}</span>
                   <span>{compressPct}%</span>
                 </div>
@@ -2122,7 +2122,7 @@ export function StatusTab({
                 type="button"
                 disabled={!canPost}
                 onClick={handlePublishStatus}
-                className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-[#0B84E8]/25 transition-all"
+                className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-[#167BE0]/25 transition-all"
               >
                 <Send className="w-4 h-4" />
                 {posting ? t.statusTab.posting : t.statusTab.postButton}

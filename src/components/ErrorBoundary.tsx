@@ -41,7 +41,7 @@ export class ErrorBoundary extends Component<Props, State> {
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="min-h-[44px] px-5 rounded-xl bg-[#0B84E8] text-white text-sm font-semibold shadow-sm"
+            className="min-h-[44px] px-5 rounded-xl bg-[#167BE0] text-white text-sm font-semibold shadow-sm"
           >
             Reload SUR
           </button>

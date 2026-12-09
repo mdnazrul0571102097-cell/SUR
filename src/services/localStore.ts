@@ -2,6 +2,7 @@ import avatarKhalid from "../assets/images/avatar_khalid_sa_1796391254766.jpg";
 import avatarOmar from "../assets/images/avatar_omar_ae_1796391254838.jpg";
 import avatarPriya from "../assets/images/avatar_priya_in_1796391254959.jpg";
 import avatarTariq from "../assets/images/avatar_tariq_bd_1796391255501.jpg";
+import { getDemoUsers } from "../data/demoContacts";
 import type {
   AuthSession,
   ContactItem,
@@ -61,6 +62,7 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   vibrationEnabled: true,
   callSoundEnabled: true,
   callRingtone: "sur_chime",
+  messageTone: "sur_note",
   chatBackground: "default",
   chatFontSize: "medium",
   weakNetworkMode: true,
@@ -68,120 +70,12 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
   twoStepEnabled: false,
+  autoTranslateIncoming: false,
   mutedConversationIds: [],
   privacyConversationIds: [],
 };
 
-const SEEDED_USERS: LocalUser[] = [
-  {
-    id: "user_tariq_bd",
-    name: "Tariq Rahman",
-    phone: "+8801712345678",
-    countryCode: "+880",
-    avatar: avatarTariq,
-    status: "ঢাকা থেকে · SUR-এ যুক্ত আছি",
-    preferredLanguage: "bn",
-    createdAt: Date.now() - 86400000 * 5,
-    lastSeenAt: Date.now() - 120000,
-    online: true,
-  },
-  {
-    id: "user_khalid_sa",
-    name: "Khalid Al-Mansoor",
-    phone: "+966501234567",
-    countryCode: "+966",
-    avatar: avatarKhalid,
-    status: "متاح على SUR · الرياض",
-    preferredLanguage: "ar",
-    createdAt: Date.now() - 86400000 * 4,
-    lastSeenAt: Date.now() - 60000,
-    online: true,
-  },
-  {
-    id: "user_priya_in",
-    name: "Priya Sharma",
-    phone: "+919876543210",
-    countryCode: "+91",
-    avatar: avatarPriya,
-    status: "Mumbai · Always happy to connect",
-    preferredLanguage: "hi",
-    createdAt: Date.now() - 86400000 * 3,
-    lastSeenAt: Date.now() - 300000,
-    online: false,
-  },
-  {
-    id: "user_omar_ae",
-    name: "Omar Al-Falasi",
-    phone: "+971509876543",
-    countryCode: "+971",
-    avatar: avatarOmar,
-    status: "Dubai · Ready to chat",
-    preferredLanguage: "ar",
-    createdAt: Date.now() - 86400000 * 2,
-    lastSeenAt: Date.now() - 180000,
-    online: false,
-  },
-  {
-    id: "user_fatima_pk",
-    name: "Fatima Noor",
-    phone: "+923001234567",
-    countryCode: "+92",
-    avatar: "",
-    status: "اسلام آباد · SUR پر دستیاب",
-    preferredLanguage: "ur",
-    createdAt: Date.now() - 86400000 * 1,
-    lastSeenAt: Date.now() - 45000,
-    online: true,
-  },
-  {
-    id: "user_carlos_es",
-    name: "Carlos Mendoza",
-    phone: "+34600123456",
-    countryCode: "+34",
-    avatar: "",
-    status: "Madrid · Conectado en SUR",
-    preferredLanguage: "es",
-    createdAt: Date.now() - 86400000 * 6,
-    lastSeenAt: Date.now() - 900000,
-    online: false,
-  },
-  {
-    id: "user_aaliyah_uk",
-    name: "Aaliyah Smith",
-    phone: "+447700900077",
-    countryCode: "+44",
-    avatar: "",
-    status: "London · Global SUR user",
-    preferredLanguage: "en",
-    createdAt: Date.now() - 86400000 * 7,
-    lastSeenAt: Date.now() - 30000,
-    online: true,
-  },
-  {
-    id: "user_chen_cn",
-    name: "Chen Wei",
-    phone: "+8613800138000",
-    countryCode: "+86",
-    avatar: "",
-    status: "Beijing · Online on SUR",
-    preferredLanguage: "en",
-    createdAt: Date.now() - 86400000 * 8,
-    lastSeenAt: Date.now() - 500000,
-    online: false,
-  },
-  {
-    id: "user_lucas_br",
-    name: "Lucas Silva",
-    phone: "+5511987654321",
-    countryCode: "+55",
-    avatar: "",
-    status: "São Paulo · SUR conectado",
-    preferredLanguage: "es",
-    createdAt: Date.now() - 86400000 * 9,
-    lastSeenAt: Date.now() - 75000,
-    online: true,
-  },
-];
+const SEEDED_USERS: LocalUser[] = getDemoUsers();
 
 const BUILTIN_TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>> = {
   "السلام عليكم! أهلاً بك في تطبيق SUR. كيف حالك اليوم؟": {
@@ -211,6 +105,13 @@ const BUILTIN_TRANSLATIONS: Record<string, Partial<Record<LanguageCode, string>>
     hi: "धन्यवाद! बढ़िया, SUR पर बात करते हैं।",
     ur: "شکریہ! اچھا لگا، SUR پر بات ہوتی ہے۔",
     es: "¡Gracias! Suena bien, hablamos por SUR.",
+  },
+  "السلام علیکم! SUR پر بات کر کے اچھا لگا۔": {
+    bn: "আসসালামু আলাইকুম! SUR-এ কথা বলে ভালো লাগলো।",
+    en: "Peace be upon you! Nice chatting on SUR.",
+    ar: "وعليكم السلام! سعيد بالتحدث معك على SUR.",
+    hi: "अस्सलामु अलैकुम! SUR पर बात करके अच्छा लगा।",
+    es: "¡Hola! Qué gusto hablar contigo en SUR.",
   },
 };
 
@@ -353,9 +254,34 @@ class LocalSurStore {
             if (!parsed.contacts) {
               parsed.contacts = {};
             }
+            const seedIds = new Set(SEEDED_USERS.map((u) => u.id));
+            const existingMsgs = Array.isArray(parsed.messages) ? parsed.messages : [];
+            const now = Date.now();
             for (const [uid] of Object.entries(parsed.users)) {
-              if (!parsed.contacts[uid]) {
-                parsed.contacts[uid] = Object.keys(parsed.users).filter((o) => o !== uid);
+              const list = Array.isArray(parsed.contacts[uid]) ? parsed.contacts[uid] : [];
+              for (const seed of SEEDED_USERS) {
+                if (seed.id !== uid && !list.includes(seed.id)) {
+                  list.push(seed.id);
+                }
+              }
+              parsed.contacts[uid] = list;
+              if (!seedIds.has(uid)) {
+                const fatima = SEEDED_USERS.find((u) => u.id === "user_fatima_pk");
+                if (fatima) {
+                  const convId = getConversationId(fatima.id, uid);
+                  if (!existingMsgs.some((m) => m.conversationId === convId)) {
+                    existingMsgs.push({
+                      id: makeId("msg"),
+                      conversationId: convId,
+                      senderId: fatima.id,
+                      receiverId: uid,
+                      type: "text",
+                      text: "السلام علیکم! SUR پر بات کر کے اچھا لگا۔",
+                      status: "delivered",
+                      createdAt: now - 60000 * 240,
+                    });
+                  }
+                }
               }
             }
             return {
@@ -369,7 +295,7 @@ class LocalSurStore {
                     userAvatar: avatarBySeedId[s.userId] || s.userAvatar,
                   }))
                 : createSeededStatuses(),
-              messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+              messages: existingMsgs,
               sessions: parsed.sessions || {},
               blockedUsers: parsed.blockedUsers || {},
               deviceAccounts: Array.isArray(parsed.deviceAccounts) ? parsed.deviceAccounts : [],
@@ -719,6 +645,17 @@ class LocalSurStore {
     };
     this.save(data);
     return { user: toPublicUser(target), token: newToken };
+  }
+
+  removeLinkedAccount(token: string, targetUserId: string): User[] {
+    const data = this.load();
+    const active = this.requireUser(data, token);
+    if (targetUserId === active.id) {
+      throw new Error("Cannot remove the currently active account.");
+    }
+    data.deviceAccounts = data.deviceAccounts.filter((id) => id !== targetUserId);
+    this.save(data);
+    return this.getLinkedAccounts(token);
   }
 
   fetchContacts(token: string): ContactItem[] {

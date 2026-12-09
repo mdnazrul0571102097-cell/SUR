@@ -48,7 +48,7 @@ export function BottomNav({
             type="button"
             onClick={() => onChangeTab(item.key)}
             className={`relative h-[46px] flex flex-col items-center justify-center gap-0.5 transition-colors ${
-              active ? "text-[#0B84E8]" : "text-slate-500 hover:text-slate-800"
+              active ? "text-[#167BE0]" : "text-slate-500 hover:text-slate-800"
             }`}
           >
             <div className="relative">
@@ -58,7 +58,7 @@ export function BottomNav({
                 fill={active && item.key === "chats" ? "currentColor" : "none"}
               />
               {item.badge && item.badge > 0 ? (
-                <span className="absolute -top-1 -end-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#0B84E8] text-white text-[9px] font-semibold flex items-center justify-center tabular-nums ring-1 ring-white">
+                <span className="absolute -top-1 -end-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-[#167BE0] text-white text-[9px] font-semibold flex items-center justify-center tabular-nums ring-1 ring-white">
                   {item.badge > 99 ? "99+" : item.badge}
                 </span>
               ) : null}

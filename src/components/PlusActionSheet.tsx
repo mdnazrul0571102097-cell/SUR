@@ -125,7 +125,7 @@ export function PlusActionSheet({
     QRCode.toDataURL(`SUR:${currentUser.id}|${currentUser.phone}`, {
       width: 240,
       margin: 2,
-      color: { dark: "#0B84E8", light: "#FFFFFF" },
+      color: { dark: "#167BE0", light: "#FFFFFF" },
     })
       .then((url) => {
         if (active) setMyQrDataUrl(url);
@@ -462,7 +462,7 @@ export function PlusActionSheet({
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col">
       {/* SUR Blue Sheet Header */}
-      <header className="h-[58px] px-3 bg-[#0B84E8] text-white flex items-center justify-between gap-2 shrink-0 pt-safe">
+      <header className="h-[58px] px-3 bg-[#167BE0] text-white flex items-center justify-between gap-2 shrink-0 pt-safe">
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -518,7 +518,7 @@ export function PlusActionSheet({
                 }}
                 className="w-full min-h-[60px] px-4 py-3 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
               >
-                <span className="w-11 h-11 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0">
+                <span className="w-11 h-11 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
                   <UserPlus className="w-5 h-5" />
                 </span>
                 <span className="font-display font-semibold text-[15.5px] text-slate-900">
@@ -534,7 +534,7 @@ export function PlusActionSheet({
                 }}
                 className="w-full min-h-[60px] px-4 py-3 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
               >
-                <span className="w-11 h-11 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0">
+                <span className="w-11 h-11 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
                   <Users className="w-5 h-5" />
                 </span>
                 <span className="font-display font-semibold text-[15.5px] text-slate-900">
@@ -554,7 +554,7 @@ export function PlusActionSheet({
                 }}
                 className="w-full min-h-[60px] px-4 py-3 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
               >
-                <span className="w-11 h-11 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0">
+                <span className="w-11 h-11 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
                   <QrCode className="w-5 h-5" />
                 </span>
                 <span className="font-display font-semibold text-[15.5px] text-slate-900">
@@ -634,13 +634,13 @@ export function PlusActionSheet({
                   onChange={(e) => setPhoneQuery(e.target.value)}
                   placeholder={t.plusMenu.findByPhonePlaceholder}
                   autoFocus
-                  className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/20"
+                  className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
                 />
 
                 <button
                   type="submit"
                   disabled={searching || !phoneQuery.trim()}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#0B84E8] text-white text-sm font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                  className="min-h-[44px] px-4 rounded-xl bg-[#167BE0] text-white text-sm font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                 >
                   <Search className="w-4 h-4" />
                   <span>{searching ? t.plusMenu.searching : t.plusMenu.searchButton}</span>
@@ -676,7 +676,7 @@ export function PlusActionSheet({
                       <button
                         type="button"
                         onClick={() => handleAddAndOpen(user.id)}
-                        className="min-h-[38px] px-3.5 rounded-lg bg-[#0B84E8] text-white text-xs font-semibold shrink-0"
+                        className="min-h-[38px] px-3.5 rounded-lg bg-[#167BE0] text-white text-xs font-semibold shrink-0"
                       >
                         {existingIds.has(user.id) ? t.plusMenu.added : t.plusMenu.addFriend}
                       </button>
@@ -697,7 +697,7 @@ export function PlusActionSheet({
               placeholder={t.plusMenu.groupNamePlaceholder}
               maxLength={60}
               autoFocus
-              className="w-full h-11 px-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/20"
+              className="w-full h-11 px-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
             />
 
             <div className="text-xs font-semibold text-slate-500">
@@ -728,7 +728,7 @@ export function PlusActionSheet({
                     <span
                       className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${
                         selected
-                          ? "bg-[#0B84E8] border-[#0B84E8] text-white"
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
                           : "border-slate-300"
                       }`}
                     >
@@ -744,7 +744,7 @@ export function PlusActionSheet({
             <button
               type="submit"
               disabled={creatingGroup || !groupName.trim()}
-              className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-50 text-white text-sm font-semibold"
+              className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-50 text-white text-sm font-semibold"
             >
               {creatingGroup ? t.plusMenu.creatingGroup : t.plusMenu.createGroup}
             </button>
@@ -763,7 +763,7 @@ export function PlusActionSheet({
                 }}
                 className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                   barcodeProgram === "camera"
-                    ? "bg-white text-[#0B84E8] shadow-xs"
+                    ? "bg-white text-[#167BE0] shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
@@ -779,7 +779,7 @@ export function PlusActionSheet({
                 }}
                 className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                   barcodeProgram === "my_code"
-                    ? "bg-white text-[#0B84E8] shadow-xs"
+                    ? "bg-white text-[#167BE0] shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
@@ -824,7 +824,7 @@ export function PlusActionSheet({
                           resetAndClose();
                           onSelectChat(uid);
                         }}
-                        className="min-h-[42px] px-3 rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-xs font-semibold"
+                        className="min-h-[42px] px-3 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold"
                       >
                         {t.plusMenu.openChat}
                       </button>
@@ -881,7 +881,7 @@ export function PlusActionSheet({
                         onClick={() => qrFileInputRef.current?.click()}
                         className="min-h-[40px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center gap-2"
                       >
-                        <ImagePlus className="w-4 h-4 text-[#0B84E8]" />
+                        <ImagePlus className="w-4 h-4 text-[#167BE0]" />
                         <span>{t.plusMenu.uploadQrImage}</span>
                       </button>
                       {actionError && !cameraActive && (
@@ -891,7 +891,7 @@ export function PlusActionSheet({
                             setActionError("");
                             setScannerRetryKey((k) => k + 1);
                           }}
-                          className="min-h-[40px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0B84E8] text-xs font-semibold"
+                          className="min-h-[40px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-xs font-semibold"
                         >
                           {t.plusMenu.scanAnother}
                         </button>
@@ -920,12 +920,12 @@ export function PlusActionSheet({
                     value={barcodeInput}
                     onChange={(e) => setBarcodeInput(e.target.value)}
                     placeholder={t.plusMenu.enterPhoneBarcode}
-                    className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/20"
+                    className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
                   />
                   <button
                     type="submit"
                     disabled={searching || !barcodeInput.trim()}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#0B84E8] text-white text-sm font-semibold shrink-0 disabled:opacity-50"
+                    className="min-h-[44px] px-4 rounded-xl bg-[#167BE0] text-white text-sm font-semibold shrink-0 disabled:opacity-50"
                   >
                     {t.plusMenu.findUser}
                   </button>
@@ -959,7 +959,7 @@ export function PlusActionSheet({
                           <button
                             type="button"
                             onClick={() => handleAddAndOpen(user.id)}
-                            className="min-h-[38px] px-3.5 rounded-lg bg-[#0B84E8] text-white text-xs font-semibold shrink-0"
+                            className="min-h-[38px] px-3.5 rounded-lg bg-[#167BE0] text-white text-xs font-semibold shrink-0"
                           >
                             {existingIds.has(user.id) ? t.plusMenu.added : t.plusMenu.addFriend}
                           </button>
@@ -991,11 +991,11 @@ export function PlusActionSheet({
                       className="w-48 h-48 block"
                     />
                   ) : (
-                    <QrCode className="w-48 h-48 text-[#0B84E8]" strokeWidth={1.5} />
+                    <QrCode className="w-48 h-48 text-[#167BE0]" strokeWidth={1.5} />
                   )}
                 </div>
 
-                <div className="text-sm font-semibold text-[#0B84E8] tabular-nums" dir="ltr">
+                <div className="text-sm font-semibold text-[#167BE0] tabular-nums" dir="ltr">
                   {currentUser.phone}
                 </div>
 
@@ -1006,7 +1006,7 @@ export function PlusActionSheet({
                 <button
                   type="button"
                   onClick={handleCopyMyBarcode}
-                  className="min-h-[40px] px-4 rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   {copiedQr ? (
                     <>

@@ -17,6 +17,7 @@ import {
   HelpCircle,
   Image as ImageIcon,
   KeyRound,
+  Languages,
   Lock,
   LogOut,
   MessageSquare,
@@ -27,10 +28,13 @@ import {
   Phone,
   Play,
   Plus,
+  RotateCcw,
   Settings,
   Share2,
   ShieldCheck,
+  Square,
   Trash2,
+  Upload,
   UserCheck,
   UserX,
   Video,
@@ -51,11 +55,18 @@ import { dbService } from "../services/dbService";
 import { COUNTRY_CODES, formatPhoneE164, isValidE164 } from "../utils/phone";
 import { useBackHandler } from "../utils/backNavigation";
 import {
+  MESSAGE_TONE_IDS,
   RINGTONE_IDS,
   playMessageSound,
   playRingtonePreview,
   triggerVibration,
 } from "../utils/sound";
+import {
+  CustomToneKind,
+  getCustomToneMeta,
+  preloadCustomTones,
+  saveCustomTone,
+} from "../utils/customToneStore";
 import { calculateRealCacheBytes, clearSurCache } from "../utils/storageCache";
 import type {
   AutoDownloadMode,
@@ -66,6 +77,7 @@ import type {
   CountryOption,
   FileCategory,
   LanguageCode,
+  MessageToneId,
   PrivacyAudience,
   User,
   UserFileItem,
@@ -79,6 +91,7 @@ interface ProfileModalProps {
   language: LanguageCode;
   contacts: ContactItem[];
   onClose: () => void;
+  onOpenChats?: () => void;
   onChangeLanguage: (lang: LanguageCode) => void;
   onUserUpdated: (user: User) => void;
   onSessionSwitched: (next: { user: User; token: string }) => void;
@@ -105,6 +118,7 @@ const DEFAULT_PREFS: UserPreferences = {
   vibrationEnabled: true,
   callSoundEnabled: true,
   callRingtone: "sur_chime",
+  messageTone: "sur_note",
   chatBackground: "default",
   chatFontSize: "medium",
   weakNetworkMode: true,
@@ -112,6 +126,7 @@ const DEFAULT_PREFS: UserPreferences = {
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
   twoStepEnabled: false,
+  autoTranslateIncoming: false,
 };
 
 function formatCacheSize(bytes: number | null): string {
@@ -141,6 +156,7 @@ export function ProfileModal({
   language,
   contacts,
   onClose,
+  onOpenChats,
   onChangeLanguage,
   onUserUpdated,
   onSessionSwitched,
@@ -171,17 +187,33 @@ export function ProfileModal({
   const [showPhone, setShowPhone] = useState(false);
   const [idCopied, setIdCopied] = useState(false);
 
-  // Settings / Storage / Ringtone state
+  // Settings / Storage / Ringtone & Message Tone state
   const [realCacheBytes, setRealCacheBytes] = useState<number | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [ringtonePickerOpen, setRingtonePickerOpen] = useState(false);
+  const [messageTonePickerOpen, setMessageTonePickerOpen] = useState(false);
   const [previewingRingtone, setPreviewingRingtone] = useState<CallRingtoneId | null>(null);
+  const [previewingMessageTone, setPreviewingMessageTone] = useState<MessageToneId | null>(null);
   const stopPreviewRef = useRef<(() => void) | null>(null);
   const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const stopMsgPreviewRef = useRef<(() => void) | null>(null);
+  const msgPreviewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [customCallName, setCustomCallName] = useState<string | null>(
+    () => getCustomToneMeta("call")?.fileName || null
+  );
+  const [customMessageName, setCustomMessageName] = useState<string | null>(
+    () => getCustomToneMeta("message")?.fileName || null
+  );
+  const [toneUploadError, setToneUploadError] = useState("");
+  const callToneInputRef = useRef<HTMLInputElement | null>(null);
+  const messageToneInputRef = useRef<HTMLInputElement | null>(null);
 
   // Security & Privacy state
   const [blockedUsers, setBlockedUsers] = useState<User[]>([]);
+  const [unblockingId, setUnblockingId] = useState<string | null>(null);
   const [pinDraft, setPinDraft] = useState("");
+  const [resettingPinMode, setResettingPinMode] = useState(false);
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
 
   // My Files state
   const [fileTab, setFileTab] = useState<FileCategory>("photos");
@@ -191,6 +223,7 @@ export function ProfileModal({
 
   // Share SUR state
   const [shareCopied, setShareCopied] = useState(false);
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
 
   // Switch Account state
   const [linkedAccounts, setLinkedAccounts] = useState<User[]>([]);
@@ -199,6 +232,8 @@ export function ProfileModal({
   const [addAccCountry, setAddAccCountry] = useState<CountryOption>(COUNTRY_CODES[0]);
   const [addAccPickerOpen, setAddAccPickerOpen] = useState(false);
   const [addAccPhone, setAddAccPhone] = useState("");
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removingAccountId, setRemovingAccountId] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
@@ -216,6 +251,87 @@ export function ProfileModal({
     setPreviewingRingtone(null);
   };
 
+  const stopMessageTonePreview = () => {
+    if (msgPreviewTimerRef.current) {
+      clearTimeout(msgPreviewTimerRef.current);
+      msgPreviewTimerRef.current = null;
+    }
+    if (stopMsgPreviewRef.current) {
+      stopMsgPreviewRef.current();
+      stopMsgPreviewRef.current = null;
+    }
+    setPreviewingMessageTone(null);
+  };
+
+  const toggleRingtonePreview = (rid: CallRingtoneId) => {
+    stopMessageTonePreview();
+    if (previewingRingtone === rid) {
+      stopRingtonePreview();
+      return;
+    }
+    stopRingtonePreview();
+    setPreviewingRingtone(rid);
+    stopPreviewRef.current = playRingtonePreview(rid, () => {
+      stopRingtonePreview();
+    });
+    previewTimerRef.current = setTimeout(
+      () => {
+        stopRingtonePreview();
+      },
+      rid === "sur_chime" || rid === "custom" ? 6000 : 2200
+    );
+  };
+
+  const toggleMessageTonePreview = (tid: MessageToneId) => {
+    stopRingtonePreview();
+    if (previewingMessageTone === tid) {
+      stopMessageTonePreview();
+      return;
+    }
+    stopMessageTonePreview();
+    setPreviewingMessageTone(tid);
+    stopMsgPreviewRef.current = playMessageSound(true, tid, () => {
+      stopMessageTonePreview();
+    });
+    msgPreviewTimerRef.current = setTimeout(
+      () => {
+        stopMessageTonePreview();
+      },
+      tid === "custom" ? 5500 : 1500
+    );
+  };
+
+  const handlePickCustomTone = async (kind: CustomToneKind, file?: File) => {
+    if (!file) return;
+    const isAudioMime = file.type.startsWith("audio/");
+    const isAudioExt = /\.(mp3|m4a|wav|ogg|aac|flac|opus|weba|3gp|amr)$/i.test(file.name);
+    if ((!isAudioMime && !isAudioExt) || file.size > 15 * 1024 * 1024) {
+      setToneUploadError(s.customSoundInvalidError);
+      return;
+    }
+    setToneUploadError("");
+    try {
+      const saved = await saveCustomTone(kind, file);
+      if (kind === "call") {
+        setCustomCallName(saved.fileName);
+        await updatePref({
+          callRingtone: "custom",
+          customCallRingtoneName: saved.fileName,
+        });
+        toggleRingtonePreview("custom");
+      } else {
+        setCustomMessageName(saved.fileName);
+        await updatePref({
+          messageTone: "custom",
+          customMessageToneName: saved.fileName,
+        });
+        toggleMessageTonePreview("custom");
+      }
+    } catch {
+      setToneUploadError(s.customSoundInvalidError);
+    }
+  };
+
   useBackHandler(open, onClose, 30);
   useBackHandler(open && subPage !== "main", () => setSubPage("main"), 40);
   useBackHandler(
@@ -226,6 +342,15 @@ export function ProfileModal({
     },
     48
   );
+  useBackHandler(
+    open && messageTonePickerOpen,
+    () => {
+      stopMessageTonePreview();
+      setMessageTonePickerOpen(false);
+    },
+    48
+  );
+  useBackHandler(open && shareSheetOpen, () => setShareSheetOpen(false), 49);
   useBackHandler(open && addingAccount, () => setAddingAccount(false), 50);
   useBackHandler(open && pickerOpen, () => setPickerOpen(false), 60);
   useBackHandler(open && addAccPickerOpen, () => setAddAccPickerOpen(false), 65);
@@ -247,11 +372,22 @@ export function ProfileModal({
       setPinDraft("");
       setAddingAccount(false);
       setRingtonePickerOpen(false);
+      setMessageTonePickerOpen(false);
+      setToneUploadError("");
+      setShareSheetOpen(false);
+      setResettingPinMode(false);
+      setConfirmRemoveId(null);
       setShowPhone(false);
       setIdCopied(false);
+      setCustomCallName(getCustomToneMeta("call")?.fileName || null);
+      setCustomMessageName(getCustomToneMeta("message")?.fileName || null);
       stopRingtonePreview();
+      stopMessageTonePreview();
     } else if (!open && wasOpenRef.current) {
       stopRingtonePreview();
+      stopMessageTonePreview();
+      setShareSheetOpen(false);
+      setConfirmRemoveId(null);
       if (audioRef.current) {
         audioRef.current.pause();
         audioRef.current = null;
@@ -265,12 +401,28 @@ export function ProfileModal({
     if (!open) return;
     if (subPage !== "settings") {
       stopRingtonePreview();
+      stopMessageTonePreview();
       setRingtonePickerOpen(false);
+      setMessageTonePickerOpen(false);
+      setToneUploadError("");
+    }
+    if (subPage !== "share") {
+      setShareSheetOpen(false);
+    }
+    if (subPage !== "security") {
+      setResettingPinMode(false);
+    }
+    if (subPage !== "switch_account") {
+      setConfirmRemoveId(null);
     }
     if (subPage === "settings") {
       calculateRealCacheBytes()
         .then(setRealCacheBytes)
         .catch(() => setRealCacheBytes(0));
+      void preloadCustomTones().then(() => {
+        setCustomCallName(getCustomToneMeta("call")?.fileName || null);
+        setCustomMessageName(getCustomToneMeta("message")?.fileName || null);
+      });
     }
     if (subPage === "files") {
       dbService
@@ -523,6 +675,16 @@ export function ProfileModal({
     typeof window !== "undefined" ? window.location.origin : "https://sur.app";
   const shareText = `Join me on SUR (${user.phone}) for global chat and instant voice translation: ${appShareUrl}`;
 
+  const handleCopyShareLink = async () => {
+    try {
+      await navigator.clipboard.writeText(appShareUrl);
+      setShareCopied(true);
+      setTimeout(() => setShareCopied(false), 1800);
+    } catch {
+      // Ignore clipboard restriction
+    }
+  };
+
   const handleNativeShare = async () => {
     if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
       try {
@@ -536,12 +698,17 @@ export function ProfileModal({
         // Fallback to copy
       }
     }
+    await handleCopyShareLink();
+  };
+
+  const handleShareExternalApp = async (targetUrl: string) => {
     try {
-      await navigator.clipboard.writeText(appShareUrl);
-      setShareCopied(true);
-      setTimeout(() => setShareCopied(false), 1800);
+      await navigator.clipboard.writeText(shareText);
     } catch {
-      // Ignore
+      // Ignore clipboard restriction
+    }
+    if (typeof window !== "undefined") {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
     }
   };
 
@@ -550,7 +717,7 @@ export function ProfileModal({
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col">
       {/* SUR Blue Header */}
-      <header className="h-[56px] px-3 bg-[#0B84E8] text-white flex items-center gap-2 shrink-0 pt-safe">
+      <header className="h-[56px] px-3 bg-[#167BE0] text-white flex items-center gap-2 shrink-0 pt-safe">
         <button
           type="button"
           onClick={handleBack}
@@ -598,7 +765,7 @@ export function ProfileModal({
                       setSubPage("change_photo");
                     }}
                     aria-label={t.profilePage.changePhoto}
-                    className="absolute -bottom-0.5 -end-0.5 w-7 h-7 rounded-full bg-[#0B84E8] hover:bg-[#0873DA] text-white flex items-center justify-center shadow-sm ring-2 ring-white transition-colors"
+                    className="absolute -bottom-0.5 -end-0.5 w-7 h-7 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm ring-2 ring-white transition-colors"
                   >
                     <Camera className="w-3.5 h-3.5" />
                   </button>
@@ -626,7 +793,7 @@ export function ProfileModal({
                         }
                       }}
                       aria-label="Copy User ID"
-                      className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors shrink-0"
+                      className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-[#167BE0] hover:bg-blue-50 transition-colors shrink-0"
                     >
                       {idCopied ? (
                         <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -637,8 +804,8 @@ export function ProfileModal({
                   </div>
 
                   <div className="flex items-center gap-1.5 min-w-0" dir="ltr">
-                    <Phone className="w-3.5 h-3.5 text-[#0B84E8] shrink-0" />
-                    <span className="text-sm font-semibold text-[#154A9A] tabular-nums truncate">
+                    <Phone className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
+                    <span className="text-sm font-semibold text-[#1268C4] tabular-nums truncate">
                       {showPhone
                         ? user.phone
                         : maskPhoneNumber(user.phone, user.countryCode)}
@@ -650,7 +817,7 @@ export function ProfileModal({
                         setShowPhone((prev) => !prev);
                       }}
                       aria-label={showPhone ? "Hide phone number" : "Show phone number"}
-                      className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors shrink-0"
+                      className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#167BE0] hover:bg-blue-50 transition-colors shrink-0"
                     >
                       {showPhone ? (
                         <Eye className="w-4 h-4" />
@@ -680,7 +847,7 @@ export function ProfileModal({
                     className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <Icon className="w-5 h-5 shrink-0 text-[#0B84E8]" />
+                      <Icon className="w-5 h-5 shrink-0 text-[#167BE0]" />
                       <span className="text-[15px] font-medium text-slate-900 truncate">
                         {item.label}
                       </span>
@@ -707,7 +874,7 @@ export function ProfileModal({
                     className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <Icon className="w-5 h-5 shrink-0 text-[#0B84E8]" />
+                      <Icon className="w-5 h-5 shrink-0 text-[#167BE0]" />
                       <span className="text-[15px] font-medium text-slate-900 truncate">
                         {item.label}
                       </span>
@@ -734,7 +901,7 @@ export function ProfileModal({
                     className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0">
-                      <Icon className="w-5 h-5 shrink-0 text-[#0B84E8]" />
+                      <Icon className="w-5 h-5 shrink-0 text-[#167BE0]" />
                       <span className="text-[15px] font-medium text-slate-900 truncate">
                         {item.label}
                       </span>
@@ -800,7 +967,7 @@ export function ProfileModal({
                     }
                   }}
                   aria-label="Copy User ID"
-                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors"
+                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-[#167BE0] hover:bg-blue-50 transition-colors"
                 >
                   {idCopied ? (
                     <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -810,8 +977,8 @@ export function ProfileModal({
                 </button>
               </div>
               <div className="flex items-center justify-center gap-1.5" dir="ltr">
-                <Phone className="w-3.5 h-3.5 text-[#0B84E8]" />
-                <span className="text-sm font-semibold text-[#154A9A] tabular-nums">
+                <Phone className="w-3.5 h-3.5 text-[#167BE0]" />
+                <span className="text-sm font-semibold text-[#1268C4] tabular-nums">
                   {showPhone
                     ? user.phone
                     : maskPhoneNumber(user.phone, user.countryCode)}
@@ -820,7 +987,7 @@ export function ProfileModal({
                   type="button"
                   onClick={() => setShowPhone((prev) => !prev)}
                   aria-label={showPhone ? "Hide phone number" : "Show phone number"}
-                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#0B84E8] hover:bg-blue-50 transition-colors"
+                  className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:text-[#167BE0] hover:bg-blue-50 transition-colors"
                 >
                   {showPhone ? (
                     <Eye className="w-4 h-4" />
@@ -841,7 +1008,7 @@ export function ProfileModal({
                 className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition-colors"
               >
                 <div className="flex items-center gap-3.5">
-                  <Pencil className="w-5 h-5 text-[#0B84E8]" />
+                  <Pencil className="w-5 h-5 text-[#167BE0]" />
                   <span className="text-[15px] font-medium text-slate-900">
                     {t.profilePage.changeName}
                   </span>
@@ -858,7 +1025,7 @@ export function ProfileModal({
                 className="w-full min-h-[58px] px-4 py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition-colors"
               >
                 <div className="flex items-center gap-3.5">
-                  <Phone className="w-5 h-5 text-[#0B84E8]" />
+                  <Phone className="w-5 h-5 text-[#167BE0]" />
                   <span className="text-[15px] font-medium text-slate-900">
                     {t.profilePage.changeNumber}
                   </span>
@@ -882,7 +1049,7 @@ export function ProfileModal({
               type="button"
               onClick={() => fileInputRef.current?.click()}
               aria-label={t.profilePage.changePhoto}
-              className="absolute -bottom-1 -end-1 w-9 h-9 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shadow-md ring-2 ring-white"
+              className="absolute -bottom-1 -end-1 w-9 h-9 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-md ring-2 ring-white"
             >
               <Camera className="w-4 h-4" />
             </button>
@@ -907,7 +1074,7 @@ export function ProfileModal({
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-60 text-white text-sm font-semibold"
           >
             {saving ? t.settings.saving : t.settings.saveChanges}
           </button>
@@ -929,14 +1096,14 @@ export function ProfileModal({
               onChange={(e) => setNameDraft(e.target.value)}
               maxLength={60}
               autoFocus
-              className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/20"
+              className="w-full h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
             />
           </div>
           {error && <p className="text-xs text-rose-600 font-medium">{error}</p>}
           <button
             type="submit"
             disabled={saving}
-            className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-60 text-white text-sm font-semibold"
           >
             {saving ? t.settings.saving : t.settings.saveChanges}
           </button>
@@ -974,14 +1141,14 @@ export function ProfileModal({
               onChange={(e) => setRawPhoneDraft(e.target.value)}
               placeholder={country.example}
               autoFocus
-              className="flex-1 min-w-0 h-11.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0B84E8]/20"
+              className="flex-1 min-w-0 h-11.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
             />
           </div>
 
           {rawPhoneDraft.trim().length > 0 && (
             <div className="text-xs text-slate-500 space-y-0.5">
               {hadLeadingZero && (
-                <p className="text-[#0B84E8] font-medium">{t.leadingZeroNotice}</p>
+                <p className="text-[#167BE0] font-medium">{t.leadingZeroNotice}</p>
               )}
               <p>
                 {t.savedFormatLabel}:{" "}
@@ -996,7 +1163,7 @@ export function ProfileModal({
           <button
             type="submit"
             disabled={saving || !numberReady}
-            className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] disabled:opacity-60 text-white text-sm font-semibold"
+            className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-60 text-white text-sm font-semibold"
           >
             {saving ? t.settings.saving : t.settings.saveChanges}
           </button>
@@ -1013,25 +1180,25 @@ export function ProfileModal({
         </form>
       )}
 
-      {/* 1. SETTINGS: App Language, Notifications & Ringtone, Chats, Storage, Weak Network & Auto-Download */}
+      {/* 1. SETTINGS: App Language, Translation, Notifications & Ringtone, Chats, Storage, Weak Network */}
       {subPage === "settings" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-4 space-y-3.5 pb-safe">
-          <div className="max-w-2xl mx-auto space-y-3.5">
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-3 space-y-2.5 pb-safe">
+          <div className="max-w-2xl mx-auto space-y-2.5">
             {savedMsg && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-2">
+              <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-2">
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{savedMsg}</span>
               </div>
             )}
             {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
 
-            {/* 1. App Language (6 international languages with live switch + RTL support) */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 space-y-3">
-              <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900">
-                <Globe className="w-4 h-4 text-[#0B84E8] shrink-0" />
+            {/* 1. App Language + My Translation Language + Auto-Translate Incoming */}
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 space-y-2.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <Globe className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <span>{t.settings.interfaceLanguage}</span>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                 {SUPPORTED_LANGUAGES.map((code) => {
                   const active = language === code;
                   return (
@@ -1052,9 +1219,9 @@ export function ProfileModal({
                           // Switched locally immediately
                         }
                       }}
-                      className={`min-h-[48px] px-3 py-2 rounded-xl border text-start flex items-center justify-between gap-2 transition-colors ${
+                      className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-start flex items-center justify-between gap-1.5 transition-colors ${
                         active
-                          ? "bg-blue-50/90 border-[#0B84E8] text-[#0B84E8]"
+                          ? "bg-blue-50/90 border-[#167BE0] text-[#167BE0]"
                           : "bg-slate-50/80 border-slate-200/80 text-slate-800 hover:bg-slate-100"
                       }`}
                     >
@@ -1062,26 +1229,85 @@ export function ProfileModal({
                         <div className="text-xs font-bold truncate">
                           {LANGUAGE_LABELS[code].native}
                         </div>
-                        <div className="text-[11px] text-slate-500 truncate">
+                        <div className="text-[10.5px] text-slate-500 truncate">
                           {LANGUAGE_LABELS[code].english}
                         </div>
                       </div>
-                      {active && <Check className="w-4 h-4 shrink-0 text-[#0B84E8]" />}
+                      {active && <Check className="w-3.5 h-3.5 shrink-0 text-[#167BE0]" />}
                     </button>
                   );
                 })}
               </div>
+
+              {/* My Translation Language + Auto-Translate Incoming Messages */}
+              <div className="border-t border-slate-100 pt-2.5 space-y-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
+                  <Languages className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
+                  <span>{s.myTranslationLang}</span>
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SUPPORTED_LANGUAGES.map((code) => {
+                    const selectedTrLang = prefs.translationLanguage || language;
+                    const active = selectedTrLang === code;
+                    return (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => void updatePref({ translationLanguage: code })}
+                        className={`min-h-[34px] px-2 py-1 rounded-xl border text-xs font-semibold truncate transition-colors ${
+                          active
+                            ? "bg-[#167BE0] border-[#167BE0] text-white"
+                            : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {LANGUAGE_LABELS[code].native}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="pt-1 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800">
+                      {s.autoTranslateIncoming}
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-snug">
+                      {s.autoTranslateDesc}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    dir="ltr"
+                    role="switch"
+                    aria-checked={Boolean(prefs.autoTranslateIncoming)}
+                    onClick={() =>
+                      void updatePref({
+                        autoTranslateIncoming: !prefs.autoTranslateIncoming,
+                      })
+                    }
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                      prefs.autoTranslateIncoming ? "bg-[#167BE0]" : "bg-slate-300"
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                        prefs.autoTranslateIncoming ? "translate-x-5" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
             </section>
 
-            {/* 2. Notifications (Message Sound, Vibration, Call Sound & Ringtone Picker) */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4">
-              <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900 pb-3">
-                <Bell className="w-4 h-4 text-[#0B84E8] shrink-0" />
+            {/* 2. Notifications (Message Sound & Tone, Vibration, Call Sound & Ringtone) */}
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 pb-2">
+                <Bell className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <span>{s.notifications}</span>
               </div>
 
               <div className="divide-y divide-slate-100">
-                <div className="py-3 flex items-center justify-between gap-3">
+                <div className="py-2 flex items-center justify-between gap-3">
                   <span className="text-sm text-slate-800 font-medium">{s.messageSound}</span>
                   <button
                     type="button"
@@ -1090,22 +1316,74 @@ export function ProfileModal({
                     aria-checked={prefs.soundEnabled}
                     onClick={() => {
                       const next = !prefs.soundEnabled;
-                      if (next) playMessageSound(true);
+                      if (next) playMessageSound(true, prefs.messageTone || "sur_note");
                       void updatePref({ soundEnabled: next });
                     }}
-                    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.soundEnabled ? "bg-[#0B84E8]" : "bg-slate-300"
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                      prefs.soundEnabled ? "bg-[#167BE0]" : "bg-slate-300"
                     }`}
                   >
                     <span
-                      className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
                         prefs.soundEnabled ? "translate-x-5" : "translate-x-0"
                       }`}
                     />
                   </button>
                 </div>
 
-                <div className="py-3 flex items-center justify-between gap-3">
+                <div className="w-full py-1.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToneUploadError("");
+                      setMessageTonePickerOpen(true);
+                    }}
+                    className="flex-1 min-w-0 min-h-[38px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
+                      <span className="text-sm text-slate-800 font-medium truncate">
+                        {s.messageTone}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 text-xs font-semibold text-[#167BE0] min-w-0 max-w-[155px]">
+                      <span className="truncate">
+                        {(prefs.messageTone || "sur_note") === "custom"
+                          ? prefs.customMessageToneName || customMessageName || s.customSoundLabel
+                          : s.messageTones[
+                              (prefs.messageTone || "sur_note") as Exclude<MessageToneId, "custom">
+                            ] || s.messageTones.sur_note}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={
+                      previewingMessageTone === (prefs.messageTone || "sur_note")
+                        ? "Stop message tone preview"
+                        : "Play message tone preview"
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleMessageTonePreview(prefs.messageTone || "sur_note");
+                    }}
+                    className={`min-h-[32px] min-w-[32px] px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold shrink-0 transition-colors ${
+                      previewingMessageTone === (prefs.messageTone || "sur_note")
+                        ? "bg-[#167BE0] text-white"
+                        : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
+                    }`}
+                  >
+                    {previewingMessageTone === (prefs.messageTone || "sur_note") ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="py-2 flex items-center justify-between gap-3">
                   <span className="text-sm text-slate-800 font-medium">{s.vibration}</span>
                   <button
                     type="button"
@@ -1117,19 +1395,19 @@ export function ProfileModal({
                       if (next) triggerVibration(true, 45);
                       void updatePref({ vibrationEnabled: next });
                     }}
-                    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.vibrationEnabled ? "bg-[#0B84E8]" : "bg-slate-300"
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                      prefs.vibrationEnabled ? "bg-[#167BE0]" : "bg-slate-300"
                     }`}
                   >
                     <span
-                      className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
                         prefs.vibrationEnabled ? "translate-x-5" : "translate-x-0"
                       }`}
                     />
                   </button>
                 </div>
 
-                <div className="py-3 flex items-center justify-between gap-3">
+                <div className="py-2 flex items-center justify-between gap-3">
                   <span className="text-sm text-slate-800 font-medium">{s.callSound}</span>
                   <button
                     type="button"
@@ -1141,49 +1419,82 @@ export function ProfileModal({
                         callSoundEnabled: prefs.callSoundEnabled === false,
                       })
                     }
-                    className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.callSoundEnabled !== false ? "bg-[#0B84E8]" : "bg-slate-300"
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                      prefs.callSoundEnabled !== false ? "bg-[#167BE0]" : "bg-slate-300"
                     }`}
                   >
                     <span
-                      className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
                         prefs.callSoundEnabled !== false ? "translate-x-5" : "translate-x-0"
                       }`}
                     />
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setRingtonePickerOpen(true)}
-                  className="w-full min-h-[48px] pt-3 pb-1 flex items-center justify-between gap-3 text-start hover:opacity-85 transition-opacity"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Music className="w-4 h-4 text-[#0B84E8] shrink-0" />
-                    <span className="text-sm text-slate-800 font-medium truncate">
-                      {s.callRingtone}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0B84E8] shrink-0">
-                    <span>
-                      {s.ringtones[prefs.callRingtone || "sur_chime"]}
-                    </span>
-                    <ChevronRight className="w-4 h-4 text-slate-400 rtl:rotate-180" />
-                  </div>
-                </button>
+                <div className="w-full pt-2 pb-0.5 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToneUploadError("");
+                      setRingtonePickerOpen(true);
+                    }}
+                    className="flex-1 min-w-0 min-h-[38px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Music className="w-4 h-4 text-[#167BE0] shrink-0" />
+                      <span className="text-sm text-slate-800 font-medium truncate">
+                        {s.callRingtone}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 text-xs font-semibold text-[#167BE0] min-w-0 max-w-[155px]">
+                      <span className="truncate">
+                        {(prefs.callRingtone || "sur_chime") === "custom"
+                          ? prefs.customCallRingtoneName || customCallName || s.customSoundLabel
+                          : s.ringtones[
+                              (prefs.callRingtone || "sur_chime") as Exclude<CallRingtoneId, "custom">
+                            ] || s.ringtones.sur_chime}
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={
+                      previewingRingtone === (prefs.callRingtone || "sur_chime")
+                        ? "Stop ringtone preview"
+                        : "Play ringtone preview"
+                    }
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleRingtonePreview(prefs.callRingtone || "sur_chime");
+                    }}
+                    className={`min-h-[32px] min-w-[32px] px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold shrink-0 transition-colors ${
+                      previewingRingtone === (prefs.callRingtone || "sur_chime")
+                        ? "bg-[#167BE0] text-white"
+                        : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
+                    }`}
+                  >
+                    {previewingRingtone === (prefs.callRingtone || "sur_chime") ? (
+                      <Square className="w-3 h-3 fill-current" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                    )}
+                  </button>
+                </div>
               </div>
             </section>
 
             {/* 3. Chats (6 Eye-Comfortable Backgrounds & Live Font Size) */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 space-y-4">
-              <div className="flex items-center gap-2.5 text-sm font-bold text-slate-900">
-                <MessageSquare className="w-4 h-4 text-[#0B84E8] shrink-0" />
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 space-y-2.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                <MessageSquare className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <span>{s.chats}</span>
               </div>
 
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <div className="text-xs font-semibold text-slate-500">{s.chatBackground}</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
                       { id: "default", label: s.bgDefault, swatch: "#F5F7FB" },
@@ -1200,14 +1511,14 @@ export function ProfileModal({
                         key={bg.id}
                         type="button"
                         onClick={() => void updatePref({ chatBackground: bg.id })}
-                        className={`min-h-[44px] p-2 rounded-xl border text-center space-y-1.5 transition-colors ${
+                        className={`min-h-[38px] p-1.5 rounded-xl border text-center space-y-1 transition-colors ${
                           active
-                            ? "border-[#0B84E8] ring-2 ring-[#0B84E8]/20 bg-blue-50/30"
+                            ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
                             : "border-slate-200/80 hover:bg-slate-50"
                         }`}
                       >
                         <div
-                          className="w-full h-7 rounded-lg border border-slate-200/80"
+                          className="w-full h-5 rounded-md border border-slate-200/80"
                           style={{ backgroundColor: bg.swatch }}
                         />
                         <div className="text-[11px] font-medium text-slate-700 truncate">
@@ -1219,9 +1530,9 @@ export function ProfileModal({
                 </div>
               </div>
 
-              <div className="space-y-2.5 border-t border-slate-100 pt-3.5">
+              <div className="space-y-2 border-t border-slate-100 pt-2.5">
                 <div className="text-xs font-semibold text-slate-500">{s.fontSize}</div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
                       { id: "small", label: s.fontSmall },
@@ -1235,9 +1546,9 @@ export function ProfileModal({
                         key={fs.id}
                         type="button"
                         onClick={() => void updatePref({ chatFontSize: fs.id })}
-                        className={`min-h-[42px] rounded-xl border text-xs font-semibold transition-colors ${
+                        className={`min-h-[36px] rounded-xl border text-xs font-semibold transition-colors ${
                           active
-                            ? "bg-[#0B84E8] border-[#0B84E8] text-white"
+                            ? "bg-[#167BE0] border-[#167BE0] text-white"
                             : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
                         }`}
                       >
@@ -1249,7 +1560,7 @@ export function ProfileModal({
 
                 {/* Live compact sample line reflecting selected chat background & font size */}
                 <div
-                  className="rounded-xl border border-slate-200/75 px-3.5 py-2.5 text-slate-800"
+                  className="rounded-xl border border-slate-200/75 px-3 py-1.5 text-slate-800"
                   style={{
                     backgroundColor:
                       prefs.chatBackground === "soft_blue"
@@ -1266,7 +1577,7 @@ export function ProfileModal({
                   }}
                 >
                   <p
-                    className={`bg-white inline-block px-3 py-1.5 rounded-xl border border-slate-200/70 leading-relaxed ${
+                    className={`bg-white inline-block px-2.5 py-1 rounded-xl border border-slate-200/70 leading-snug ${
                       prefs.chatFontSize === "small"
                         ? "text-[13.5px]"
                         : prefs.chatFontSize === "large"
@@ -1281,12 +1592,12 @@ export function ProfileModal({
             </section>
 
             {/* 4. Storage (Real calculated cache size + actual cache clear) */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <HardDrive className="w-5 h-5 text-[#0B84E8] shrink-0" />
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <HardDrive className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <div className="min-w-0">
                   <div className="text-sm font-bold text-slate-900">{s.storage}</div>
-                  <div className="text-xs text-slate-500 tabular-nums mt-0.5">
+                  <div className="text-xs text-slate-500 tabular-nums">
                     {s.storageUsed}: {formatCacheSize(realCacheBytes)}
                   </div>
                 </div>
@@ -1308,22 +1619,22 @@ export function ProfileModal({
                     setClearingCache(false);
                   }
                 }}
-                className="min-h-[42px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 active:bg-blue-200/70 text-[#0B84E8] text-xs font-bold shrink-0 disabled:opacity-50 transition-colors"
+                className="min-h-[36px] px-3.5 rounded-xl bg-blue-50 hover:bg-blue-100 active:bg-blue-200/70 text-[#167BE0] text-xs font-bold shrink-0 disabled:opacity-50 transition-colors"
               >
                 {s.clearCache}
               </button>
             </section>
 
             {/* 5. Weak Network Mode & Auto-Download Media */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 space-y-3.5">
+            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 space-y-2.5">
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-3 min-w-0">
-                  <Wifi className="w-5 h-5 text-[#0B84E8] shrink-0 mt-0.5" />
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Wifi className="w-4 h-4 text-[#167BE0] shrink-0 mt-0.5" />
                   <div className="min-w-0">
                     <div className="text-sm font-bold text-slate-900">
                       {s.weakNetworkMode}
                     </div>
-                    <p className="text-xs text-slate-500 leading-relaxed mt-0.5">
+                    <p className="text-xs text-slate-500 leading-snug mt-0.5">
                       {s.weakNetworkDesc}
                     </p>
                   </div>
@@ -1336,23 +1647,23 @@ export function ProfileModal({
                   onClick={() =>
                     void updatePref({ weakNetworkMode: !prefs.weakNetworkMode })
                   }
-                  className={`w-12 h-7 rounded-full p-0.5 transition-colors shrink-0 ${
-                    prefs.weakNetworkMode ? "bg-[#0B84E8]" : "bg-slate-300"
+                  className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                    prefs.weakNetworkMode ? "bg-[#167BE0]" : "bg-slate-300"
                   }`}
                 >
                   <span
-                    className={`block w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                    className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
                       prefs.weakNetworkMode ? "translate-x-5" : "translate-x-0"
                     }`}
                   />
                 </button>
               </div>
 
-              <div className="border-t border-slate-100 pt-3.5 space-y-2">
+              <div className="border-t border-slate-100 pt-2.5 space-y-1.5">
                 <div className="text-xs font-semibold text-slate-500">
                   {s.autoDownloadMedia}
                 </div>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
                       { id: "wifi", label: s.autoDownloadWifi },
@@ -1366,9 +1677,9 @@ export function ProfileModal({
                         key={opt.id}
                         type="button"
                         onClick={() => void updatePref({ autoDownloadMedia: opt.id })}
-                        className={`min-h-[42px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
+                        className={`min-h-[36px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
                           active
-                            ? "bg-[#0B84E8] border-[#0B84E8] text-white"
+                            ? "bg-[#167BE0] border-[#167BE0] text-white"
                             : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
                         }`}
                       >
@@ -1381,12 +1692,13 @@ export function ProfileModal({
             </section>
           </div>
 
-          {/* Call Ringtone Picker Bottom Sheet / Modal */}
+          {/* Call Ringtone Picker Bottom Sheet / Modal (5 Built-in + Phone Audio) */}
           {ringtonePickerOpen && (
             <div
               className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
               onClick={() => {
                 stopRingtonePreview();
+                setToneUploadError("");
                 setRingtonePickerOpen(false);
               }}
             >
@@ -1394,7 +1706,7 @@ export function ProfileModal({
                 className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-xl overflow-hidden pb-safe"
                 onClick={(e) => e.stopPropagation()}
               >
-                <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
+                <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <h3 className="text-sm font-bold text-slate-900 truncate">
                       {s.ringtonePickerTitle}
@@ -1408,57 +1720,373 @@ export function ProfileModal({
                     aria-label="Close"
                     onClick={() => {
                       stopRingtonePreview();
+                      setToneUploadError("");
                       setRingtonePickerOpen(false);
                     }}
-                    className="min-h-[40px] min-w-[40px] rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 shrink-0"
+                    className="min-h-[38px] min-w-[38px] rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 shrink-0"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
-                <div className="divide-y divide-slate-100 p-2">
+                <div className="max-h-[70vh] overflow-y-auto p-2 space-y-1">
                   {RINGTONE_IDS.map((rid) => {
                     const selected = (prefs.callRingtone || "sur_chime") === rid;
                     const playing = previewingRingtone === rid;
                     return (
-                      <button
+                      <div
                         key={rid}
-                        type="button"
-                        onClick={() => {
-                          stopRingtonePreview();
-                          setPreviewingRingtone(rid);
-                          stopPreviewRef.current = playRingtonePreview(rid);
-                          previewTimerRef.current = setTimeout(() => {
-                            setPreviewingRingtone(null);
-                          }, 1100);
-                          void updatePref({ callRingtone: rid });
-                        }}
-                        className={`w-full min-h-[50px] px-3.5 py-2.5 rounded-xl flex items-center justify-between gap-3 text-start transition-colors ${
+                        className={`w-full min-h-[46px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors ${
                           selected
-                            ? "bg-blue-50/80 text-[#0B84E8]"
+                            ? "bg-blue-50/90 text-[#167BE0]"
                             : "text-slate-800 hover:bg-slate-50"
                         }`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => void updatePref({ callRingtone: rid })}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 py-1 text-start"
+                        >
                           <span
-                            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
-                              playing
-                                ? "bg-[#0B84E8] text-white"
-                                : selected
-                                ? "bg-blue-100 text-[#0B84E8]"
-                                : "bg-slate-100 text-slate-500"
+                            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                              selected
+                                ? "bg-[#167BE0] text-white"
+                                : "border border-slate-300 bg-white"
                             }`}
                           >
-                            <Volume2 className="w-4 h-4" />
+                            {selected && <Check className="w-3 h-3 stroke-[2.75]" />}
                           </span>
                           <span className="text-sm font-semibold truncate">
                             {s.ringtones[rid]}
                           </span>
-                        </div>
-                        {selected && <Check className="w-4 h-4 text-[#0B84E8] shrink-0" />}
-                      </button>
+                          {rid === "sur_chime" && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
+                              {s.defaultBadge}
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={playing ? `Stop ${s.ringtones[rid]}` : `Play ${s.ringtones[rid]}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleRingtonePreview(rid);
+                          }}
+                          className={`min-h-[34px] min-w-[34px] px-2.5 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                            playing
+                              ? "bg-[#167BE0] text-white"
+                              : "bg-slate-100 hover:bg-blue-100 text-[#167BE0]"
+                          }`}
+                        >
+                          {playing ? (
+                            <Square className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          )}
+                        </button>
+                      </div>
                     );
                   })}
+
+                  {/* Saved Custom Phone Ringtone + Upload/Change Option */}
+                  <div className="pt-1.5 mt-1 border-t border-slate-100 space-y-1.5">
+                    {(customCallName || prefs.customCallRingtoneName || prefs.callRingtone === "custom") && (
+                      <div
+                        className={`w-full min-h-[46px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors ${
+                          prefs.callRingtone === "custom"
+                            ? "bg-blue-50/90 text-[#167BE0]"
+                            : "text-slate-800 hover:bg-slate-50"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updatePref({
+                              callRingtone: "custom",
+                              customCallRingtoneName:
+                                customCallName || prefs.customCallRingtoneName || s.customSoundLabel,
+                            })
+                          }
+                          className="flex-1 min-w-0 flex items-center gap-2.5 py-1 text-start"
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                              prefs.callRingtone === "custom"
+                                ? "bg-[#167BE0] text-white"
+                                : "border border-slate-300 bg-white"
+                            }`}
+                          >
+                            {prefs.callRingtone === "custom" && (
+                              <Check className="w-3 h-3 stroke-[2.75]" />
+                            )}
+                          </span>
+                          <Music className="w-4 h-4 text-[#167BE0] shrink-0" />
+                          <span className="text-sm font-semibold truncate">
+                            {customCallName || prefs.customCallRingtoneName || s.customSoundLabel}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={
+                            previewingRingtone === "custom" ? "Stop custom tone" : "Play custom tone"
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleRingtonePreview("custom");
+                          }}
+                          className={`min-h-[34px] min-w-[34px] px-2.5 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                            previewingRingtone === "custom"
+                              ? "bg-[#167BE0] text-white"
+                              : "bg-slate-100 hover:bg-blue-100 text-[#167BE0]"
+                          }`}
+                        >
+                          {previewingRingtone === "custom" ? (
+                            <Square className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    <input
+                      ref={callToneInputRef}
+                      type="file"
+                      accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        void handlePickCustomTone("call", file);
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => callToneInputRef.current?.click()}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-dashed border-blue-300 bg-blue-50/40 hover:bg-blue-50 text-[#167BE0] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Upload className="w-4 h-4 shrink-0" />
+                      <span>
+                        {customCallName || prefs.customCallRingtoneName
+                          ? s.changeFromPhone
+                          : s.chooseFromPhone}
+                      </span>
+                    </button>
+
+                    {toneUploadError && (
+                      <p className="text-[11px] text-rose-600 font-medium px-2">
+                        {toneUploadError}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Message Tone Picker Bottom Sheet / Modal (4 Built-in + Phone Audio) */}
+          {messageTonePickerOpen && (
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => {
+                stopMessageTonePreview();
+                setToneUploadError("");
+                setMessageTonePickerOpen(false);
+              }}
+            >
+              <div
+                className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-xl overflow-hidden pb-safe"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-slate-900 truncate">
+                      {s.messageTonePickerTitle}
+                    </h3>
+                    <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                      {s.messageToneTapHint}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={() => {
+                      stopMessageTonePreview();
+                      setToneUploadError("");
+                      setMessageTonePickerOpen(false);
+                    }}
+                    className="min-h-[38px] min-w-[38px] rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="max-h-[70vh] overflow-y-auto p-2 space-y-1">
+                  {MESSAGE_TONE_IDS.map((tid) => {
+                    const selected = (prefs.messageTone || "sur_note") === tid;
+                    const playing = previewingMessageTone === tid;
+                    return (
+                      <div
+                        key={tid}
+                        className={`w-full min-h-[46px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors ${
+                          selected
+                            ? "bg-blue-50/90 text-[#167BE0]"
+                            : "text-slate-800 hover:bg-slate-50"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void updatePref({ messageTone: tid })}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 py-1 text-start"
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                              selected
+                                ? "bg-[#167BE0] text-white"
+                                : "border border-slate-300 bg-white"
+                            }`}
+                          >
+                            {selected && <Check className="w-3 h-3 stroke-[2.75]" />}
+                          </span>
+                          <span className="text-sm font-semibold truncate">
+                            {s.messageTones[tid]}
+                          </span>
+                          {tid === "sur_note" && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 shrink-0">
+                              {s.defaultBadge}
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={
+                            playing ? `Stop ${s.messageTones[tid]}` : `Play ${s.messageTones[tid]}`
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleMessageTonePreview(tid);
+                          }}
+                          className={`min-h-[34px] min-w-[34px] px-2.5 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                            playing
+                              ? "bg-[#167BE0] text-white"
+                              : "bg-slate-100 hover:bg-blue-100 text-[#167BE0]"
+                          }`}
+                        >
+                          {playing ? (
+                            <Square className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {/* Saved Custom Phone Message Tone + Upload/Change Option */}
+                  <div className="pt-1.5 mt-1 border-t border-slate-100 space-y-1.5">
+                    {(customMessageName ||
+                      prefs.customMessageToneName ||
+                      prefs.messageTone === "custom") && (
+                      <div
+                        className={`w-full min-h-[46px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 transition-colors ${
+                          prefs.messageTone === "custom"
+                            ? "bg-blue-50/90 text-[#167BE0]"
+                            : "text-slate-800 hover:bg-slate-50"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void updatePref({
+                              messageTone: "custom",
+                              customMessageToneName:
+                                customMessageName ||
+                                prefs.customMessageToneName ||
+                                s.customSoundLabel,
+                            })
+                          }
+                          className="flex-1 min-w-0 flex items-center gap-2.5 py-1 text-start"
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 ${
+                              prefs.messageTone === "custom"
+                                ? "bg-[#167BE0] text-white"
+                                : "border border-slate-300 bg-white"
+                            }`}
+                          >
+                            {prefs.messageTone === "custom" && (
+                              <Check className="w-3 h-3 stroke-[2.75]" />
+                            )}
+                          </span>
+                          <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
+                          <span className="text-sm font-semibold truncate">
+                            {customMessageName ||
+                              prefs.customMessageToneName ||
+                              s.customSoundLabel}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={
+                            previewingMessageTone === "custom"
+                              ? "Stop custom message tone"
+                              : "Play custom message tone"
+                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleMessageTonePreview("custom");
+                          }}
+                          className={`min-h-[34px] min-w-[34px] px-2.5 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                            previewingMessageTone === "custom"
+                              ? "bg-[#167BE0] text-white"
+                              : "bg-slate-100 hover:bg-blue-100 text-[#167BE0]"
+                          }`}
+                        >
+                          {previewingMessageTone === "custom" ? (
+                            <Square className="w-3.5 h-3.5 fill-current" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    <input
+                      ref={messageToneInputRef}
+                      type="file"
+                      accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        void handlePickCustomTone("message", file);
+                      }}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => messageToneInputRef.current?.click()}
+                      className="w-full min-h-[42px] px-3 rounded-xl border border-dashed border-blue-300 bg-blue-50/40 hover:bg-blue-50 text-[#167BE0] text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Upload className="w-4 h-4 shrink-0" />
+                      <span>
+                        {customMessageName || prefs.customMessageToneName
+                          ? s.changeFromPhone
+                          : s.chooseFromPhone}
+                      </span>
+                    </button>
+
+                    {toneUploadError && (
+                      <p className="text-[11px] text-rose-600 font-medium px-2">
+                        {toneUploadError}
+                      </p>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
@@ -1481,7 +2109,7 @@ export function ProfileModal({
             {/* Blocked Users */}
             <section className="bg-white rounded-2xl border border-slate-200/70 p-4 space-y-3">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <UserX className="w-4 h-4 text-[#0B84E8]" />
+                <UserX className="w-4 h-4 text-[#167BE0]" />
                 <span>{s.blockedUsers}</span>
               </div>
 
@@ -1507,11 +2135,20 @@ export function ProfileModal({
                       </div>
                       <button
                         type="button"
+                        disabled={unblockingId === bu.id}
                         onClick={async () => {
-                          const list = await dbService.unblockUser(token, bu.id);
-                          setBlockedUsers(list);
+                          setError("");
+                          setUnblockingId(bu.id);
+                          try {
+                            const list = await dbService.unblockUser(token, bu.id);
+                            setBlockedUsers(list);
+                          } catch (err: unknown) {
+                            setError(err instanceof Error ? err.message : t.errors.generic);
+                          } finally {
+                            setUnblockingId(null);
+                          }
                         }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#0B84E8] text-white text-xs font-semibold shrink-0"
+                        className="min-h-[34px] px-3 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
                       >
                         {s.unblock}
                       </button>
@@ -1528,8 +2165,12 @@ export function ProfileModal({
                       const targetId = e.target.value;
                       if (!targetId) return;
                       e.target.value = "";
-                      const list = await dbService.blockUser(token, targetId);
-                      setBlockedUsers(list);
+                      try {
+                        const list = await dbService.blockUser(token, targetId);
+                        setBlockedUsers(list);
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : t.errors.generic);
+                      }
                     }}
                     className="w-full h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none"
                   >
@@ -1562,7 +2203,7 @@ export function ProfileModal({
                       onClick={() => updatePref({ lastSeenVisibility: opt.id })}
                       className={`min-h-[38px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
                         prefs.lastSeenVisibility === opt.id
-                          ? "bg-[#0B84E8] border-[#0B84E8] text-white"
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
                           : "bg-slate-50 border-slate-200 text-slate-700"
                       }`}
                     >
@@ -1588,7 +2229,7 @@ export function ProfileModal({
                       onClick={() => updatePref({ profilePhotoVisibility: opt.id })}
                       className={`min-h-[38px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
                         prefs.profilePhotoVisibility === opt.id
-                          ? "bg-[#0B84E8] border-[#0B84E8] text-white"
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
                           : "bg-slate-50 border-slate-200 text-slate-700"
                       }`}
                     >
@@ -1603,7 +2244,7 @@ export function ProfileModal({
             <section className="bg-white rounded-2xl border border-slate-200/70 p-4 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <KeyRound className="w-4 h-4 text-[#0B84E8]" />
+                  <KeyRound className="w-4 h-4 text-[#167BE0]" />
                   <span>{s.twoStep}</span>
                 </div>
                 <span
@@ -1630,6 +2271,7 @@ export function ProfileModal({
                     );
                     onUserUpdated(updated);
                     setPinDraft("");
+                    setResettingPinMode(false);
                     setSavedMsg(t.settings.savedSuccess);
                     setTimeout(() => setSavedMsg(""), 1600);
                   } catch (err: unknown) {
@@ -1639,40 +2281,62 @@ export function ProfileModal({
                 className="flex gap-2"
               >
                 <input
+                  ref={pinInputRef}
                   type="password"
                   inputMode="numeric"
                   maxLength={6}
                   value={pinDraft}
                   onChange={(e) => setPinDraft(e.target.value.replace(/\D/g, ""))}
-                  placeholder={s.enterPin}
-                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm tabular-nums focus:bg-white focus:outline-none"
+                  placeholder={resettingPinMode ? s.enterPin : s.enterPin}
+                  className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
                 />
                 <button
                   type="submit"
                   disabled={pinDraft.length < 4}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#0B84E8] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
                 >
                   {s.savePin}
                 </button>
               </form>
 
               {prefs.twoStepEnabled && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const updated = await authService.updateSecurityPin(token, false);
-                    onUserUpdated(updated);
-                  }}
-                  className="text-xs font-semibold text-rose-600 hover:underline"
-                >
-                  {s.turnOff}
-                </button>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResettingPinMode(true);
+                      setPinDraft("");
+                      setTimeout(() => pinInputRef.current?.focus(), 30);
+                    }}
+                    className="min-h-[34px] px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{s.resetPin}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setError("");
+                      try {
+                        const updated = await authService.updateSecurityPin(token, false);
+                        onUserUpdated(updated);
+                        setResettingPinMode(false);
+                        setPinDraft("");
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : t.errors.generic);
+                      }
+                    }}
+                    className="min-h-[34px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-semibold"
+                  >
+                    {s.turnOff}
+                  </button>
+                </div>
               )}
             </section>
 
             {/* End-to-End Encryption */}
             <section className="bg-blue-50/70 rounded-2xl border border-blue-100 p-4 flex items-start gap-3">
-              <Lock className="w-5 h-5 text-[#0B84E8] shrink-0 mt-0.5" />
+              <Lock className="w-5 h-5 text-[#167BE0] shrink-0 mt-0.5" />
               <div className="space-y-1">
                 <div className="text-sm font-bold text-slate-900">{s.encryptionTitle}</div>
                 <p className="text-xs text-slate-700 leading-relaxed">{s.encryptionDesc}</p>
@@ -1703,7 +2367,7 @@ export function ProfileModal({
                   onClick={() => setFileTab(tab.id)}
                   className={`min-h-[48px] py-2 px-1 flex flex-col items-center justify-center gap-1 text-[11px] font-semibold border-b-2 transition-colors ${
                     active
-                      ? "border-[#0B84E8] text-[#0B84E8]"
+                      ? "border-[#167BE0] text-[#167BE0]"
                       : "border-transparent text-slate-500 hover:text-slate-800"
                   }`}
                 >
@@ -1716,8 +2380,18 @@ export function ProfileModal({
 
           <div className="flex-1 overflow-y-auto sur-scroll divide-y divide-slate-100 pb-safe">
             {filteredFiles.length === 0 ? (
-              <div className="px-6 py-16 text-center text-sm text-slate-500">
-                {s.noFilesInTab}
+              <div className="px-6 py-16 text-center space-y-3">
+                <p className="text-sm text-slate-500">{s.noFilesInTab}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenChats?.();
+                    onClose();
+                  }}
+                  className="min-h-[38px] px-4 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center justify-center transition-colors"
+                >
+                  {s.openChats}
+                </button>
               </div>
             ) : (
               filteredFiles.map((item) => (
@@ -1730,7 +2404,7 @@ export function ProfileModal({
                       <button
                         type="button"
                         onClick={() => handlePlayFile(item)}
-                        className="w-10 h-10 rounded-full bg-[#0B84E8] text-white flex items-center justify-center shrink-0"
+                        className="w-10 h-10 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0"
                         aria-label="Play voice"
                       >
                         {playingFileId === item.id ? (
@@ -1740,7 +2414,7 @@ export function ProfileModal({
                         )}
                       </button>
                     ) : (
-                      <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#0B84E8] flex items-center justify-center shrink-0">
+                      <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0">
                         <Folder className="w-5 h-5" />
                       </div>
                     )}
@@ -1779,7 +2453,7 @@ export function ProfileModal({
       {subPage === "share" && (
         <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-5 pb-safe">
           <div className="max-w-md mx-auto bg-white rounded-3xl border border-slate-200/80 p-6 text-center space-y-5">
-            <div className="w-14 h-14 rounded-2xl bg-[#0B84E8] text-white flex items-center justify-center mx-auto">
+            <div className="w-14 h-14 rounded-2xl bg-[#167BE0] text-white flex items-center justify-center mx-auto">
               <Share2 className="w-7 h-7" />
             </div>
 
@@ -1792,51 +2466,95 @@ export function ProfileModal({
 
             <button
               type="button"
-              onClick={handleNativeShare}
-              className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-sm font-semibold flex items-center justify-center gap-2"
+              onClick={() => setShareSheetOpen(true)}
+              className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
             >
               <Share2 className="w-4 h-4" />
-              <span>{shareCopied ? s.linkCopied : s.shareLinkButton}</span>
-            </button>
-
-            <div className="grid grid-cols-3 gap-2 pt-1">
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] px-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold flex items-center justify-center"
-              >
-                {s.whatsapp}
-              </a>
-              <a
-                href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(appShareUrl)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[44px] px-2 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0B84E8] text-xs font-semibold flex items-center justify-center"
-              >
-                {s.facebook}
-              </a>
-              <a
-                href={`sms:?body=${encodeURIComponent(shareText)}`}
-                className="min-h-[44px] px-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-center"
-              >
-                {s.sms}
-              </a>
-            </div>
-
-            <button
-              type="button"
-              onClick={async () => {
-                await navigator.clipboard.writeText(appShareUrl).catch(() => {});
-                setShareCopied(true);
-                setTimeout(() => setShareCopied(false), 1800);
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0B84E8]"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              <span>{shareCopied ? s.linkCopied : s.copyLink}</span>
+              <span>{t.profilePage.menu.shareSur}</span>
             </button>
           </div>
+
+          {shareSheetOpen && (
+            <div
+              className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+              onClick={() => setShareSheetOpen(false)}
+            >
+              <div
+                className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl border border-slate-200 shadow-xl overflow-hidden pb-safe"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
+                  <h3 className="text-sm font-bold text-slate-900 truncate">
+                    {s.shareOptionsTitle}
+                  </h3>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={() => setShareSheetOpen(false)}
+                    className="min-h-[38px] min-w-[38px] rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-3 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyShareLink()}
+                    className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    {shareCopied ? (
+                      <Check className="w-4 h-4 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-4 h-4 text-[#167BE0]" />
+                    )}
+                    <span>{shareCopied ? s.linkCopied : s.copyLink}</span>
+                  </button>
+
+                  <a
+                    href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-h-[44px] px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-semibold flex items-center justify-center"
+                  >
+                    {s.whatsapp}
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleShareExternalApp("https://imo.im/")}
+                    className="min-h-[44px] px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-xs font-semibold flex items-center justify-center"
+                  >
+                    {s.imo}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleShareExternalApp("https://www.messenger.com/")}
+                    className="min-h-[44px] px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center justify-center"
+                  >
+                    {s.messenger}
+                  </button>
+
+                  <a
+                    href={`sms:?body=${encodeURIComponent(shareText)}`}
+                    className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold flex items-center justify-center"
+                  >
+                    {s.sms}
+                  </a>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleNativeShare()}
+                    className="min-h-[44px] px-3 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                    <span>{s.shareLinkButton}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1846,7 +2564,7 @@ export function ProfileModal({
           <div className="max-w-md mx-auto space-y-4">
             {/* Active Account Card */}
             <div className="bg-white rounded-2xl border border-blue-200 p-4 space-y-2">
-              <div className="text-[11px] font-bold text-[#0B84E8] uppercase tracking-wide">
+              <div className="text-[11px] font-bold text-[#167BE0] uppercase tracking-wide">
                 {s.currentAccount}
               </div>
               <div className="flex items-center justify-between gap-3">
@@ -1861,11 +2579,13 @@ export function ProfileModal({
                     </div>
                   </div>
                 </div>
-                <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-[#0B84E8] text-xs font-bold shrink-0">
+                <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-[#167BE0] text-xs font-bold shrink-0">
                   {s.activeBadge}
                 </span>
               </div>
             </div>
+
+            {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
 
             {/* Accounts List */}
             <div className="bg-white rounded-2xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden">
@@ -1874,29 +2594,33 @@ export function ProfileModal({
               </div>
               {(linkedAccounts.length > 0 ? linkedAccounts : [user]).map((acc) => {
                 const isCurrent = acc.id === user.id;
+                const armed = confirmRemoveId === acc.id;
                 return (
-                  <button
+                  <div
                     key={acc.id}
-                    type="button"
-                    disabled={isCurrent || saving}
-                    onClick={async () => {
-                      setError("");
-                      setSaving(true);
-                      try {
-                        const next = await authService.switchLinkedAccount(token, acc.id);
-                        onSessionSwitched(next);
-                        onClose();
-                      } catch (err: unknown) {
-                        setError(err instanceof Error ? err.message : t.errors.generic);
-                      } finally {
-                        setSaving(false);
-                      }
-                    }}
-                    className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-start transition-colors ${
+                    className={`w-full px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors ${
                       isCurrent ? "bg-blue-50/40" : "hover:bg-slate-50"
                     }`}
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      disabled={isCurrent || saving || removingAccountId === acc.id}
+                      onClick={async () => {
+                        setError("");
+                        setConfirmRemoveId(null);
+                        setSaving(true);
+                        try {
+                          const next = await authService.switchLinkedAccount(token, acc.id);
+                          onSessionSwitched(next);
+                          onClose();
+                        } catch (err: unknown) {
+                          setError(err instanceof Error ? err.message : t.errors.generic);
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                      className="flex-1 min-w-0 flex items-center gap-3 text-start"
+                    >
                       <Avatar name={acc.name} src={acc.avatar} size="sm" />
                       <div className="min-w-0">
                         <div className="text-sm font-semibold text-slate-900 truncate">
@@ -1906,13 +2630,51 @@ export function ProfileModal({
                           {acc.phone}
                         </div>
                       </div>
-                    </div>
+                    </button>
+
                     {isCurrent ? (
-                      <UserCheck className="w-4 h-4 text-[#0B84E8] shrink-0" />
+                      <UserCheck className="w-4 h-4 text-[#167BE0] shrink-0" />
                     ) : (
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {armed ? (
+                          <button
+                            type="button"
+                            disabled={removingAccountId === acc.id}
+                            onClick={async () => {
+                              setError("");
+                              setRemovingAccountId(acc.id);
+                              try {
+                                const nextList = await authService.removeLinkedAccount(
+                                  token,
+                                  acc.id
+                                );
+                                setLinkedAccounts(nextList);
+                                setConfirmRemoveId(null);
+                              } catch (err: unknown) {
+                                setError(
+                                  err instanceof Error ? err.message : t.errors.generic
+                                );
+                              } finally {
+                                setRemovingAccountId(null);
+                              }
+                            }}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shrink-0"
+                          >
+                            {s.tapAgainRemove}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label="Remove account"
+                            onClick={() => setConfirmRemoveId(acc.id)}
+                            className="min-h-[34px] min-w-[34px] rounded-lg hover:bg-rose-50 text-rose-500 flex items-center justify-center transition-colors shrink-0"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -1927,7 +2689,7 @@ export function ProfileModal({
                   setAddAccPhone("");
                   setAddingAccount(true);
                 }}
-                className="w-full min-h-[46px] rounded-xl bg-[#0B84E8] hover:bg-[#0873DA] text-white text-sm font-semibold flex items-center justify-center gap-2"
+                className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-sm font-semibold flex items-center justify-center gap-2"
               >
                 <Plus className="w-4 h-4" />
                 <span>{s.addAccount}</span>
@@ -2013,7 +2775,7 @@ export function ProfileModal({
                   <button
                     type="submit"
                     disabled={saving}
-                    className="min-h-[42px] rounded-xl bg-[#0B84E8] text-white text-xs font-semibold disabled:opacity-50"
+                    className="min-h-[42px] rounded-xl bg-[#167BE0] text-white text-xs font-semibold disabled:opacity-50"
                   >
                     {saving ? t.signingIn : s.addAccount}
                   </button>
