@@ -1,4 +1,4 @@
-import { getDemoStatuses, getDemoUsers } from "../data/demoContacts";
+import { getDemoStatuses, getDemoUsers } from "./demoContacts";
 import type {
   AuthSession,
   ContactItem,

@@ -46,7 +46,7 @@ import {
   getDemoStatuses,
   getDemoUserById,
   getDemoUsers,
-} from "../data/demoContacts";
+} from "./demoContacts";
 import { localStore } from "./localStore";
 
 const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
