@@ -91,10 +91,10 @@ export function AuthScreen({
       <div className="w-full max-w-5xl mx-auto my-auto py-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
         {/* Brand Visual Hero (Desktop & Mobile Top) */}
         <div className="lg:col-span-6 flex flex-col items-center lg:items-start text-center lg:text-start space-y-5">
-          <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-[26px] overflow-hidden shadow-xl shadow-[#167BE0]/20">
+          <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-[24px] overflow-hidden">
             <img
               src={SUR_ICON_SRC}
-              alt="SUR App Icon"
+              alt={t.appName}
               className="w-full h-full object-cover border-0"
             />
           </div>
@@ -228,6 +228,7 @@ export function AuthScreen({
         selectedIso={country.iso}
         title={t.countryLabel}
         searchPlaceholder={t.searchCountryPlaceholder}
+        closeLabel={t.profilePage.sections.closeLabel}
         onSelect={(c) => setCountry(c)}
         onClose={() => setPickerOpen(false)}
       />

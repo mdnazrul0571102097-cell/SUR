@@ -20,7 +20,16 @@ export type ChatBackgroundId =
   | "warm_sand"
   | "soft_lavender"
   | "ocean_wave"
-  | "soft_dots";
+  | "soft_dots"
+  | "solid_blue"
+  | "solid_teal"
+  | "solid_plum"
+  | "solid_slate"
+  | "floral_blossom"
+  | "floral_botanical"
+  | "floral_lavender"
+  | "floral_rose"
+  | "custom";
 export type ChatFontSize = "small" | "medium" | "large";
 export type CallRingtoneId =
   | "sur_chime"
@@ -32,11 +41,26 @@ export type CallRingtoneId =
 export type MessageToneId =
   | "sur_note"
   | "crystal_drop"
-  | "soft_bubble"
   | "feather_chime"
+  | "crisp_snap"
+  | "sharp_alert"
+  | "soft_bubble"
   | "custom";
 export type AutoDownloadMode = "wifi" | "mobile" | "never";
 export type FileCategory = "photos" | "voice" | "videos" | "documents";
+export type TranslationVoiceGender = "female" | "male";
+export type AutoDeleteDuration = "off" | "24h" | "7d" | "30d";
+
+export type AppLockMethod = "pin" | "pattern";
+
+export interface ActiveSessionInfo {
+  id: string;
+  deviceLabel: string;
+  platform: string;
+  browser: string;
+  createdAt: number;
+  lastActiveAt: number;
+}
 
 export interface UserPreferences {
   soundEnabled: boolean;
@@ -46,17 +70,34 @@ export interface UserPreferences {
   customCallRingtoneName?: string;
   messageTone?: MessageToneId;
   customMessageToneName?: string;
+  quietHoursEnabled?: boolean;
+  quietHoursStart?: string;
+  quietHoursEnd?: string;
   chatBackground: ChatBackgroundId;
+  customWallpaperName?: string;
   chatFontSize: ChatFontSize;
   weakNetworkMode: boolean;
   autoDownloadMedia?: AutoDownloadMode;
+  autoClearCache?: boolean;
   lastSeenVisibility: PrivacyAudience;
   profilePhotoVisibility: PrivacyAudience;
+  whoCanCallMe?: PrivacyAudience;
+  readReceiptsEnabled?: boolean;
+  appLockEnabled?: boolean;
+  appLockMethod?: AppLockMethod;
+  appLockDigest?: string;
+  activeSessions?: ActiveSessionInfo[];
+  revokedSessionIds?: string[];
   twoStepEnabled: boolean;
   translationLanguage?: LanguageCode;
+  translationVoiceGender?: TranslationVoiceGender;
   autoTranslateIncoming?: boolean;
   mutedConversationIds?: string[];
   privacyConversationIds?: string[];
+  pinnedConversationIds?: string[];
+  hiddenConversationIds?: string[];
+  autoDeleteTimers?: Record<string, AutoDeleteDuration>;
+  deletedContactIds?: string[];
 }
 
 export interface User {
@@ -125,6 +166,8 @@ export interface Message {
   mediaBase64?: string;
   mediaMimeType?: string;
   mediaQuality?: MediaQuality;
+  viewOnce?: boolean;
+  viewOnceViewed?: boolean;
   hasMedia?: boolean;
   mediaExpired?: boolean;
   expiresAt?: number;

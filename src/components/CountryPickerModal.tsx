@@ -9,6 +9,7 @@ interface CountryPickerModalProps {
   selectedIso: string;
   title: string;
   searchPlaceholder: string;
+  closeLabel?: string;
   onSelect: (country: CountryOption) => void;
   onClose: () => void;
 }
@@ -19,6 +20,7 @@ export function CountryPickerModal({
   selectedIso,
   title,
   searchPlaceholder,
+  closeLabel,
   onSelect,
   onClose,
 }: CountryPickerModalProps) {
@@ -56,8 +58,8 @@ export function CountryPickerModal({
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close"
-            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 transition-colors"
+            {...(closeLabel ? { "aria-label": closeLabel } : {})}
+            className="min-h-[44px] min-w-[44px] -me-2 flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 transition-colors"
           >
             <X className="w-5 h-5" />
           </button>

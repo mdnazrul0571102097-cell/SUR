@@ -1,6 +1,7 @@
 import { getDemoStatuses, getDemoUsers } from "./demoContacts";
 import type {
   AuthSession,
+  AutoDeleteDuration,
   ContactItem,
   LanguageCode,
   MediaQuality,
@@ -17,11 +18,18 @@ import type {
   VoiceTranslationResult,
 } from "../types/chat";
 import { formatPhoneE164, isValidE164 } from "../utils/phone";
+import { getDeviceSessionId, upsertActiveSession } from "../utils/deviceSession";
 import type { SignInParams } from "./authService";
 
 const LOCAL_STORE_KEY = "sur_local_store_v1";
+const REPORTS_STORAGE_KEY = "sur_user_reports_v1";
 const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 const STATUS_EXPIRY_MS = 24 * 60 * 60 * 1000;
+const AUTO_DELETE_MS: Record<Exclude<AutoDeleteDuration, "off">, number> = {
+  "24h": 24 * 60 * 60 * 1000,
+  "7d": 7 * 24 * 60 * 60 * 1000,
+  "30d": 30 * 24 * 60 * 60 * 1000,
+};
 
 interface LocalGroup {
   id: string;
@@ -33,6 +41,7 @@ interface LocalGroup {
 
 interface LocalSession {
   userId: string;
+  deviceId?: string;
   createdAt: number;
   expiresAt: number;
 }
@@ -59,16 +68,32 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   callSoundEnabled: true,
   callRingtone: "sur_chime",
   messageTone: "sur_note",
+  quietHoursEnabled: false,
+  quietHoursStart: "22:00",
+  quietHoursEnd: "07:00",
   chatBackground: "default",
   chatFontSize: "medium",
   weakNetworkMode: true,
   autoDownloadMedia: "wifi",
+  autoClearCache: false,
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
+  whoCanCallMe: "everyone",
+  readReceiptsEnabled: true,
+  appLockEnabled: false,
+  appLockMethod: "pin",
+  appLockDigest: "",
+  activeSessions: [],
+  revokedSessionIds: [],
   twoStepEnabled: false,
+  translationVoiceGender: "female",
   autoTranslateIncoming: false,
   mutedConversationIds: [],
   privacyConversationIds: [],
+  pinnedConversationIds: [],
+  hiddenConversationIds: [],
+  autoDeleteTimers: {},
+  deletedContactIds: [],
 };
 
 const SEEDED_USERS: LocalUser[] = getDemoUsers();
@@ -325,6 +350,21 @@ class LocalSurStore {
     }
     const user = data.users[sess.userId];
     if (!user) return null;
+    const deviceId = getDeviceSessionId();
+    const revoked = user.preferences?.revokedSessionIds || [];
+    if (revoked.includes(deviceId)) {
+      delete data.sessions[token];
+      this.save(data);
+      return null;
+    }
+    const now = Date.now();
+    user.lastSeenAt = now;
+    user.preferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(user.preferences || {}),
+      activeSessions: upsertActiveSession(user.preferences?.activeSessions, revoked, now),
+    };
+    this.save(data);
     return {
       user: toPublicUser(user),
       token,
@@ -464,9 +504,21 @@ class LocalSurStore {
       data.deviceAccounts.push(user.id);
     }
 
+    const deviceId = getDeviceSessionId();
+    const nextRevoked = (user.preferences?.revokedSessionIds || []).filter(
+      (id) => id !== deviceId
+    );
+    user.preferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(user.preferences || {}),
+      revokedSessionIds: nextRevoked,
+      activeSessions: upsertActiveSession(user.preferences?.activeSessions, nextRevoked, now),
+    };
+
     const token = makeId("local_tok");
     data.sessions[token] = {
       userId: user.id,
+      deviceId,
       createdAt: now,
       expiresAt: now + 1000 * 60 * 60 * 24 * 30,
     };
@@ -482,7 +534,15 @@ class LocalSurStore {
   signOut(token?: string): void {
     if (!token) return;
     const data = this.load();
-    if (data.sessions[token]) {
+    const sess = data.sessions[token];
+    if (sess) {
+      const user = data.users[sess.userId];
+      if (user?.preferences?.activeSessions) {
+        const deviceId = sess.deviceId || getDeviceSessionId();
+        user.preferences.activeSessions = user.preferences.activeSessions.filter(
+          (s) => s.id !== deviceId
+        );
+      }
       delete data.sessions[token];
       this.save(data);
     }
@@ -542,9 +602,26 @@ class LocalSurStore {
     return toPublicUser(user);
   }
 
-  updateSecurityPin(token: string, twoStepEnabled: boolean, pin?: string): User {
+  verifyTwoStepPin(token: string, pin: string): boolean {
     const data = this.load();
     const user = this.requireUser(data, token);
+    if (!user.twoStepPin) return true;
+    return user.twoStepPin === pin.trim();
+  }
+
+  updateSecurityPin(
+    token: string,
+    twoStepEnabled: boolean,
+    pin?: string,
+    currentPin?: string
+  ): User {
+    const data = this.load();
+    const user = this.requireUser(data, token);
+    if (user.preferences?.twoStepEnabled && user.twoStepPin && typeof currentPin === "string") {
+      if (currentPin.trim() !== user.twoStepPin) {
+        throw new Error("Current PIN does not match.");
+      }
+    }
     if (twoStepEnabled) {
       if (pin && !/^\d{4,6}$/.test(pin.trim())) {
         throw new Error("PIN must be 4 to 6 digits.");
@@ -553,12 +630,62 @@ class LocalSurStore {
         throw new Error("Please enter a 4 to 6 digit PIN.");
       }
       if (pin) user.twoStepPin = pin.trim();
+    } else {
+      delete user.twoStepPin;
     }
     user.preferences = {
       ...DEFAULT_PREFERENCES,
       ...(user.preferences || {}),
       twoStepEnabled,
     };
+    this.save(data);
+    return toPublicUser(user);
+  }
+
+  terminateSession(token: string, targetSessionId: string): User {
+    const data = this.load();
+    const user = this.requireUser(data, token);
+    const prefs = { ...DEFAULT_PREFERENCES, ...(user.preferences || {}) };
+    prefs.activeSessions = (prefs.activeSessions || []).filter(
+      (s) => s.id !== targetSessionId
+    );
+    prefs.revokedSessionIds = Array.from(
+      new Set([...(prefs.revokedSessionIds || []), targetSessionId])
+    ).slice(-20);
+    for (const [tok, sess] of Object.entries(data.sessions)) {
+      if (sess.userId === user.id && sess.deviceId === targetSessionId) {
+        delete data.sessions[tok];
+      }
+    }
+    user.preferences = prefs;
+    this.save(data);
+    return toPublicUser(user);
+  }
+
+  terminateOtherSessions(token: string): User {
+    const data = this.load();
+    const user = this.requireUser(data, token);
+    const currentDeviceId = getDeviceSessionId();
+    const prefs = { ...DEFAULT_PREFERENCES, ...(user.preferences || {}) };
+    const removedIds = (prefs.activeSessions || [])
+      .filter((s) => s.id !== currentDeviceId)
+      .map((s) => s.id);
+    const remaining = (prefs.activeSessions || []).filter(
+      (s) => s.id === currentDeviceId
+    );
+    prefs.revokedSessionIds = Array.from(
+      new Set([...(prefs.revokedSessionIds || []), ...removedIds])
+    ).slice(-20);
+    prefs.activeSessions =
+      remaining.length > 0
+        ? remaining
+        : upsertActiveSession([], prefs.revokedSessionIds);
+    for (const [tok, sess] of Object.entries(data.sessions)) {
+      if (sess.userId === user.id && tok !== token && sess.deviceId !== currentDeviceId) {
+        delete data.sessions[tok];
+      }
+    }
+    user.preferences = prefs;
     this.save(data);
     return toPublicUser(user);
   }
@@ -611,6 +738,28 @@ class LocalSurStore {
   fetchContacts(token: string): ContactItem[] {
     const data = this.load();
     const me = this.requireUser(data, token);
+    const deletedSet = new Set(me.preferences?.deletedContactIds || []);
+    const pinnedSet = new Set(me.preferences?.pinnedConversationIds || []);
+    const privacySet = new Set(me.preferences?.privacyConversationIds || []);
+    const timers = me.preferences?.autoDeleteTimers || {};
+    let purgedAny = this.purgeExpired(data);
+
+    const now = Date.now();
+    for (const [peerId, dur] of Object.entries(timers)) {
+      if (privacySet.has(peerId) && dur && dur !== "off" && AUTO_DELETE_MS[dur]) {
+        const convId = getConversationId(me.id, peerId);
+        const cutoff = now - AUTO_DELETE_MS[dur];
+        const before = data.messages.length;
+        data.messages = data.messages.filter(
+          (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
+        );
+        if (data.messages.length !== before) purgedAny = true;
+      }
+    }
+    if (purgedAny) {
+      this.save(data);
+    }
+
     const contactIds = new Set(data.contacts[me.id] || []);
     for (const msg of data.messages) {
       if (msg.isGroup) continue;
@@ -620,6 +769,7 @@ class LocalSurStore {
 
     const list: ContactItem[] = [];
     for (const cid of contactIds) {
+      if (deletedSet.has(cid)) continue;
       const peer = data.users[cid];
       if (!peer) continue;
       const convId = getConversationId(me.id, cid);
@@ -638,6 +788,7 @@ class LocalSurStore {
 
     for (const grp of Object.values(data.groups)) {
       if (!grp.memberIds.includes(me.id)) continue;
+      if (deletedSet.has(grp.id)) continue;
       const convMsgs = data.messages.filter((m) => m.conversationId === grp.id);
       const lastMessage = convMsgs.length > 0 ? convMsgs[convMsgs.length - 1] : null;
       const unreadCount = convMsgs.filter(
@@ -663,6 +814,9 @@ class LocalSurStore {
     }
 
     list.sort((a, b) => {
+      const aPinned = pinnedSet.has(a.user.id) ? 1 : 0;
+      const bPinned = pinnedSet.has(b.user.id) ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
       const tA = a.lastMessage ? a.lastMessage.createdAt : a.user.createdAt;
       const tB = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
       return tB - tA;
@@ -678,16 +832,33 @@ class LocalSurStore {
       .map(toPublicUser);
   }
 
+  getUserById(token: string, userId: string): User | null {
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    const cleanId = userId.trim().replace(/^sur:/i, "").trim();
+    if (!cleanId || cleanId === me.id) return null;
+    const exact = data.users[cleanId];
+    if (exact) return toPublicUser(exact);
+    const lower = cleanId.toLowerCase();
+    const found = Object.values(data.users).find(
+      (u) => u.id !== me.id && u.id.toLowerCase() === lower
+    );
+    return found ? toPublicUser(found) : null;
+  }
+
   searchUsersByPhone(token: string, query: string): User[] {
     const data = this.load();
     const me = this.requireUser(data, token);
-    const q = query.trim().toLowerCase();
-    const digits = query.replace(/\D/g, "");
+    const cleanRaw = query.trim().replace(/^sur:/i, "").trim();
+    const q = cleanRaw.toLowerCase();
+    const digits = cleanRaw.replace(/\D/g, "");
     return Object.values(data.users)
       .filter((u) => {
         if (u.id === me.id) return false;
         if (!q) return true;
         return (
+          u.id.toLowerCase() === q ||
+          u.id.toLowerCase().includes(q) ||
           u.name.toLowerCase().includes(q) ||
           u.phone.toLowerCase().includes(q) ||
           (digits.length >= 2 && u.phone.replace(/\D/g, "").includes(digits))
@@ -701,12 +872,82 @@ class LocalSurStore {
     const me = this.requireUser(data, token);
     const target = data.users[contactUserId];
     if (!target || target.id === me.id) return null;
+    let changed = false;
     if (!data.contacts[me.id]) data.contacts[me.id] = [];
     if (!data.contacts[me.id].includes(contactUserId)) {
       data.contacts[me.id].push(contactUserId);
+      changed = true;
+    }
+    const deletedIds = me.preferences?.deletedContactIds || [];
+    if (deletedIds.includes(contactUserId)) {
+      me.preferences = {
+        ...DEFAULT_PREFERENCES,
+        ...(me.preferences || {}),
+        deletedContactIds: deletedIds.filter((id) => id !== contactUserId),
+      };
+      changed = true;
+    }
+    if (changed) {
       this.save(data);
     }
     return toPublicUser(target);
+  }
+
+  deleteContact(token: string, targetUserId: string): User {
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    data.contacts[me.id] = (data.contacts[me.id] || []).filter(
+      (id) => id !== targetUserId
+    );
+    const convId = getConversationId(me.id, targetUserId);
+    data.messages = data.messages.filter((m) => m.conversationId !== convId);
+    const prefs: UserPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(me.preferences || {}),
+    };
+    prefs.deletedContactIds = Array.from(
+      new Set([...(prefs.deletedContactIds || []), targetUserId])
+    );
+    prefs.pinnedConversationIds = (prefs.pinnedConversationIds || []).filter(
+      (id) => id !== targetUserId
+    );
+    prefs.mutedConversationIds = (prefs.mutedConversationIds || []).filter(
+      (id) => id !== targetUserId
+    );
+    prefs.privacyConversationIds = (prefs.privacyConversationIds || []).filter(
+      (id) => id !== targetUserId
+    );
+    prefs.hiddenConversationIds = (prefs.hiddenConversationIds || []).filter(
+      (id) => id !== targetUserId
+    );
+    if (prefs.autoDeleteTimers) {
+      const nextTimers = { ...prefs.autoDeleteTimers };
+      delete nextTimers[targetUserId];
+      prefs.autoDeleteTimers = nextTimers;
+    }
+    me.preferences = prefs;
+    this.save(data);
+    return toPublicUser(me);
+  }
+
+  reportUser(token: string, targetUserId: string, reason = "inappropriate"): void {
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    try {
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(REPORTS_STORAGE_KEY);
+        const list = raw ? (JSON.parse(raw) as unknown[]) : [];
+        list.push({
+          reporterId: me.id,
+          targetUserId,
+          reason,
+          createdAt: Date.now(),
+        });
+        localStorage.setItem(REPORTS_STORAGE_KEY, JSON.stringify(list.slice(-100)));
+      }
+    } catch {
+      // Ignore storage quota error
+    }
   }
 
   fetchBlockedUsers(token: string): User[] {
@@ -982,13 +1223,43 @@ class LocalSurStore {
   fetchMessages(token: string, peerId: string): Message[] {
     const data = this.load();
     const me = this.requireUser(data, token);
-    if (this.purgeExpired(data)) {
+    let changed = this.purgeExpired(data);
+    const convId = getConversationId(me.id, peerId);
+    const isPrivacy = (me.preferences?.privacyConversationIds || []).includes(peerId);
+    const dur = isPrivacy ? me.preferences?.autoDeleteTimers?.[peerId] || "off" : "off";
+    if (dur !== "off" && AUTO_DELETE_MS[dur]) {
+      const cutoff = Date.now() - AUTO_DELETE_MS[dur];
+      const before = data.messages.length;
+      data.messages = data.messages.filter(
+        (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
+      );
+      if (data.messages.length !== before) changed = true;
+    }
+    if (changed) {
       this.save(data);
     }
-    const convId = getConversationId(me.id, peerId);
     return data.messages
       .filter((m) => m.conversationId === convId)
       .map(toSafeMessage);
+  }
+
+  purgeAutoDeletedMessages(
+    token: string,
+    peerId: string,
+    duration: AutoDeleteDuration
+  ): number {
+    if (duration === "off" || !AUTO_DELETE_MS[duration]) return 0;
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    const convId = getConversationId(me.id, peerId);
+    const cutoff = Date.now() - AUTO_DELETE_MS[duration];
+    const before = data.messages.length;
+    data.messages = data.messages.filter(
+      (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
+    );
+    const removed = before - data.messages.length;
+    if (removed > 0) this.save(data);
+    return removed;
   }
 
   fetchMessageMedia(
@@ -1019,6 +1290,20 @@ class LocalSurStore {
       mediaQuality: msg.mediaQuality,
       expiresAt: msg.expiresAt,
     };
+  }
+
+  consumeViewOnceMedia(token: string, messageId: string): void {
+    const data = this.load();
+    this.requireUser(data, token);
+    const msg = data.messages.find((m) => m.id === messageId);
+    if (!msg) return;
+    if (msg.viewOnce) {
+      msg.viewOnceViewed = true;
+      msg.mediaExpired = true;
+      msg.hasMedia = false;
+      delete msg.mediaBase64;
+      this.save(data);
+    }
   }
 
   deleteMessage(token: string, messageId: string): void {
@@ -1070,6 +1355,8 @@ class LocalSurStore {
       receiverId,
       isGroup,
       mediaQuality: isPhotoOrVideo ? (fields.mediaQuality === "hd" ? "hd" : "normal") : undefined,
+      viewOnce: isPhotoOrVideo ? Boolean(fields.viewOnce) : undefined,
+      viewOnceViewed: isPhotoOrVideo && fields.viewOnce ? false : undefined,
       mediaExpired: isExpirableMedia ? false : undefined,
       expiresAt: isExpirableMedia ? createdAt + MEDIA_EXPIRY_MS : undefined,
       status: "delivered",
@@ -1128,6 +1415,7 @@ class LocalSurStore {
       mediaBase64: string;
       mediaMimeType: string;
       mediaQuality?: MediaQuality;
+      viewOnce?: boolean;
       fileName: string;
       fileSize: number;
       text?: string;
@@ -1141,6 +1429,7 @@ class LocalSurStore {
       mediaBase64: payload.mediaBase64,
       mediaMimeType: payload.mediaMimeType,
       mediaQuality: payload.mediaQuality,
+      viewOnce: Boolean(payload.viewOnce),
       fileName: payload.fileName,
       fileSize: payload.fileSize,
       replyTo: payload.replyTo,

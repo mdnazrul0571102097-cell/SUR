@@ -890,6 +890,7 @@ async function startServer() {
       mediaBase64,
       mediaMimeType,
       mediaQuality,
+      viewOnce,
       fileName,
       fileSize,
       location,
@@ -994,6 +995,8 @@ async function startServer() {
           }
         : undefined;
 
+    const isViewOnce = (msgType === "image" || msgType === "video") && Boolean(viewOnce);
+
     const saved: MessageRecord = store.addMessage({
       senderId: req.userId!,
       receiverId,
@@ -1028,6 +1031,8 @@ async function startServer() {
             ? "hd"
             : "normal"
           : undefined,
+      viewOnce: isViewOnce || undefined,
+      viewOnceViewed: isViewOnce ? false : undefined,
       fileName:
         (msgType === "image" || msgType === "video" || msgType === "file") &&
         typeof fileName === "string"
@@ -1164,7 +1169,7 @@ async function startServer() {
   });
 
   app.post("/api/tts", requireAuth, async (req: AuthedRequest, res: Response) => {
-    const { text, targetLanguage } = req.body ?? {};
+    const { text, targetLanguage, voiceGender } = req.body ?? {};
     if (typeof text !== "string" || !text.trim() || text.length > 2000) {
       res.status(400).json({ error: "Valid text is required for speech output." });
       return;
@@ -1173,8 +1178,9 @@ async function startServer() {
       res.status(400).json({ error: "Language must be en, bn, ar, ur, hi, or es." });
       return;
     }
+    const cleanGender = voiceGender === "male" ? "male" : "female";
     try {
-      const audio = await synthesizeSpeechWithGemini(text.trim(), targetLanguage);
+      const audio = await synthesizeSpeechWithGemini(text.trim(), targetLanguage, cleanGender);
       res.json(audio);
     } catch (err: unknown) {
       console.error("TTS error:", err);
@@ -1184,7 +1190,7 @@ async function startServer() {
   });
 
   app.post("/api/translate/voice", requireAuth, async (req: AuthedRequest, res: Response) => {
-    const { audioBase64, mimeType, targetLanguage, includeAudio } = req.body ?? {};
+    const { audioBase64, mimeType, targetLanguage, includeAudio, voiceGender } = req.body ?? {};
     if (typeof audioBase64 !== "string" || audioBase64.length < 20 || audioBase64.length > 6_000_000) {
       res.status(400).json({ error: "Valid voice audio payload is required." });
       return;
@@ -1193,18 +1199,90 @@ async function startServer() {
       res.status(400).json({ error: "Target language must be en, bn, ar, ur, hi, or es." });
       return;
     }
+    const cleanGender = voiceGender === "male" ? "male" : "female";
     try {
       const result = await translateVoiceWithGemini({
         audioBase64,
         mimeType: typeof mimeType === "string" ? mimeType : "audio/webm",
         targetLanguage,
         includeAudio: includeAudio !== false,
+        voiceGender: cleanGender,
       });
       res.json(result);
     } catch (err: unknown) {
       console.error("Voice translation error:", err);
       const message = err instanceof Error ? err.message : "Voice translation failed.";
       res.status(502).json({ error: message });
+    }
+  });
+
+  app.post("/api/media/upload", requireAuth, async (req: AuthedRequest, res: Response) => {
+    const { base64, mimeType, fileName, folder, tags } = req.body ?? {};
+    if (typeof base64 !== "string" || base64.length < 8 || base64.length > 15_000_000) {
+      res.status(400).json({ error: "Valid media payload is required." });
+      return;
+    }
+    const contentType =
+      typeof mimeType === "string" && mimeType.trim()
+        ? mimeType.split(";")[0].trim()
+        : "image/jpeg";
+    const lower = contentType.toLowerCase();
+    const resourceType = lower.startsWith("image/")
+      ? "image"
+      : lower.startsWith("video/") || lower.startsWith("audio/")
+        ? "video"
+        : "auto";
+    const cleanBase64 = base64.includes(",") ? base64.split(",")[1] : base64;
+
+    try {
+      const bytes = Buffer.from(cleanBase64, "base64");
+      const blob = new Blob([bytes], { type: contentType });
+      const formData = new FormData();
+      formData.append(
+        "file",
+        blob,
+        typeof fileName === "string" && fileName.trim() ? fileName.slice(0, 100) : `sur_${Date.now()}`
+      );
+      formData.append("upload_preset", "sur_unsigned");
+      formData.append(
+        "folder",
+        typeof folder === "string" && folder.trim() ? folder.slice(0, 80) : "sur/chat_media"
+      );
+      formData.append(
+        "tags",
+        typeof tags === "string" && tags.trim() ? tags.slice(0, 80) : "sur_chat,ttl_30d"
+      );
+
+      const endpoint = `https://api.cloudinary.com/v1_1/ikl4vufs/${resourceType}/upload`;
+      const upstream = await fetch(endpoint, {
+        method: "POST",
+        body: formData,
+        signal: AbortSignal.timeout(30000),
+      });
+      const data = (await upstream.json().catch(() => ({}))) as {
+        secure_url?: string;
+        delete_token?: string;
+        error?: { message?: string };
+      };
+      if (!upstream.ok || !data.secure_url) {
+        res.status(502).json({ error: data?.error?.message || "Media upload failed." });
+        return;
+      }
+
+      let finalUrl = data.secure_url;
+      if (resourceType === "image" && finalUrl.includes("/image/upload/")) {
+        finalUrl = finalUrl.replace("/image/upload/", "/image/upload/q_auto,f_auto/");
+      } else if (
+        resourceType === "video" &&
+        lower.startsWith("video/") &&
+        finalUrl.includes("/video/upload/")
+      ) {
+        finalUrl = finalUrl.replace("/video/upload/", "/video/upload/q_auto/");
+      }
+      res.json({ secureUrl: finalUrl, deleteToken: data.delete_token });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Media upload failed.";
+      res.status(502).json({ error: msg });
     }
   });
 

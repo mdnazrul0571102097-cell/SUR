@@ -51,6 +51,25 @@ function exitNativeApp(): void {
   }
 }
 
+export function setNativeSecureScreen(secure: boolean): void {
+  if (typeof window === "undefined") return;
+  const cap = (
+    window as unknown as {
+      Capacitor?: {
+        Plugins?: {
+          SurBack?: {
+            setSecureScreen?: (opts: { secure: boolean }) => Promise<void>;
+          };
+        };
+      };
+    }
+  ).Capacitor;
+
+  if (cap?.Plugins?.SurBack?.setSecureScreen) {
+    cap.Plugins.SurBack.setSecureScreen({ secure }).catch(() => {});
+  }
+}
+
 function clearRootToast(): void {
   lastRootBackAt = 0;
   if (rootToastTimer) {

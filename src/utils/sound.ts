@@ -7,17 +7,18 @@ export const CALL_RING_TIMEOUT_SEC = 30;
 
 export const RINGTONE_IDS: Array<Exclude<CallRingtoneId, "custom">> = [
   "sur_chime",
-  "classic_ring",
   "soft_marimba",
   "crystal_bell",
+  "classic_ring",
   "gentle_pulse",
 ];
 
 export const MESSAGE_TONE_IDS: Array<Exclude<MessageToneId, "custom">> = [
   "sur_note",
   "crystal_drop",
-  "soft_bubble",
   "feather_chime",
+  "crisp_snap",
+  "sharp_alert",
 ];
 
 interface ToneStep {
@@ -29,62 +30,162 @@ interface ToneStep {
   slideToFreq?: number;
 }
 
+function buildSoftMarimba12SecSteps(): ToneStep[] {
+  const loopDuration = 4.0;
+  const loopCount = 3;
+  const steps: ToneStep[] = [];
+
+  for (let loop = 0; loop < loopCount; loop++) {
+    const b = loop * loopDuration;
+    // Measure 1: Ascending C-major motif
+    steps.push(
+      { freq: 261.63, startSec: b + 0.00, durationSec: 0.22, type: "triangle", gain: 0.55 },
+      { freq: 523.25, startSec: b + 0.00, durationSec: 0.18, type: "sine", gain: 0.25 },
+      { freq: 329.63, startSec: b + 0.24, durationSec: 0.20, type: "triangle", gain: 0.52 },
+      { freq: 392.00, startSec: b + 0.48, durationSec: 0.22, type: "triangle", gain: 0.54 },
+      { freq: 523.25, startSec: b + 0.72, durationSec: 0.25, type: "triangle", gain: 0.56 }
+    );
+    // Measure 2: Playful descent
+    steps.push(
+      { freq: 440.00, startSec: b + 1.00, durationSec: 0.22, type: "triangle", gain: 0.54 },
+      { freq: 392.00, startSec: b + 1.24, durationSec: 0.20, type: "triangle", gain: 0.52 },
+      { freq: 329.63, startSec: b + 1.48, durationSec: 0.20, type: "triangle", gain: 0.50 },
+      { freq: 293.66, startSec: b + 1.72, durationSec: 0.25, type: "triangle", gain: 0.52 }
+    );
+    // Measure 3: Rhythmic bounce
+    steps.push(
+      { freq: 329.63, startSec: b + 2.00, durationSec: 0.22, type: "triangle", gain: 0.52 },
+      { freq: 392.00, startSec: b + 2.24, durationSec: 0.22, type: "triangle", gain: 0.54 },
+      { freq: 440.00, startSec: b + 2.48, durationSec: 0.24, type: "triangle", gain: 0.56 },
+      { freq: 523.25, startSec: b + 2.72, durationSec: 0.26, type: "triangle", gain: 0.58 }
+    );
+    // Measure 4: Harmonious resolution
+    steps.push(
+      { freq: 587.33, startSec: b + 3.00, durationSec: 0.22, type: "triangle", gain: 0.56 },
+      { freq: 659.25, startSec: b + 3.24, durationSec: 0.24, type: "triangle", gain: 0.58 },
+      { freq: 523.25, startSec: b + 3.48, durationSec: 0.46, type: "triangle", gain: 0.60 },
+      { freq: 392.00, startSec: b + 3.48, durationSec: 0.46, type: "sine", gain: 0.42 }
+    );
+  }
+
+  return steps;
+}
+
 const RINGTONE_PATTERNS: Record<Exclude<CallRingtoneId, "custom">, ToneStep[]> = {
-  // Default SUR Chime uses sur_default_ringtone.mp3; synth pattern is fallback only
+  // 1. SUR Chime (Default - soothing #1): plays sur_default_ringtone.mp3; synth pattern is acoustic fallback
   sur_chime: [
     { freq: 698.46, startSec: 0.0, durationSec: 0.24, type: "sine", gain: 0.24 },
     { freq: 880.0, startSec: 0.2, durationSec: 0.28, type: "sine", gain: 0.26 },
     { freq: 1046.5, startSec: 0.44, durationSec: 0.36, type: "sine", gain: 0.24 },
     { freq: 1396.91, startSec: 0.78, durationSec: 0.5, type: "sine", gain: 0.2 },
   ],
-  // 2. Classic Ring (soft dual-tone gentle ring)
-  classic_ring: [
-    { freq: 440, startSec: 0.0, durationSec: 0.18, type: "sine", gain: 0.24 },
-    { freq: 493.88, startSec: 0.0, durationSec: 0.18, type: "sine", gain: 0.18 },
-    { freq: 440, startSec: 0.24, durationSec: 0.18, type: "sine", gain: 0.24 },
-    { freq: 493.88, startSec: 0.24, durationSec: 0.18, type: "sine", gain: 0.18 },
-    { freq: 587.33, startSec: 0.58, durationSec: 0.36, type: "sine", gain: 0.22 },
-  ],
-  // 3. Soft Marimba (warm wood-marimba ascending chord)
-  soft_marimba: [
-    { freq: 392.0, startSec: 0.0, durationSec: 0.16, type: "triangle", gain: 0.28 },
-    { freq: 493.88, startSec: 0.14, durationSec: 0.16, type: "triangle", gain: 0.28 },
-    { freq: 587.33, startSec: 0.28, durationSec: 0.2, type: "triangle", gain: 0.3 },
-    { freq: 783.99, startSec: 0.46, durationSec: 0.38, type: "sine", gain: 0.26 },
-  ],
-  // 4. Crystal Bell (silky high bell arpeggio)
+  // 2. Soft Marimba: 4-second loud melodic marimba phrase, looped 3 times = 12 seconds total
+  soft_marimba: buildSoftMarimba12SecSteps(),
+  // 3. Crystal Bell (Soothing #3): Cascading shimmering crystalline celesta chime phrase (~3.25s)
   crystal_bell: [
-    { freq: 783.99, startSec: 0.0, durationSec: 0.3, type: "sine", gain: 0.22 },
-    { freq: 987.77, startSec: 0.22, durationSec: 0.34, type: "sine", gain: 0.22 },
-    { freq: 1174.66, startSec: 0.46, durationSec: 0.46, type: "sine", gain: 0.2 },
-    { freq: 1567.98, startSec: 0.72, durationSec: 0.5, type: "sine", gain: 0.14 },
+    // Phrase 1: Ascending crystalline chime
+    { freq: 659.25, startSec: 0.0, durationSec: 0.35, type: "sine", gain: 0.22 },
+    { freq: 830.61, startSec: 0.18, durationSec: 0.35, type: "sine", gain: 0.20 },
+    { freq: 987.77, startSec: 0.36, durationSec: 0.38, type: "sine", gain: 0.22 },
+    { freq: 1318.51, startSec: 0.56, durationSec: 0.45, type: "sine", gain: 0.24 },
+    // Phrase 2: Gentle descending shimmer
+    { freq: 1244.51, startSec: 0.92, durationSec: 0.32, type: "sine", gain: 0.20 },
+    { freq: 987.77, startSec: 1.12, durationSec: 0.32, type: "sine", gain: 0.20 },
+    { freq: 830.61, startSec: 1.32, durationSec: 0.35, type: "sine", gain: 0.22 },
+    { freq: 739.99, startSec: 1.52, durationSec: 0.35, type: "sine", gain: 0.20 },
+    // Phrase 3: Flowering chime resolution
+    { freq: 880.0, startSec: 1.82, durationSec: 0.32, type: "sine", gain: 0.22 },
+    { freq: 1108.73, startSec: 2.02, durationSec: 0.35, type: "sine", gain: 0.24 },
+    { freq: 987.77, startSec: 2.24, durationSec: 0.38, type: "sine", gain: 0.22 },
+    { freq: 830.61, startSec: 2.48, durationSec: 0.42, type: "sine", gain: 0.20 },
+    { freq: 659.25, startSec: 2.72, durationSec: 0.55, type: "sine", gain: 0.26 },
+    { freq: 329.63, startSec: 2.72, durationSec: 0.55, type: "sine", gain: 0.18 },
   ],
-  // 5. Gentle Pulse (calm rhythmic soft wave)
+  // 4. SUR Classic (Crisp / Rhythm #1): Clean, unmistakable telephone bell cadence with dual-burst trill (~2.85s)
+  classic_ring: [
+    // Burst 1: Dual-frequency telephone trill
+    { freq: 440.0, startSec: 0.0, durationSec: 0.16, type: "sine", gain: 0.28 },
+    { freq: 480.0, startSec: 0.0, durationSec: 0.16, type: "sine", gain: 0.24 },
+    { freq: 440.0, startSec: 0.20, durationSec: 0.16, type: "sine", gain: 0.28 },
+    { freq: 480.0, startSec: 0.20, durationSec: 0.16, type: "sine", gain: 0.24 },
+    { freq: 440.0, startSec: 0.40, durationSec: 0.28, type: "sine", gain: 0.30 },
+    { freq: 480.0, startSec: 0.40, durationSec: 0.28, type: "sine", gain: 0.26 },
+    { freq: 659.25, startSec: 0.40, durationSec: 0.28, type: "sine", gain: 0.15 },
+    // Burst 2: Harmonic answering cadence
+    { freq: 440.0, startSec: 1.08, durationSec: 0.16, type: "sine", gain: 0.28 },
+    { freq: 480.0, startSec: 1.08, durationSec: 0.16, type: "sine", gain: 0.24 },
+    { freq: 440.0, startSec: 1.28, durationSec: 0.16, type: "sine", gain: 0.28 },
+    { freq: 480.0, startSec: 1.28, durationSec: 0.16, type: "sine", gain: 0.24 },
+    { freq: 440.0, startSec: 1.48, durationSec: 0.32, type: "sine", gain: 0.30 },
+    { freq: 523.25, startSec: 1.48, durationSec: 0.32, type: "sine", gain: 0.26 },
+    // Flourish finale
+    { freq: 587.33, startSec: 1.95, durationSec: 0.18, type: "sine", gain: 0.26 },
+    { freq: 440.0, startSec: 1.95, durationSec: 0.18, type: "sine", gain: 0.22 },
+    { freq: 659.25, startSec: 2.18, durationSec: 0.18, type: "sine", gain: 0.28 },
+    { freq: 523.25, startSec: 2.18, durationSec: 0.18, type: "sine", gain: 0.24 },
+    { freq: 880.0, startSec: 2.40, durationSec: 0.45, type: "sine", gain: 0.26 },
+    { freq: 440.0, startSec: 2.40, durationSec: 0.45, type: "sine", gain: 0.20 },
+  ],
+  // 5. SUR Pulse (Crisp / Rhythm #2): Upbeat syncopated electro-acoustic pulse ringtone (~3.0s)
   gentle_pulse: [
-    { freq: 523.25, startSec: 0.0, durationSec: 0.26, type: "sine", gain: 0.26 },
-    { freq: 659.25, startSec: 0.32, durationSec: 0.26, type: "sine", gain: 0.26 },
-    { freq: 587.33, startSec: 0.64, durationSec: 0.36, type: "sine", gain: 0.24 },
+    // Beat 1: Rhythmic opening
+    { freq: 587.33, startSec: 0.0, durationSec: 0.15, type: "triangle", gain: 0.28 },
+    { freq: 293.66, startSec: 0.0, durationSec: 0.15, type: "sine", gain: 0.22 },
+    { freq: 880.0, startSec: 0.16, durationSec: 0.14, type: "triangle", gain: 0.26 },
+    { freq: 739.99, startSec: 0.32, durationSec: 0.16, type: "triangle", gain: 0.28 },
+    { freq: 587.33, startSec: 0.50, durationSec: 0.15, type: "triangle", gain: 0.26 },
+    // Beat 2: Syncopated lift
+    { freq: 783.99, startSec: 0.70, durationSec: 0.15, type: "triangle", gain: 0.28 },
+    { freq: 880.0, startSec: 0.86, durationSec: 0.18, type: "triangle", gain: 0.30 },
+    { freq: 987.77, startSec: 1.08, durationSec: 0.22, type: "triangle", gain: 0.28 },
+    // Beat 3: Answering groove
+    { freq: 587.33, startSec: 1.40, durationSec: 0.15, type: "triangle", gain: 0.28 },
+    { freq: 293.66, startSec: 1.40, durationSec: 0.15, type: "sine", gain: 0.22 },
+    { freq: 880.0, startSec: 1.56, durationSec: 0.14, type: "triangle", gain: 0.26 },
+    { freq: 987.77, startSec: 1.72, durationSec: 0.16, type: "triangle", gain: 0.28 },
+    { freq: 880.0, startSec: 1.90, durationSec: 0.15, type: "triangle", gain: 0.26 },
+    // Climax & ring-out
+    { freq: 739.99, startSec: 2.12, durationSec: 0.18, type: "triangle", gain: 0.28 },
+    { freq: 659.25, startSec: 2.32, durationSec: 0.20, type: "triangle", gain: 0.26 },
+    { freq: 587.33, startSec: 2.54, durationSec: 0.45, type: "triangle", gain: 0.30 },
+    { freq: 440.0, startSec: 2.54, durationSec: 0.45, type: "sine", gain: 0.22 },
   ],
 };
 
 const MESSAGE_TONE_PATTERNS: Record<Exclude<MessageToneId, "custom">, ToneStep[]> = {
-  // Default SUR Soft Note uses sur_default_notification.mp3; synth is fallback
+  // 1. SUR Soft Note (Default - soothing #1): uses sur_default_notification.mp3; synth is fallback (~0.34s)
   sur_note: [
     { freq: 698.46, startSec: 0.0, durationSec: 0.14, type: "sine", gain: 0.24 },
     { freq: 880.0, startSec: 0.1, durationSec: 0.24, type: "sine", gain: 0.24 },
   ],
-  // 2. Crystal Drop (single silky water-glass droplet)
+  // 2. Crystal Drop (Soothing #2): Gentle water-glass droplet slide (~0.24s)
   crystal_drop: [
     {
       freq: 783.99,
       slideToFreq: 1046.5,
       startSec: 0.0,
-      durationSec: 0.18,
+      durationSec: 0.20,
       type: "sine",
-      gain: 0.25,
+      gain: 0.26,
     },
   ],
-  // 3. Soft Bubble (warm gentle rounded pop)
+  // 3. Feather Chime (Soothing #3): Airy two-tone wind chime (~0.38s)
+  feather_chime: [
+    { freq: 587.33, startSec: 0.0, durationSec: 0.15, type: "sine", gain: 0.22 },
+    { freq: 783.99, startSec: 0.12, durationSec: 0.26, type: "sine", gain: 0.24 },
+  ],
+  // 4. Crisp Snap (Crisp #1): Snappy high-frequency double tap chime (~0.24s)
+  crisp_snap: [
+    { freq: 987.77, startSec: 0.0, durationSec: 0.08, type: "triangle", gain: 0.30 },
+    { freq: 1318.51, startSec: 0.09, durationSec: 0.15, type: "sine", gain: 0.32 },
+  ],
+  // 5. Sharp Alert (Crisp #2): Sharp, unmistakable triple-pulse alert chime (~0.34s)
+  sharp_alert: [
+    { freq: 880.0, startSec: 0.0, durationSec: 0.07, type: "triangle", gain: 0.30 },
+    { freq: 1108.73, startSec: 0.08, durationSec: 0.07, type: "triangle", gain: 0.30 },
+    { freq: 1318.51, startSec: 0.16, durationSec: 0.18, type: "sine", gain: 0.32 },
+  ],
+  // Backward compatibility: Soft Bubble
   soft_bubble: [
     {
       freq: 523.25,
@@ -94,11 +195,6 @@ const MESSAGE_TONE_PATTERNS: Record<Exclude<MessageToneId, "custom">, ToneStep[]
       type: "sine",
       gain: 0.26,
     },
-  ],
-  // 4. Feather Chime (calm airy 2-note chime)
-  feather_chime: [
-    { freq: 587.33, startSec: 0.0, durationSec: 0.14, type: "sine", gain: 0.22 },
-    { freq: 783.99, startSec: 0.12, durationSec: 0.24, type: "sine", gain: 0.22 },
   ],
 };
 
@@ -405,8 +501,8 @@ export function playRingtonePreview(
 
 /**
  * Plays international ringing cadence with gentle breathing pauses between rings:
- * - Default soft SUR tone (~4.3s melody + ~1.7s pause = 6s international cycle)
- * - Short chime ringtones (~1.0s melody + ~2.0s pause = 3s international cycle)
+ * - Default soft SUR tone (~4.3s audio + ~1.7s pause = 6s cycle)
+ * - Musical call ringtones (~2.8s-3.2s rhythmic phrase + ~1.8s pause = ~4.8s-5.0s cycle)
  * Caller stops cleanly at CALL_RING_TIMEOUT_SEC (30 seconds).
  */
 export function startCallRingback(
@@ -419,7 +515,7 @@ export function startCallRingback(
   let active = true;
 
   const pauseBetweenRingsMs =
-    ringtoneId === "sur_chime" || ringtoneId === "custom" ? 1700 : 2000;
+    ringtoneId === "sur_chime" || ringtoneId === "custom" ? 1700 : 1800;
 
   const scheduleNextCycle = () => {
     if (!active) return;

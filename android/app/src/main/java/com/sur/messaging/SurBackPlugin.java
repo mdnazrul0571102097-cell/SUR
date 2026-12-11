@@ -1,5 +1,6 @@
 package com.sur.messaging;
 
+import android.view.WindowManager;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -11,6 +12,21 @@ public class SurBackPlugin extends Plugin {
     public void exitApp(PluginCall call) {
         if (getActivity() != null) {
             getActivity().runOnUiThread(() -> getActivity().finish());
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setSecureScreen(PluginCall call) {
+        final boolean secure = Boolean.TRUE.equals(call.getBoolean("secure", false));
+        if (getActivity() != null) {
+            getActivity().runOnUiThread(() -> {
+                if (secure) {
+                    getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                } else {
+                    getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                }
+            });
         }
         call.resolve();
     }

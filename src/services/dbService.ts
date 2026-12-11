@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import type {
+  AutoDeleteDuration,
   ContactItem,
   LanguageCode,
   MediaQuality,
@@ -25,8 +26,10 @@ import type {
   StatusPrivacy,
   StatusType,
   TextTranslationResult,
+  TranslationVoiceGender,
   User,
   UserFileItem,
+  UserPreferences,
   VoiceTranslationResult,
 } from "../types/chat";
 import { apiUrl, isStandaloneNative } from "../utils/apiUrl";
@@ -51,6 +54,19 @@ import { localStore } from "./localStore";
 
 const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 const STATUS_EXPIRY_MS = 24 * 60 * 60 * 1000;
+const REPORTS_STORAGE_KEY = "sur_user_reports_v1";
+export const BLOCKED_USERS_CHANGED_EVENT = "sur:blocked-changed";
+const AUTO_DELETE_MS: Record<Exclude<AutoDeleteDuration, "off">, number> = {
+  "24h": 24 * 60 * 60 * 1000,
+  "7d": 7 * 24 * 60 * 60 * 1000,
+  "30d": 30 * 24 * 60 * 60 * 1000,
+};
+
+function notifyBlockedUsersChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(BLOCKED_USERS_CHANGED_EVENT));
+  }
+}
 
 interface FirestoreMessageRecord extends Omit<Message, "audioBase64" | "mediaBase64"> {
   audioUrl?: string;
@@ -146,7 +162,7 @@ async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
     ).catch(() => {});
   }
 
-  if (rec.mediaUrl && !isExpired) {
+  if (rec.mediaUrl && !isExpired && !rec.viewOnceViewed) {
     messageMediaUrlCache.set(rec.id, {
       mediaUrl: rec.mediaUrl,
       mediaMimeType: rec.mediaMimeType,
@@ -170,7 +186,9 @@ async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
     durationSec: rec.durationSec,
     mediaMimeType: rec.mediaMimeType,
     mediaQuality: rec.mediaQuality,
-    hasMedia: Boolean(rec.mediaUrl || rec.hasMedia) && !isExpired,
+    viewOnce: Boolean(rec.viewOnce),
+    viewOnceViewed: Boolean(rec.viewOnceViewed),
+    hasMedia: Boolean(rec.mediaUrl || rec.hasMedia) && !isExpired && !rec.viewOnceViewed,
     mediaExpired: isExpired,
     expiresAt: computedExp,
     fileName: rec.fileName,
@@ -334,6 +352,18 @@ class SurDatabaseService {
     };
   }
 
+  private async getFreshAuthHeaders(token: string): Promise<Record<string, string>> {
+    let resolvedToken = token;
+    if (!token.startsWith("local_tok_") && firebaseAuth.currentUser) {
+      try {
+        resolvedToken = await firebaseAuth.currentUser.getIdToken();
+      } catch {
+        // Fallback to existing token if refresh fails offline
+      }
+    }
+    return this.authHeaders(resolvedToken);
+  }
+
   async fetchContacts(token: string): Promise<ContactItem[]> {
     if (token.startsWith("local_tok_")) {
       return localStore.fetchContacts(token);
@@ -343,7 +373,7 @@ class SurDatabaseService {
     const demoUsers = getDemoUsers();
     const demoIds = new Set(demoUsers.map((u) => u.id));
 
-    const [contactsRes, convsRes, groupsRes] = await Promise.allSettled([
+    const [contactsRes, convsRes, groupsRes, settingsRes] = await Promise.allSettled([
       getDocs(
         query(collection(firebaseDb, "users", uid, "contacts"), limit(100))
       ),
@@ -361,6 +391,7 @@ class SurDatabaseService {
           limit(50)
         )
       ),
+      getDoc(doc(firebaseDb, "users", uid, "private", "settings")),
     ]);
 
     const contactsDocs =
@@ -368,6 +399,13 @@ class SurDatabaseService {
     const convsDocs = convsRes.status === "fulfilled" ? convsRes.value.docs : [];
     const groupsDocs =
       groupsRes.status === "fulfilled" ? groupsRes.value.docs : [];
+    const settingsPrefs: Partial<UserPreferences> =
+      settingsRes.status === "fulfilled" && settingsRes.value.exists()
+        ? ((settingsRes.value.data() as { preferences?: Partial<UserPreferences> })
+            .preferences || {})
+        : {};
+    const deletedSet = new Set(settingsPrefs.deletedContactIds || []);
+    const pinnedSet = new Set(settingsPrefs.pinnedConversationIds || []);
 
     const peerLastMessage = new Map<string, ConversationDoc["lastMessage"]>();
     const directPeerIds = new Set<string>();
@@ -398,6 +436,10 @@ class SurDatabaseService {
       if (demo.id !== uid) {
         directPeerIds.add(demo.id);
       }
+    }
+
+    for (const deletedId of deletedSet) {
+      directPeerIds.delete(deletedId);
     }
 
     const list: ContactItem[] = [];
@@ -459,6 +501,7 @@ class SurDatabaseService {
         memberIds: string[];
         createdAt: number;
       };
+      if (deletedSet.has(grp.id)) continue;
       const conv = convsById.get(grp.id);
       const lastMessage = conv?.lastMessage || null;
       const unreadCount =
@@ -487,6 +530,9 @@ class SurDatabaseService {
     }
 
     list.sort((a, b) => {
+      const aPinned = pinnedSet.has(a.user.id) ? 1 : 0;
+      const bPinned = pinnedSet.has(b.user.id) ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
       const tA = a.lastMessage ? a.lastMessage.createdAt : a.user.createdAt;
       const tB = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
       return tB - tA;
@@ -519,20 +565,57 @@ class SurDatabaseService {
     return Array.from(byId.values());
   }
 
+  async getUserById(token: string, userId: string): Promise<User | null> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.getUserById(token, userId);
+    }
+    const uid = requireFirebaseUid();
+    const cleanId = userId.trim().replace(/^sur:/i, "").trim();
+    if (!cleanId || cleanId === uid) return null;
+
+    const demoTarget = getDemoUserById(cleanId);
+    if (demoTarget) return demoTarget;
+
+    try {
+      const snap = await getDoc(doc(firebaseDb, "users", cleanId));
+      if (snap.exists()) {
+        const u = snap.data() as User;
+        return { ...u, avatar: u.avatar || "" };
+      }
+    } catch {
+      // Fallback to directory scan below
+    }
+
+    const dir = await this.fetchDirectoryUsers(token);
+    const lower = cleanId.toLowerCase();
+    return dir.find((u) => u.id.toLowerCase() === lower) || null;
+  }
+
   async searchUsersByPhone(token: string, phoneQuery: string): Promise<User[]> {
     if (token.startsWith("local_tok_")) {
       return localStore.searchUsersByPhone(token, phoneQuery);
     }
     const all = await this.fetchDirectoryUsers(token);
-    const q = phoneQuery.trim().toLowerCase();
-    const digits = phoneQuery.replace(/\D/g, "");
+    const cleanRaw = phoneQuery.trim().replace(/^sur:/i, "").trim();
+    const q = cleanRaw.toLowerCase();
+    const digits = cleanRaw.replace(/\D/g, "");
     if (!q) return all;
-    return all.filter(
+
+    const matched = all.filter(
       (u) =>
+        u.id.toLowerCase() === q ||
+        u.id.toLowerCase().includes(q) ||
         u.name.toLowerCase().includes(q) ||
         u.phone.toLowerCase().includes(q) ||
         (digits.length >= 2 && u.phone.replace(/\D/g, "").includes(digits))
     );
+
+    if (matched.length === 0 && !/\s/.test(cleanRaw) && cleanRaw.length >= 3) {
+      const direct = await this.getUserById(token, cleanRaw);
+      if (direct) return [direct];
+    }
+
+    return matched;
   }
 
   async addContact(token: string, contactUserId: string): Promise<User | null> {
@@ -554,6 +637,29 @@ class SurDatabaseService {
         },
         { merge: true }
       );
+      try {
+        const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+        const sSnap = await getDoc(settingsRef);
+        if (sSnap.exists()) {
+          const sData = sSnap.data() as { preferences?: Partial<UserPreferences> };
+          const deleted = sData.preferences?.deletedContactIds || [];
+          if (deleted.includes(contactUserId)) {
+            await setDoc(
+              settingsRef,
+              {
+                preferences: {
+                  ...sData.preferences,
+                  deletedContactIds: deleted.filter((id) => id !== contactUserId),
+                },
+                updatedAt: Date.now(),
+              },
+              { merge: true }
+            );
+          }
+        }
+      } catch {
+        // Non-fatal preference cleanup
+      }
       const target = targetSnap.exists()
         ? (targetSnap.data() as User)
         : demoTarget!;
@@ -564,6 +670,83 @@ class SurDatabaseService {
         OperationType.WRITE,
         `users/${uid}/contacts/${contactUserId}`
       );
+    }
+  }
+
+  async deleteContact(token: string, targetUserId: string): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.deleteContact(token, targetUserId);
+      return;
+    }
+    const uid = requireFirebaseUid();
+    try {
+      await deleteDoc(doc(firebaseDb, "users", uid, "contacts", targetUserId));
+    } catch {
+      // Contact doc might not exist yet for demo/conversation-only peers
+    }
+    try {
+      const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+      const sSnap = await getDoc(settingsRef);
+      const existingPrefs = sSnap.exists()
+        ? ((sSnap.data() as { preferences?: Partial<UserPreferences> }).preferences || {})
+        : {};
+      const nextTimers = { ...(existingPrefs.autoDeleteTimers || {}) };
+      delete nextTimers[targetUserId];
+      await setDoc(
+        settingsRef,
+        {
+          preferences: {
+            ...existingPrefs,
+            deletedContactIds: Array.from(
+              new Set([...(existingPrefs.deletedContactIds || []), targetUserId])
+            ),
+            pinnedConversationIds: (existingPrefs.pinnedConversationIds || []).filter(
+              (id) => id !== targetUserId
+            ),
+            mutedConversationIds: (existingPrefs.mutedConversationIds || []).filter(
+              (id) => id !== targetUserId
+            ),
+            privacyConversationIds: (existingPrefs.privacyConversationIds || []).filter(
+              (id) => id !== targetUserId
+            ),
+            hiddenConversationIds: (existingPrefs.hiddenConversationIds || []).filter(
+              (id) => id !== targetUserId
+            ),
+            autoDeleteTimers: nextTimers,
+          },
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      );
+    } catch {
+      // Best-effort settings update
+    }
+  }
+
+  async reportUser(
+    token: string,
+    targetUserId: string,
+    reason = "inappropriate"
+  ): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.reportUser(token, targetUserId, reason);
+      return;
+    }
+    const uid = requireFirebaseUid();
+    try {
+      if (typeof localStorage !== "undefined") {
+        const raw = localStorage.getItem(REPORTS_STORAGE_KEY);
+        const list = raw ? (JSON.parse(raw) as unknown[]) : [];
+        list.push({
+          reporterId: uid,
+          targetUserId,
+          reason,
+          createdAt: Date.now(),
+        });
+        localStorage.setItem(REPORTS_STORAGE_KEY, JSON.stringify(list.slice(-100)));
+      }
+    } catch {
+      // Ignore storage quota error
     }
   }
 
@@ -595,7 +778,9 @@ class SurDatabaseService {
 
   async blockUser(token: string, targetUserId: string): Promise<User[]> {
     if (token.startsWith("local_tok_")) {
-      return localStore.blockUser(token, targetUserId);
+      const list = localStore.blockUser(token, targetUserId);
+      notifyBlockedUsersChanged();
+      return list;
     }
     const uid = requireFirebaseUid();
     try {
@@ -614,12 +799,16 @@ class SurDatabaseService {
         `users/${uid}/blocked/${targetUserId}`
       );
     }
-    return this.fetchBlockedUsers(token);
+    const list = await this.fetchBlockedUsers(token);
+    notifyBlockedUsersChanged();
+    return list;
   }
 
   async unblockUser(token: string, targetUserId: string): Promise<User[]> {
     if (token.startsWith("local_tok_")) {
-      return localStore.unblockUser(token, targetUserId);
+      const list = localStore.unblockUser(token, targetUserId);
+      notifyBlockedUsersChanged();
+      return list;
     }
     const uid = requireFirebaseUid();
     try {
@@ -631,7 +820,9 @@ class SurDatabaseService {
         `users/${uid}/blocked/${targetUserId}`
       );
     }
-    return this.fetchBlockedUsers(token);
+    const list = await this.fetchBlockedUsers(token);
+    notifyBlockedUsersChanged();
+    return list;
   }
 
   async fetchUserFiles(
@@ -1124,11 +1315,27 @@ class SurDatabaseService {
     const convId = getConversationId(uid, peerId);
     const path = `conversations/${convId}/messages`;
 
+    let autoDeleteDuration: AutoDeleteDuration = "off";
+    try {
+      const sSnap = await getDoc(doc(firebaseDb, "users", uid, "private", "settings"));
+      if (sSnap.exists()) {
+        const sPrefs = (sSnap.data() as { preferences?: Partial<UserPreferences> }).preferences;
+        const isPrivacy = (sPrefs?.privacyConversationIds || []).includes(peerId);
+        autoDeleteDuration = isPrivacy ? sPrefs?.autoDeleteTimers?.[peerId] || "off" : "off";
+      }
+    } catch {
+      // Ignore settings read error
+    }
+    const cutoff =
+      autoDeleteDuration !== "off" && AUTO_DELETE_MS[autoDeleteDuration]
+        ? Date.now() - AUTO_DELETE_MS[autoDeleteDuration]
+        : 0;
+
     const starter = getDemoStarterMessage(uid, peerId, convId);
     try {
       const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
       if (!convSnap.exists()) {
-        return starter ? [starter] : [];
+        return starter && (!cutoff || starter.createdAt > cutoff) ? [starter] : [];
       }
 
       const convData = convSnap.data() as ConversationDoc;
@@ -1142,6 +1349,17 @@ class SurDatabaseService {
       const realMsgs = await Promise.all(
         msgSnap.docs.map((d) => hydrateMessage(d.data() as FirestoreMessageRecord))
       );
+      if (cutoff > 0) {
+        const expiredMsgs = realMsgs.filter((m) => m.createdAt <= cutoff);
+        if (expiredMsgs.length > 0) {
+          void this.purgeAutoDeletedMessages(token, peerId, autoDeleteDuration);
+        }
+        const activeReal = realMsgs.filter((m) => m.createdAt > cutoff);
+        if (starter && convData.lastMessage !== null && starter.createdAt > cutoff) {
+          return [starter, ...activeReal];
+        }
+        return activeReal;
+      }
       if (starter && convData.lastMessage !== null) {
         return [starter, ...realMsgs];
       }
@@ -1151,6 +1369,61 @@ class SurDatabaseService {
         return [starter];
       }
       handleFirestoreError(err, OperationType.LIST, path);
+    }
+  }
+
+  async purgeAutoDeletedMessages(
+    token: string,
+    peerId: string,
+    duration: AutoDeleteDuration
+  ): Promise<void> {
+    if (duration === "off" || !AUTO_DELETE_MS[duration]) return;
+    if (token.startsWith("local_tok_")) {
+      localStore.purgeAutoDeletedMessages(token, peerId, duration);
+      return;
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return;
+    const convId = getConversationId(uid, peerId);
+    const cutoff = Date.now() - AUTO_DELETE_MS[duration];
+    try {
+      const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
+      if (!convSnap.exists()) return;
+      const msgsSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations", convId, "messages"),
+          limit(200)
+        )
+      );
+      const batch = writeBatch(firebaseDb);
+      let deletedCount = 0;
+      const remaining: FirestoreMessageRecord[] = [];
+      for (const d of msgsSnap.docs) {
+        const rec = d.data() as FirestoreMessageRecord;
+        if (rec.createdAt <= cutoff) {
+          batch.delete(d.ref);
+          deletedCount++;
+          if (rec.mediaStoragePath) {
+            deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+          }
+        } else {
+          remaining.push(rec);
+        }
+      }
+      if (deletedCount > 0) {
+        remaining.sort((a, b) => b.createdAt - a.createdAt);
+        const nextLast =
+          remaining.length > 0
+            ? toLastMessageSummary(remaining[0] as unknown as Message)
+            : null;
+        batch.update(doc(firebaseDb, "conversations", convId), {
+          lastMessage: nextLast,
+          updatedAt: Date.now(),
+        });
+        await batch.commit();
+      }
+    } catch {
+      // Non-fatal auto-delete cleanup
     }
   }
 
@@ -1205,7 +1478,7 @@ class SurDatabaseService {
           if (snap.exists()) {
             const rec = snap.data() as FirestoreMessageRecord;
             messageConvIndex.set(messageId, c.id);
-            if (rec.mediaUrl) {
+            if (rec.mediaUrl && !rec.viewOnceViewed) {
               meta = {
                 mediaUrl: rec.mediaUrl,
                 mediaMimeType: rec.mediaMimeType,
@@ -1243,6 +1516,61 @@ class SurDatabaseService {
       mediaQuality: meta.mediaQuality,
       expiresAt: meta.expiresAt,
     };
+  }
+
+  async consumeViewOnceMedia(token: string, messageId: string): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.consumeViewOnceMedia(token, messageId);
+      return;
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return;
+
+    messageMediaUrlCache.delete(messageId);
+    let convId = messageConvIndex.get(messageId);
+    if (!convId) {
+      try {
+        const convsSnap = await getDocs(
+          query(
+            collection(firebaseDb, "conversations"),
+            where("participantIds", "array-contains", uid),
+            limit(30)
+          )
+        );
+        for (const c of convsSnap.docs) {
+          const mSnap = await getDoc(
+            doc(firebaseDb, "conversations", c.id, "messages", messageId)
+          );
+          if (mSnap.exists()) {
+            convId = c.id;
+            messageConvIndex.set(messageId, convId);
+            break;
+          }
+        }
+      } catch {
+        // Best-effort lookup
+      }
+    }
+    if (!convId) return;
+
+    try {
+      const msgRef = doc(firebaseDb, "conversations", convId, "messages", messageId);
+      const snap = await getDoc(msgRef);
+      if (snap.exists()) {
+        const rec = snap.data() as FirestoreMessageRecord;
+        await updateDoc(msgRef, {
+          viewOnceViewed: true,
+          mediaExpired: true,
+          hasMedia: false,
+          mediaUrl: "",
+        });
+        if (rec.mediaStoragePath) {
+          deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+        }
+      }
+    } catch {
+      // Non-fatal if offline; local state still prevents re-opening
+    }
   }
 
   async deleteMessage(token: string, messageId: string): Promise<void> {
@@ -1324,12 +1652,20 @@ class SurDatabaseService {
     const msgId = makeId("msg");
     const createdAt = Date.now();
 
-    const mySnap = await getDoc(doc(firebaseDb, "users", uid));
-    const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
-
+    let myName = firebaseAuth.currentUser?.displayName || "SUR User";
     try {
-      await ensureConversationDoc(convId, uid, receiverId);
-      const { firestoreFields, returnExtras } = await builder({
+      const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+      if (mySnap.exists()) {
+        myName = (mySnap.data() as User).name || myName;
+      }
+    } catch {
+      // Offline/cache fallback
+    }
+
+    let firestoreFields: Record<string, unknown>;
+    let returnExtras: Partial<Message> | undefined;
+    try {
+      const built = await builder({
         uid,
         myName,
         convId,
@@ -1337,6 +1673,16 @@ class SurDatabaseService {
         createdAt,
         isGroup,
       });
+      firestoreFields = built.firestoreFields;
+      returnExtras = built.returnExtras;
+    } catch (uploadErr) {
+      throw uploadErr instanceof Error
+        ? uploadErr
+        : new Error("Failed to prepare message attachment.");
+    }
+
+    try {
+      await ensureConversationDoc(convId, uid, receiverId);
 
       const docData: Record<string, unknown> = {
         id: msgId,
@@ -1376,6 +1722,10 @@ class SurDatabaseService {
 
       return messageObj;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err || "");
+      if (msg.toLowerCase().includes("failed to fetch")) {
+        throw new Error("Network connection failed. Please check your internet and try again.");
+      }
       handleFirestoreError(
         err,
         OperationType.CREATE,
@@ -1460,6 +1810,7 @@ class SurDatabaseService {
       mediaBase64: string;
       mediaMimeType: string;
       mediaQuality?: MediaQuality;
+      viewOnce?: boolean;
       fileName: string;
       fileSize: number;
       text?: string;
@@ -1479,16 +1830,19 @@ class SurDatabaseService {
         payload.mediaMimeType
       );
       const isPhotoOrVideo = payload.type === "image" || payload.type === "video";
+      const isViewOnce = isPhotoOrVideo && Boolean(payload.viewOnce);
       const expiresAt = isPhotoOrVideo ? createdAt + MEDIA_EXPIRY_MS : undefined;
 
-      messageMediaUrlCache.set(msgId, {
-        mediaUrl,
-        mediaMimeType: payload.mediaMimeType,
-        fileName: payload.fileName,
-        fileSize: payload.fileSize,
-        mediaQuality: payload.mediaQuality,
-        expiresAt,
-      });
+      if (!isViewOnce) {
+        messageMediaUrlCache.set(msgId, {
+          mediaUrl,
+          mediaMimeType: payload.mediaMimeType,
+          fileName: payload.fileName,
+          fileSize: payload.fileSize,
+          mediaQuality: payload.mediaQuality,
+          expiresAt,
+        });
+      }
 
       const fields: Record<string, unknown> = {
         type: payload.type,
@@ -1504,6 +1858,10 @@ class SurDatabaseService {
       if (isPhotoOrVideo) {
         fields.mediaQuality = payload.mediaQuality === "hd" ? "hd" : "normal";
         fields.expiresAt = expiresAt;
+        if (isViewOnce) {
+          fields.viewOnce = true;
+          fields.viewOnceViewed = false;
+        }
       }
       if (payload.replyTo) fields.replyTo = payload.replyTo;
       if (payload.forwarded) fields.forwarded = true;
@@ -1677,10 +2035,11 @@ class SurDatabaseService {
     if (isStandaloneNative() || token.startsWith("local_tok_")) {
       return localStore.askSurAi(prompt, targetLanguage);
     }
+    const headers = await this.getFreshAuthHeaders(token);
     const res = await fetch(apiUrl("/api/chat-ai"), {
       method: "POST",
       credentials: "include",
-      headers: this.authHeaders(token),
+      headers,
       body: JSON.stringify({ prompt, targetLanguage, recentMessages }),
     });
     return parseJsonResponse<{ reply: string }>(res, "SUR AI could not respond.");
@@ -1694,13 +2053,18 @@ class SurDatabaseService {
     if (isStandaloneNative() || token.startsWith("local_tok_")) {
       return localStore.translateText(text, targetLanguage);
     }
+    const headers = await this.getFreshAuthHeaders(token);
     const res = await fetch(apiUrl("/api/translate/text"), {
       method: "POST",
       credentials: "include",
-      headers: this.authHeaders(token),
+      headers,
       body: JSON.stringify({ text, targetLanguage }),
     });
     return parseJsonResponse<TextTranslationResult>(res, "Translation failed.");
+  }
+
+  async fetchVoiceAudioBase64(audioUrl: string): Promise<string> {
+    return fetchUrlAsBase64(audioUrl);
   }
 
   async translateVoice(
@@ -1708,16 +2072,24 @@ class SurDatabaseService {
     audioBase64: string,
     mimeType: string,
     targetLanguage: LanguageCode,
-    includeAudio = true
+    includeAudio = true,
+    voiceGender: TranslationVoiceGender = "female"
   ): Promise<VoiceTranslationResult> {
     if (isStandaloneNative() || token.startsWith("local_tok_")) {
       return localStore.translateVoice(audioBase64, mimeType, targetLanguage);
     }
+    const headers = await this.getFreshAuthHeaders(token);
     const res = await fetch(apiUrl("/api/translate/voice"), {
       method: "POST",
       credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ audioBase64, mimeType, targetLanguage, includeAudio }),
+      headers,
+      body: JSON.stringify({
+        audioBase64,
+        mimeType,
+        targetLanguage,
+        includeAudio,
+        voiceGender,
+      }),
     });
     return parseJsonResponse<VoiceTranslationResult>(
       res,
@@ -1728,16 +2100,18 @@ class SurDatabaseService {
   async speakText(
     token: string,
     text: string,
-    targetLanguage: LanguageCode
+    targetLanguage: LanguageCode,
+    voiceGender: TranslationVoiceGender = "female"
   ): Promise<{ audioBase64: string; mimeType: string }> {
     if (isStandaloneNative() || token.startsWith("local_tok_")) {
       throw new Error("Connect a SUR server URL to enable AI speech playback.");
     }
+    const headers = await this.getFreshAuthHeaders(token);
     const res = await fetch(apiUrl("/api/tts"), {
       method: "POST",
       credentials: "include",
-      headers: this.authHeaders(token),
-      body: JSON.stringify({ text, targetLanguage }),
+      headers,
+      body: JSON.stringify({ text, targetLanguage, voiceGender }),
     });
     return parseJsonResponse<{ audioBase64: string; mimeType: string }>(
       res,

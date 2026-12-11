@@ -1,4 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { isRtlLanguage, TRANSLATIONS } from "../i18n/translations";
+import { APP_LANGUAGE_STORAGE_KEY } from "../utils/storageCache";
+import type { LanguageCode } from "../types/chat";
 
 interface Props {
   children: ReactNode;
@@ -7,6 +10,18 @@ interface Props {
 interface State {
   hasError: boolean;
   message: string;
+}
+
+function getActiveLanguage(): LanguageCode {
+  try {
+    const saved = localStorage.getItem(APP_LANGUAGE_STORAGE_KEY) as LanguageCode | null;
+    if (saved && ["en", "bn", "ar", "ur", "hi", "es"].includes(saved)) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return "en";
 }
 
 export class ErrorBoundary extends Component<Props, State> {
@@ -18,7 +33,7 @@ export class ErrorBoundary extends Component<Props, State> {
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: error.message || "Unexpected application error",
+      message: error.message || "",
     };
   }
 
@@ -28,7 +43,9 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
-      let friendly = "Something went wrong. Please reload SUR.";
+      const lang = getActiveLanguage();
+      const t = TRANSLATIONS[lang];
+      let friendly = t.errors.unexpectedTitle;
       try {
         const parsed = JSON.parse(this.state.message) as { error?: string };
         if (parsed?.error) friendly = parsed.error;
@@ -36,14 +53,17 @@ export class ErrorBoundary extends Component<Props, State> {
         if (this.state.message) friendly = this.state.message;
       }
       return (
-        <div className="h-full w-full flex flex-col items-center justify-center p-6 bg-slate-50 text-center space-y-4">
+        <div
+          dir={isRtlLanguage(lang) ? "rtl" : "ltr"}
+          className="h-full w-full flex flex-col items-center justify-center p-6 bg-slate-50 text-center space-y-4"
+        >
           <p className="text-sm font-medium text-slate-800 max-w-md">{friendly}</p>
           <button
             type="button"
             onClick={() => window.location.reload()}
             className="min-h-[44px] px-5 rounded-xl bg-[#167BE0] text-white text-sm font-semibold shadow-sm"
           >
-            Reload SUR
+            {t.errors.reloadButton}
           </button>
         </div>
       );

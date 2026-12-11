@@ -10,8 +10,9 @@ import { BottomNav } from "./components/BottomNav";
 import { PlusActionSheet } from "./components/PlusActionSheet";
 import { VoiceCallModal } from "./components/VoiceCallModal";
 import { ProfileModal } from "./components/ProfileModal";
+import { AppLockScreen } from "./components/AppLockScreen";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
-import { authService } from "./services/authService";
+import { authService, DEFAULT_PREFERENCES } from "./services/authService";
 import { dbService } from "./services/dbService";
 import {
   ensureGlobalBackListener,
@@ -20,7 +21,14 @@ import {
 } from "./utils/backNavigation";
 import { playMessageSound, triggerVibration } from "./utils/sound";
 import { preloadCustomTones } from "./utils/customToneStore";
+import { preloadCustomWallpaper } from "./utils/customWallpaperStore";
 import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
+import { isQuietHoursActive } from "./utils/quietHours";
+import {
+  clearLocalAppLock,
+  readLocalAppLock,
+  saveLocalAppLock,
+} from "./utils/appLock";
 import type {
   AuthSession,
   ContactItem,
@@ -31,17 +39,9 @@ import type {
 } from "./types/chat";
 
 import surIconAsset from "./assets/images/sur_user_icon.png";
+import surSplashLogoAsset from "./assets/images/sur_splash_logo.png";
 
 const SUR_ICON_SRC = surIconAsset;
-
-const EXIT_PROMPT_BY_LANG: Record<LanguageCode, string> = {
-  en: "Press back again to exit",
-  bn: "অ্যাপ থেকে বের হতে আবার ব্যাক বাটন চাপুন",
-  ar: "اضغط رجوع مرة أخرى للخروج",
-  ur: "باہر نکلنے کے لیے دوبارہ بیک بٹن دبائیں",
-  hi: "बाहर निकलने के लिए फिर से बैक दबाएं",
-  es: "Presiona atrás de nuevo para salir",
-};
 
 export default function App() {
   const [language, setLanguage] = useState<LanguageCode>(() => {
@@ -65,11 +65,18 @@ export default function App() {
     callType: "audio" | "video";
   } | null>(null);
   const [showExitToast, setShowExitToast] = useState(false);
+  const [isAppLocked, setIsAppLocked] = useState(false);
+  const [hiddenBarRevealed, setHiddenBarRevealed] = useState(false);
+  const [hiddenFolderOpen, setHiddenFolderOpen] = useState(false);
   const lowDataMode = session?.user.preferences?.weakNetworkMode ?? true;
 
   const pendingQueueRef = useRef<Message[]>([]);
   const prefsRef = useRef(session?.user.preferences);
   prefsRef.current = session?.user.preferences;
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
+  const hiddenAtRef = useRef<number | null>(null);
+  const viewingHiddenChatRef = useRef(false);
 
   useEffect(() => {
     ensureGlobalBackListener();
@@ -78,10 +85,27 @@ export default function App() {
 
   useBackHandler(
     Boolean(session) &&
+      !isAppLocked &&
       !activePeerId &&
       !plusMenuOpen &&
       !profileOpen &&
       !callState &&
+      hiddenFolderOpen,
+    () => {
+      setHiddenFolderOpen(false);
+      setHiddenBarRevealed(false);
+    },
+    15
+  );
+
+  useBackHandler(
+    Boolean(session) &&
+      !isAppLocked &&
+      !activePeerId &&
+      !plusMenuOpen &&
+      !profileOpen &&
+      !callState &&
+      !hiddenFolderOpen &&
       activeTab !== "chats",
     () => setActiveTab("chats"),
     10
@@ -89,7 +113,14 @@ export default function App() {
 
   const triggerMessageAlert = useCallback((peerId?: string) => {
     const prefs = prefsRef.current;
-    if (peerId && prefs?.mutedConversationIds?.includes(peerId)) {
+    if (
+      peerId &&
+      (prefs?.mutedConversationIds?.includes(peerId) ||
+        prefs?.hiddenConversationIds?.includes(peerId))
+    ) {
+      return;
+    }
+    if (isQuietHoursActive(prefs)) {
       return;
     }
     triggerVibration(prefs?.vibrationEnabled !== false, 60);
@@ -111,6 +142,7 @@ export default function App() {
 
   useEffect(() => {
     void preloadCustomTones();
+    void preloadCustomWallpaper();
     let active = true;
     authService
       .restoreSession()
@@ -120,6 +152,25 @@ export default function App() {
         if (restored.user.preferredLanguage) {
           setLanguage(restored.user.preferredLanguage);
         }
+        const prefs = restored.user.preferences;
+        if (prefs?.autoClearCache) {
+          void clearSurCache();
+        }
+        if (prefs?.appLockEnabled && prefs.appLockDigest) {
+          saveLocalAppLock(restored.user.id, {
+            enabled: true,
+            method: prefs.appLockMethod || "pin",
+            digest: prefs.appLockDigest,
+          });
+          setIsAppLocked(true);
+        } else {
+          const localLock = readLocalAppLock(restored.user.id);
+          if (prefs?.appLockEnabled && localLock?.digest) {
+            setIsAppLocked(true);
+          } else if (prefs && prefs.appLockEnabled === false) {
+            clearLocalAppLock(restored.user.id);
+          }
+        }
       })
       .finally(() => {
         if (active) setRestoringSession(false);
@@ -128,6 +179,96 @@ export default function App() {
       active = false;
     };
   }, []);
+
+  // Re-lock SUR when returning from background (app resume)
+  useEffect(() => {
+    const checkShouldLock = () => {
+      const current = sessionRef.current?.user;
+      if (!current) return false;
+      const prefs = current.preferences;
+      if (!prefs?.appLockEnabled) return false;
+      return Boolean(prefs.appLockDigest || readLocalAppLock(current.id)?.digest);
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAtRef.current = Date.now();
+        setHiddenFolderOpen(false);
+        setHiddenBarRevealed(false);
+      } else if (document.visibilityState === "visible") {
+        const hiddenAt = hiddenAtRef.current;
+        hiddenAtRef.current = null;
+        if (hiddenAt !== null && Date.now() - hiddenAt >= 1000 && checkShouldLock()) {
+          setIsAppLocked(true);
+        }
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    let capHandle: { remove?: () => void } | null = null;
+    try {
+      const capApp = (
+        window as unknown as {
+          Capacitor?: {
+            Plugins?: {
+              App?: {
+                addListener?: (
+                  event: string,
+                  cb: (state: { isActive: boolean }) => void
+                ) => { remove?: () => void };
+              };
+            };
+          };
+        }
+      )?.Capacitor?.Plugins?.App;
+      if (capApp?.addListener) {
+        capHandle = capApp.addListener("appStateChange", ({ isActive }) => {
+          if (!isActive) {
+            hiddenAtRef.current = Date.now();
+            setHiddenFolderOpen(false);
+            setHiddenBarRevealed(false);
+          } else {
+            const hiddenAt = hiddenAtRef.current;
+            hiddenAtRef.current = null;
+            if (hiddenAt !== null && Date.now() - hiddenAt >= 1000 && checkShouldLock()) {
+              setIsAppLocked(true);
+            }
+          }
+        });
+      }
+    } catch {
+      // Capacitor runtime unavailable on pure web
+    }
+
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibility);
+      try {
+        capHandle?.remove?.();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, []);
+
+  // Automatically re-hide and lock Hidden Folder when exiting a hidden chat or switching away
+  useEffect(() => {
+    const hiddenIds = session?.user.preferences?.hiddenConversationIds || [];
+    if (activePeerId && hiddenIds.includes(activePeerId)) {
+      viewingHiddenChatRef.current = true;
+    } else if (viewingHiddenChatRef.current) {
+      viewingHiddenChatRef.current = false;
+      setHiddenFolderOpen(false);
+      setHiddenBarRevealed(false);
+    }
+  }, [activePeerId, session?.user.preferences?.hiddenConversationIds]);
+
+  useEffect(() => {
+    if (activeTab !== "chats" || profileOpen || isAppLocked) {
+      setHiddenFolderOpen(false);
+      setHiddenBarRevealed(false);
+    }
+  }, [activeTab, profileOpen, isAppLocked]);
 
   const loadContacts = useCallback(async (token: string) => {
     try {
@@ -146,7 +287,9 @@ export default function App() {
           const pendingForPeer = (prev[peerId] || []).filter((m) => m.pendingSync);
           return { ...prev, [peerId]: [...msgs, ...pendingForPeer] };
         });
-        await dbService.markSeen(token, peerId);
+        if (prefsRef.current?.readReceiptsEnabled !== false) {
+          await dbService.markSeen(token, peerId);
+        }
         setContacts((prev) =>
           prev.map((c) => (c.user.id === peerId ? { ...c, unreadCount: 0 } : c))
         );
@@ -250,7 +393,11 @@ export default function App() {
               unreadCount: shouldIncrementUnread ? c.unreadCount + 1 : 0,
             };
           });
+          const pinnedList = prefsRef.current?.pinnedConversationIds || [];
           return [...updated].sort((a, b) => {
+            const pa = pinnedList.includes(a.user.id) ? 0 : 1;
+            const pb = pinnedList.includes(b.user.id) ? 0 : 1;
+            if (pa !== pb) return pa - pb;
             const ta = a.lastMessage ? a.lastMessage.createdAt : a.user.createdAt;
             const tb = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
             return tb - ta;
@@ -259,7 +406,10 @@ export default function App() {
 
         if (msg.senderId !== user.id) {
           triggerMessageAlert(peerId);
-          if (activePeerId === peerId) {
+          if (
+            activePeerId === peerId &&
+            prefsRef.current?.readReceiptsEnabled !== false
+          ) {
             dbService.markSeen(token, peerId).catch(() => {});
           }
         }
@@ -325,6 +475,15 @@ export default function App() {
     setLanguage(authSession.user.preferredLanguage || language);
     setActiveTab("chats");
     setActivePeerId(null);
+    const prefs = authSession.user.preferences;
+    if (prefs?.appLockEnabled && prefs.appLockDigest) {
+      saveLocalAppLock(authSession.user.id, {
+        enabled: true,
+        method: prefs.appLockMethod || "pin",
+        digest: prefs.appLockDigest,
+      });
+    }
+    setIsAppLocked(false);
   };
 
   const handleOpenChat = (peerId: string) => {
@@ -383,12 +542,107 @@ export default function App() {
   };
 
   const handleUserUpdated = (updatedUser: User) => {
+    const prefs = updatedUser.preferences;
+    if (prefs?.appLockEnabled && prefs.appLockDigest) {
+      saveLocalAppLock(updatedUser.id, {
+        enabled: true,
+        method: prefs.appLockMethod || "pin",
+        digest: prefs.appLockDigest,
+      });
+    } else if (prefs && prefs.appLockEnabled === false) {
+      clearLocalAppLock(updatedUser.id);
+    }
     setSession((prev) => (prev ? { ...prev, user: updatedUser } : null));
+    const pinnedList = prefs?.pinnedConversationIds || [];
+    setContacts((prev) =>
+      [...prev].sort((a, b) => {
+        const pa = pinnedList.includes(a.user.id) ? 0 : 1;
+        const pb = pinnedList.includes(b.user.id) ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        const ta = a.lastMessage ? a.lastMessage.createdAt : a.user.createdAt;
+        const tb = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
+        return tb - ta;
+      })
+    );
   };
 
+  const handleDeleteChatFromList = useCallback(
+    async (peerId: string) => {
+      if (!session) return;
+      await dbService.clearChatHistory(session.token, peerId);
+      await dbService.deleteContact(session.token, peerId);
+      setSession((prev) => {
+        if (!prev) return null;
+        const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
+        const nextTimers = { ...(prefs.autoDeleteTimers || {}) };
+        delete nextTimers[peerId];
+        const nextDeleted = Array.from(
+          new Set([...(prefs.deletedContactIds || []), peerId])
+        );
+        return {
+          ...prev,
+          user: {
+            ...prev.user,
+            preferences: {
+              ...prefs,
+              deletedContactIds: nextDeleted,
+              pinnedConversationIds: (prefs.pinnedConversationIds || []).filter(
+                (id) => id !== peerId
+              ),
+              mutedConversationIds: (prefs.mutedConversationIds || []).filter(
+                (id) => id !== peerId
+              ),
+              privacyConversationIds: (prefs.privacyConversationIds || []).filter(
+                (id) => id !== peerId
+              ),
+              hiddenConversationIds: (prefs.hiddenConversationIds || []).filter(
+                (id) => id !== peerId
+              ),
+              autoDeleteTimers: nextTimers,
+            },
+          },
+        };
+      });
+      setContacts((prev) => prev.filter((c) => c.user.id !== peerId));
+      setMessagesByPeer((prev) => {
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+      setActivePeerId((cur) => (cur === peerId ? null : cur));
+      loadContacts(session.token);
+    },
+    [session, loadContacts]
+  );
+
+  const hiddenSet = useMemo(
+    () => new Set(session?.user.preferences?.hiddenConversationIds || []),
+    [session?.user.preferences?.hiddenConversationIds]
+  );
+
+  const visibleContacts = useMemo(
+    () => contacts.filter((c) => !hiddenSet.has(c.user.id)),
+    [contacts, hiddenSet]
+  );
+
+  const hiddenContacts = useMemo(
+    () => contacts.filter((c) => hiddenSet.has(c.user.id)),
+    [contacts, hiddenSet]
+  );
+
+  const handleHiddenFolderOpenChange = useCallback(
+    (open: boolean) => {
+      setHiddenFolderOpen(open);
+      if (!open) {
+        setActivePeerId((cur) => (cur && hiddenSet.has(cur) ? null : cur));
+      }
+    },
+    [hiddenSet]
+  );
+
   const unreadTotal = useMemo(
-    () => contacts.reduce((sum, c) => sum + c.unreadCount, 0),
-    [contacts]
+    () => visibleContacts.reduce((sum, c) => sum + c.unreadCount, 0),
+    [visibleContacts]
   );
 
   const activeContact = useMemo(
@@ -398,14 +652,12 @@ export default function App() {
 
   if (restoringSession) {
     return (
-      <div className="h-full w-full bg-[#167BE0] flex flex-col items-center justify-center gap-4">
-        <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-xl">
-          <img
-            src={SUR_ICON_SRC}
-            alt="SUR"
-            className="w-full h-full object-cover border-0"
-          />
-        </div>
+      <div className="h-full w-full bg-[#167BE0] flex flex-col items-center justify-center">
+        <img
+          src={surSplashLogoAsset}
+          alt="SUR"
+          className="w-32 h-32 sm:w-36 sm:h-36 object-contain border-0 select-none"
+        />
       </div>
     );
   }
@@ -416,7 +668,7 @@ export default function App() {
       aria-live="polite"
       className="fixed bottom-16 left-1/2 -translate-x-1/2 z-[120] px-4 py-2 rounded-full bg-slate-900/90 text-white text-xs font-medium shadow-lg whitespace-nowrap pointer-events-none"
     >
-      {EXIT_PROMPT_BY_LANG[language] || EXIT_PROMPT_BY_LANG.en}
+      {TRANSLATIONS[language].exitPrompt}
     </div>
   ) : null;
 
@@ -450,10 +702,10 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab("chats")}
-                aria-label="SUR Home"
+                aria-label={t.chats.homeAriaLabel}
                 className="inline-flex items-center h-[46px] focus:outline-none shrink-0"
               >
-                <SurHeaderLogo />
+                <SurHeaderLogo language={language} />
               </button>
 
               <button
@@ -477,12 +729,23 @@ export default function App() {
         <div className="flex-1 flex flex-col min-h-0 bg-white overflow-hidden">
           {activeTab === "chats" && (
             <ChatsTab
-              contacts={contacts}
+              token={session.token}
+              currentUser={session.user}
+              contacts={visibleContacts}
+              hiddenContacts={hiddenContacts}
               activePeerId={activePeerId}
+              pinnedIds={session.user.preferences?.pinnedConversationIds}
+              mutedIds={session.user.preferences?.mutedConversationIds}
+              hiddenBarRevealed={hiddenBarRevealed}
+              onHiddenBarRevealedChange={setHiddenBarRevealed}
+              hiddenFolderOpen={hiddenFolderOpen}
+              onHiddenFolderOpenChange={handleHiddenFolderOpenChange}
               language={language}
               onSelectChat={handleOpenChat}
               onStartCall={(peer) => setCallState({ peer, callType: "audio" })}
               onOpenPlusMenu={() => setPlusMenuOpen(true)}
+              onUserUpdated={handleUserUpdated}
+              onDeleteChat={handleDeleteChatFromList}
             />
           )}
 
@@ -501,7 +764,8 @@ export default function App() {
           {activeTab === "search" && (
             <SearchContactsTab
               token={session.token}
-              contacts={contacts}
+              contacts={visibleContacts}
+              hiddenIds={session.user.preferences?.hiddenConversationIds}
               language={language}
               onSelectChat={handleOpenChat}
               onStartCall={(peer) => setCallState({ peer, callType: "audio" })}
@@ -583,10 +847,52 @@ export default function App() {
               loadContacts(session.token);
               handleOpenChat(peerId);
             }}
+            onContactDeleted={(peerId) => {
+              setSession((prev) => {
+                if (!prev) return null;
+                const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
+                const nextTimers = { ...(prefs.autoDeleteTimers || {}) };
+                delete nextTimers[peerId];
+                const nextDeleted = Array.from(
+                  new Set([...(prefs.deletedContactIds || []), peerId])
+                );
+                return {
+                  ...prev,
+                  user: {
+                    ...prev.user,
+                    preferences: {
+                      ...prefs,
+                      deletedContactIds: nextDeleted,
+                      pinnedConversationIds: (prefs.pinnedConversationIds || []).filter(
+                        (id) => id !== peerId
+                      ),
+                      mutedConversationIds: (prefs.mutedConversationIds || []).filter(
+                        (id) => id !== peerId
+                      ),
+                      privacyConversationIds: (prefs.privacyConversationIds || []).filter(
+                        (id) => id !== peerId
+                      ),
+                      hiddenConversationIds: (prefs.hiddenConversationIds || []).filter(
+                        (id) => id !== peerId
+                      ),
+                      autoDeleteTimers: nextTimers,
+                    },
+                  },
+                };
+              });
+              setContacts((prev) => prev.filter((c) => c.user.id !== peerId));
+              setMessagesByPeer((prev) => {
+                const next = { ...prev };
+                delete next[peerId];
+                return next;
+              });
+              setActivePeerId((cur) => (cur === peerId ? null : cur));
+              loadContacts(session.token);
+            }}
           />
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
-            <div className="w-20 h-20 rounded-[22px] overflow-hidden shadow-lg shadow-[#167BE0]/15">
+            <div className="w-20 h-20 rounded-[20px] overflow-hidden">
               <img
                 src={SUR_ICON_SRC}
                 alt="SUR"
@@ -623,9 +929,17 @@ export default function App() {
         callType={callState?.callType || "audio"}
         language={language}
         lowDataMode={lowDataMode}
-        callSoundEnabled={session.user.preferences?.callSoundEnabled ?? true}
+        callSoundEnabled={
+          (session.user.preferences?.callSoundEnabled ?? true) &&
+          !isQuietHoursActive(session.user.preferences) &&
+          !(callState?.peer.id && hiddenSet.has(callState.peer.id))
+        }
         callRingtone={session.user.preferences?.callRingtone ?? "sur_chime"}
-        vibrationEnabled={session.user.preferences?.vibrationEnabled ?? true}
+        vibrationEnabled={
+          (session.user.preferences?.vibrationEnabled ?? true) &&
+          !isQuietHoursActive(session.user.preferences) &&
+          !(callState?.peer.id && hiddenSet.has(callState.peer.id))
+        }
         onClose={async (endedAsMissed) => {
           const currentCall = callState;
           setCallState(null);
@@ -663,17 +977,23 @@ export default function App() {
           setMessagesByPeer({});
           setActivePeerId(null);
           setContacts([]);
+          setIsAppLocked(false);
+          setHiddenFolderOpen(false);
+          setHiddenBarRevealed(false);
           setSession({ user: nextUser, token: nextToken, isNew: false });
-          setLanguage(nextUser.preferredLanguage || "en");
+          setLanguage(nextUser.preferredLanguage || language);
         }}
         onLogout={async () => {
+          setIsAppLocked(false);
+          setHiddenFolderOpen(false);
+          setHiddenBarRevealed(false);
+          clearLocalAppLock(session.user.id);
           await authService.signOut(session.token);
           pendingQueueRef.current = [];
           setMessagesByPeer({});
           setContacts([]);
           setActivePeerId(null);
           setSession(null);
-          setLanguage("en");
         }}
         onClearStorageCache={async () => {
           await clearSurCache();
@@ -683,6 +1003,43 @@ export default function App() {
           }
         }}
       />
+
+      {isAppLocked && (
+        <AppLockScreen
+          user={session.user}
+          method={
+            session.user.preferences?.appLockMethod ||
+            readLocalAppLock(session.user.id)?.method ||
+            "pin"
+          }
+          expectedDigest={
+            session.user.preferences?.appLockDigest ||
+            readLocalAppLock(session.user.id)?.digest
+          }
+          t={t}
+          onUnlock={() => setIsAppLocked(false)}
+          onForgotLogout={async () => {
+            try {
+              await authService.updatePreferences(session.token, {
+                appLockEnabled: false,
+              });
+            } catch {
+              // Proceed with local sign-out even offline
+            }
+            setIsAppLocked(false);
+            setHiddenFolderOpen(false);
+            setHiddenBarRevealed(false);
+            clearLocalAppLock(session.user.id);
+            await authService.signOut(session.token);
+            pendingQueueRef.current = [];
+            setMessagesByPeer({});
+            setContacts([]);
+            setActivePeerId(null);
+            setSession(null);
+          }}
+        />
+      )}
+
       {exitToastNode}
     </div>
   );

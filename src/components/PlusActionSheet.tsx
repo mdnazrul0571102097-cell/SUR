@@ -61,14 +61,15 @@ export function PlusActionSheet({
 
   // New Group state
   const [groupName, setGroupName] = useState("");
+  const [memberSearchQuery, setMemberSearchQuery] = useState("");
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [creatingGroup, setCreatingGroup] = useState(false);
 
-  // Barcode 2-program state (SUR ID Camera Scanner + My SUR Barcode)
-  const [barcodeProgram, setBarcodeProgram] = useState<BarcodeProgram>("camera");
+  // QR Code 2-program state (Camera Scanner + My QR Code)
+  const [qrProgram, setQrProgram] = useState<BarcodeProgram>("camera");
   const [myQrDataUrl, setMyQrDataUrl] = useState("");
   const [copiedQr, setCopiedQr] = useState(false);
-  const [barcodeInput, setBarcodeInput] = useState("");
+  const [qrInput, setQrInput] = useState("");
   const [cameraError, setCameraError] = useState("");
   const [cameraActive, setCameraActive] = useState(false);
   const [scannerRetryKey, setScannerRetryKey] = useState(0);
@@ -81,6 +82,7 @@ export function PlusActionSheet({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const scanProcessingRef = useRef(false);
   const qrFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const stopCamera = useCallback(() => {
@@ -118,11 +120,11 @@ export function PlusActionSheet({
     };
   }, [open, token, stopCamera]);
 
-  // Generate scannable QR code containing current user's SUR ID and phone
+  // Generate scannable QR code containing ONLY current user's SUR User ID (never phone number)
   useEffect(() => {
     if (!open || subView !== "scan_barcode") return;
     let active = true;
-    QRCode.toDataURL(`SUR:${currentUser.id}|${currentUser.phone}`, {
+    QRCode.toDataURL(`SUR:${currentUser.id}`, {
       width: 240,
       margin: 2,
       color: { dark: "#167BE0", light: "#FFFFFF" },
@@ -134,7 +136,7 @@ export function PlusActionSheet({
     return () => {
       active = false;
     };
-  }, [open, subView, currentUser.id, currentUser.phone]);
+  }, [open, subView, currentUser.id]);
 
   const directContacts = useMemo(
     () => contacts.filter((c) => !c.isGroup),
@@ -146,8 +148,10 @@ export function PlusActionSheet({
     [directContacts]
   );
 
-  const parseSurBarcode = (raw: string): {
-    isSurBarcode: boolean;
+  const parseSurQrPayload = (
+    raw: string
+  ): {
+    isSurQr: boolean;
     userId?: string;
     phone?: string;
     rawValue: string;
@@ -155,21 +159,26 @@ export function PlusActionSheet({
     const trimmed = raw.trim();
     const isSur = /^sur:/i.test(trimmed);
     const body = isSur ? trimmed.slice(4).trim() : trimmed;
-    const parts = body.split("|").map((p) => p.trim()).filter(Boolean);
+    const parts = body
+      .split("|")
+      .map((p) => p.trim())
+      .filter(Boolean);
 
     let userId: string | undefined;
     let phone: string | undefined;
+
     for (const part of parts) {
-      if (/^(usr_|user_)[a-zA-Z0-9_-]{3,}$/i.test(part)) {
-        userId = part;
-      } else if (/^\+?[0-9\s-]{6,20}$/.test(part)) {
+      if (/^\+?[0-9\s-]{6,20}$/.test(part)) {
         phone = part.startsWith("+")
           ? "+" + part.replace(/\D/g, "")
           : formatPhoneE164(country.dialCode, part).e164;
+      } else if (/^[a-zA-Z0-9_-]{3,128}$/.test(part)) {
+        userId = part;
       }
     }
+
     return {
-      isSurBarcode: isSur && Boolean(userId || phone),
+      isSurQr: isSur && Boolean(userId || phone),
       userId,
       phone,
       rawValue: body,
@@ -180,20 +189,47 @@ export function PlusActionSheet({
     async (rawInput: string) => {
       setActionError("");
       setScannedFriend(null);
-      const parsed = parseSurBarcode(rawInput);
-      const query =
-        parsed.userId ||
-        parsed.phone ||
-        (parsed.rawValue.startsWith("+")
-          ? "+" + parsed.rawValue.replace(/\D/g, "")
-          : formatPhoneE164(country.dialCode, parsed.rawValue).e164);
+      const trimmed = rawInput.trim();
+      if (!trimmed) return;
+
+      const parsed = parseSurQrPayload(trimmed);
+      if (
+        (parsed.userId && parsed.userId === currentUser.id) ||
+        (parsed.phone && parsed.phone === currentUser.phone)
+      ) {
+        setActionError(t.plusMenu.selfBarcodeNotice);
+        setSearched(false);
+        setSearchResults([]);
+        return;
+      }
+
+      const looksLikeIdOrSur =
+        parsed.isSurQr ||
+        Boolean(parsed.userId) ||
+        /[a-zA-Z]/.test(parsed.rawValue);
+
+      const query = parsed.userId
+        ? parsed.userId
+        : looksLikeIdOrSur
+          ? parsed.rawValue
+          : parsed.phone ||
+            (parsed.rawValue.startsWith("+")
+              ? "+" + parsed.rawValue.replace(/\D/g, "")
+              : formatPhoneE164(country.dialCode, parsed.rawValue).e164);
 
       if (!query) return;
 
       setSearching(true);
       setSearched(true);
       try {
-        const users = await dbService.searchUsersByPhone(token, query);
+        let users = await dbService.searchUsersByPhone(token, query);
+        if (users.length === 0 && parsed.rawValue && parsed.rawValue !== query) {
+          users = await dbService.searchUsersByPhone(token, parsed.rawValue);
+        }
+        if (users.length === 0 && parsed.userId) {
+          const direct = await dbService.getUserById(token, parsed.userId);
+          if (direct) users = [direct];
+        }
         setSearchResults(users);
       } catch (err: unknown) {
         setActionError(err instanceof Error ? err.message : t.errors.generic);
@@ -201,36 +237,50 @@ export function PlusActionSheet({
         setSearching(false);
       }
     },
-    [country.dialCode, token, t.errors.generic]
+    [
+      country.dialCode,
+      currentUser.id,
+      currentUser.phone,
+      token,
+      t.errors.generic,
+      t.plusMenu.selfBarcodeNotice,
+    ]
   );
 
-  const handleSurBarcodeScanned = useCallback(
+  const handleSurQrScanned = useCallback(
     async (rawQrData: string) => {
+      if (scanProcessingRef.current) return;
+      scanProcessingRef.current = true;
       stopCamera();
       setActionError("");
       setScannedFriend(null);
 
-      const parsed = parseSurBarcode(rawQrData);
-      if (!parsed.isSurBarcode) {
-        setActionError(t.plusMenu.invalidSurBarcode);
-        return;
-      }
-
-      if (
-        (parsed.userId && parsed.userId === currentUser.id) ||
-        (parsed.phone && parsed.phone === currentUser.phone)
-      ) {
-        setActionError(t.plusMenu.selfBarcodeNotice);
-        return;
-      }
-
-      setSearching(true);
       try {
+        const parsed = parseSurQrPayload(rawQrData);
+        if (!parsed.isSurQr) {
+          setActionError(t.plusMenu.invalidSurBarcode);
+          return;
+        }
+
+        if (
+          (parsed.userId && parsed.userId === currentUser.id) ||
+          (parsed.phone && parsed.phone === currentUser.phone)
+        ) {
+          setActionError(t.plusMenu.selfBarcodeNotice);
+          return;
+        }
+
+        setSearching(true);
         let found: User | undefined = directoryUsers.find(
           (u) =>
             (parsed.userId && u.id === parsed.userId) ||
             (parsed.phone && u.phone === parsed.phone)
         );
+
+        if (!found && parsed.userId) {
+          const direct = await dbService.getUserById(token, parsed.userId);
+          if (direct) found = direct;
+        }
 
         if (!found) {
           const query = parsed.userId || parsed.phone || "";
@@ -255,6 +305,7 @@ export function PlusActionSheet({
         setActionError(err instanceof Error ? err.message : t.errors.generic);
       } finally {
         setSearching(false);
+        scanProcessingRef.current = false;
       }
     },
     [
@@ -272,12 +323,12 @@ export function PlusActionSheet({
     ]
   );
 
-  // Start/stop camera QR scanning strictly for SUR ID barcodes when Camera tab is active
+  // Start/stop camera QR scanning when Scan QR Code tab is active
   useEffect(() => {
     if (
       !open ||
       subView !== "scan_barcode" ||
-      barcodeProgram !== "camera" ||
+      qrProgram !== "camera" ||
       scannedFriend
     ) {
       stopCamera();
@@ -309,22 +360,26 @@ export function PlusActionSheet({
         setCameraActive(true);
 
         scanIntervalRef.current = setInterval(() => {
+          if (scanProcessingRef.current) return;
           const video = videoRef.current;
           const canvas = canvasRef.current;
           if (!video || !canvas || video.readyState < 2) return;
           const w = video.videoWidth || 320;
           const h = video.videoHeight || 240;
+          if (w === 0 || h === 0) return;
           canvas.width = w;
           canvas.height = h;
           const ctx = canvas.getContext("2d", { willReadFrequently: true });
           if (!ctx) return;
           ctx.drawImage(video, 0, 0, w, h);
           const imageData = ctx.getImageData(0, 0, w, h);
-          const code = jsQR(imageData.data, w, h);
+          const code = jsQR(imageData.data, w, h, {
+            inversionAttempts: "attemptBoth",
+          });
           if (code?.data) {
             const payload = code.data.trim();
-            setBarcodeInput(payload);
-            handleSurBarcodeScanned(payload);
+            setQrInput(payload.replace(/^sur:/i, "").split("|")[0].trim());
+            void handleSurQrScanned(payload);
           }
         }, 200);
       } catch {
@@ -343,11 +398,11 @@ export function PlusActionSheet({
   }, [
     open,
     subView,
-    barcodeProgram,
+    qrProgram,
     scannedFriend,
     scannerRetryKey,
     stopCamera,
-    handleSurBarcodeScanned,
+    handleSurQrScanned,
     t.plusMenu.cameraUnavailable,
   ]);
 
@@ -365,12 +420,26 @@ export function PlusActionSheet({
     return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
   }, [directContacts, directoryUsers]);
 
+  const filteredGroupMembers = useMemo(() => {
+    const q = memberSearchQuery.trim().toLowerCase();
+    if (!q) return allSurUsers;
+    const digits = q.replace(/\D/g, "");
+    return allSurUsers.filter(
+      (u) =>
+        u.name.toLowerCase().includes(q) ||
+        u.id.toLowerCase().includes(q) ||
+        u.phone.toLowerCase().includes(q) ||
+        (digits.length >= 2 && u.phone.replace(/\D/g, "").includes(digits))
+    );
+  }, [allSurUsers, memberSearchQuery]);
+
   if (!open) return null;
 
   const resetAndClose = () => {
     stopCamera();
+    scanProcessingRef.current = false;
     setSubView("menu");
-    setBarcodeProgram("camera");
+    setQrProgram("camera");
     setActionError("");
     setCameraError("");
     setPhoneQuery("");
@@ -378,8 +447,9 @@ export function PlusActionSheet({
     setSearched(false);
     setScannedFriend(null);
     setGroupName("");
+    setMemberSearchQuery("");
     setSelectedMemberIds([]);
-    setBarcodeInput("");
+    setQrInput("");
     onClose();
   };
 
@@ -421,6 +491,7 @@ export function PlusActionSheet({
 
   const handleQrImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     setActionError("");
     const img = new Image();
@@ -428,30 +499,39 @@ export function PlusActionSheet({
     reader.onload = () => {
       if (typeof reader.result !== "string") return;
       img.onload = () => {
+        const maxSide = 900;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
         const canvas = document.createElement("canvas");
-        canvas.width = img.width;
-        canvas.height = img.height;
+        canvas.width = w;
+        canvas.height = h;
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
-        ctx.drawImage(img, 0, 0);
-        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-        const code = jsQR(imageData.data, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, w, h);
+        const imageData = ctx.getImageData(0, 0, w, h);
+        const code = jsQR(imageData.data, w, h, {
+          inversionAttempts: "attemptBoth",
+        });
         if (code?.data) {
           const payload = code.data.trim();
-          setBarcodeInput(payload);
-          handleSurBarcodeScanned(payload);
+          setQrInput(payload.replace(/^sur:/i, "").split("|")[0].trim());
+          void handleSurQrScanned(payload);
         } else {
           setActionError(t.plusMenu.invalidSurBarcode);
         }
+      };
+      img.onerror = () => {
+        setActionError(t.plusMenu.invalidSurBarcode);
       };
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
   };
 
-  const handleCopyMyBarcode = async () => {
+  const handleCopyMyQrUserId = async () => {
     try {
-      await navigator.clipboard.writeText(`SUR:${currentUser.id}|${currentUser.phone}`);
+      await navigator.clipboard.writeText(currentUser.id);
       setCopiedQr(true);
       setTimeout(() => setCopiedQr(false), 1800);
     } catch {
@@ -477,7 +557,7 @@ export function PlusActionSheet({
                 resetAndClose();
               }
             }}
-            aria-label="Back"
+            aria-label={t.profilePage.sections.backLabel}
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-white/15 transition-colors"
           >
             <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
@@ -496,17 +576,23 @@ export function PlusActionSheet({
         <button
           type="button"
           onClick={resetAndClose}
-          aria-label="Close"
+          aria-label={t.profilePage.sections.closeLabel}
           className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full hover:bg-white/15 transition-colors"
         >
           <X className="w-5 h-5" />
         </button>
       </header>
 
-      <div className="flex-1 overflow-y-auto sur-scroll pb-safe">
+      <div
+        className={
+          subView === "new_group"
+            ? "flex-1 flex flex-col min-h-0"
+            : "flex-1 overflow-y-auto sur-scroll pb-safe"
+        }
+      >
         {subView === "menu" && (
           <div>
-            {/* 3 Primary + Actions: New Contact, New Group, Scan Barcode */}
+            {/* 3 Primary + Actions: New Contact, New Group, Scan QR Code */}
             <div className="divide-y divide-slate-100 border-b border-slate-200/70">
               <button
                 type="button"
@@ -514,6 +600,7 @@ export function PlusActionSheet({
                   setActionError("");
                   setSearched(false);
                   setSearchResults([]);
+                  setPhoneQuery("");
                   setSubView("new_contact");
                 }}
                 className="w-full min-h-[60px] px-4 py-3 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
@@ -530,6 +617,7 @@ export function PlusActionSheet({
                 type="button"
                 onClick={() => {
                   setActionError("");
+                  setMemberSearchQuery("");
                   setSubView("new_group");
                 }}
                 className="w-full min-h-[60px] px-4 py-3 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
@@ -549,7 +637,8 @@ export function PlusActionSheet({
                   setSearched(false);
                   setSearchResults([]);
                   setScannedFriend(null);
-                  setBarcodeProgram("camera");
+                  setQrInput("");
+                  setQrProgram("camera");
                   setSubView("scan_barcode");
                 }}
                 className="w-full min-h-[60px] px-4 py-3 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
@@ -589,7 +678,7 @@ export function PlusActionSheet({
                       {user.name}
                     </div>
                     <div className="text-xs text-slate-500 truncate mt-0.5 flex items-center gap-1.5">
-                      <span className="tabular-nums shrink-0" dir="ltr">
+                      <span className="tabular-nums shrink-0 ltr-isolate" dir="ltr">
                         {user.phone}
                       </span>
                       {user.status && (
@@ -607,11 +696,11 @@ export function PlusActionSheet({
         )}
 
         {subView === "new_contact" && (
-          <div className="p-4 space-y-4 max-w-lg mx-auto">
+          <div className="p-4 space-y-3.5 max-w-lg mx-auto">
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                runPhoneSearch(phoneQuery);
+                void runPhoneSearch(phoneQuery);
               }}
               className="space-y-3"
             >
@@ -619,7 +708,7 @@ export function PlusActionSheet({
                 <button
                   type="button"
                   onClick={() => setPickerOpen(true)}
-                  className="min-h-[44px] px-3 rounded-xl bg-slate-100 border border-slate-200 flex items-center gap-1 shrink-0"
+                  className="min-h-[42px] px-2.5 rounded-xl bg-slate-100 border border-slate-200 flex items-center gap-1 shrink-0"
                 >
                   <span>{country.flag}</span>
                   <span className="text-xs font-semibold text-slate-800 tabular-nums">
@@ -629,59 +718,82 @@ export function PlusActionSheet({
                 </button>
 
                 <input
-                  type="tel"
+                  type="text"
+                  dir="ltr"
                   value={phoneQuery}
-                  onChange={(e) => setPhoneQuery(e.target.value)}
+                  onChange={(e) => {
+                    setPhoneQuery(e.target.value);
+                    if (searched) {
+                      setSearched(false);
+                      setSearchResults([]);
+                    }
+                    if (actionError) setActionError("");
+                  }}
                   placeholder={t.plusMenu.findByPhonePlaceholder}
                   autoFocus
-                  className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
+                  className="flex-1 min-w-0 h-10.5 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
                 />
 
                 <button
                   type="submit"
                   disabled={searching || !phoneQuery.trim()}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#167BE0] text-white text-sm font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
                 >
-                  <Search className="w-4 h-4" />
+                  <Search className="w-3.5 h-3.5" />
                   <span>{searching ? t.plusMenu.searching : t.plusMenu.searchButton}</span>
                 </button>
               </div>
             </form>
 
-            {actionError && <p className="text-xs text-rose-600">{actionError}</p>}
+            {actionError && (
+              <p className="text-xs font-medium text-rose-600 px-1">{actionError}</p>
+            )}
 
             {searched && !searching && (
-              <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
-                {searchResults.length === 0 ? (
-                  <p className="p-4 text-sm text-slate-500 text-center">
-                    {t.plusMenu.noUserFound}
-                  </p>
-                ) : (
-                  searchResults.map((user) => (
-                    <div
-                      key={user.id}
-                      className="p-3.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Avatar name={user.name} src={user.avatar} size="sm" />
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-slate-900 truncate">
-                            {user.name}
-                          </div>
-                          <div className="text-xs text-slate-500 tabular-nums" dir="ltr">
-                            {user.phone}
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleAddAndOpen(user.id)}
-                        className="min-h-[38px] px-3.5 rounded-lg bg-[#167BE0] text-white text-xs font-semibold shrink-0"
-                      >
-                        {existingIds.has(user.id) ? t.plusMenu.added : t.plusMenu.addFriend}
-                      </button>
+              <div className="space-y-2">
+                {searchResults.length > 0 ? (
+                  <>
+                    <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-1.5">
+                      <Check className="w-4 h-4 shrink-0" />
+                      <span>
+                        {t.plusMenu.userFoundNotice} ({searchResults.length})
+                      </span>
                     </div>
-                  ))
+                    <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden bg-white">
+                      {searchResults.map((user) => (
+                        <div
+                          key={user.id}
+                          className="p-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Avatar name={user.name} src={user.avatar} size="sm" />
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold text-slate-900 truncate">
+                                {user.name}
+                              </div>
+                              <div
+                                className="text-xs text-slate-500 tabular-nums ltr-isolate"
+                                dir="ltr"
+                              >
+                                {user.phone}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleAddAndOpen(user.id)}
+                            className="min-h-[36px] px-3.5 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0"
+                          >
+                            {existingIds.has(user.id) ? t.plusMenu.added : t.plusMenu.addFriend}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-600 text-center font-medium">
+                    {t.plusMenu.noUserFound}
+                  </div>
                 )}
               </div>
             )}
@@ -689,80 +801,125 @@ export function PlusActionSheet({
         )}
 
         {subView === "new_group" && (
-          <form onSubmit={handleCreateGroup} className="p-4 space-y-4 max-w-lg mx-auto">
-            <input
-              type="text"
-              value={groupName}
-              onChange={(e) => setGroupName(e.target.value)}
-              placeholder={t.plusMenu.groupNamePlaceholder}
-              maxLength={60}
-              autoFocus
-              className="w-full h-11 px-4 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
-            />
+          <form
+            onSubmit={handleCreateGroup}
+            className="flex-1 flex flex-col min-h-0 max-w-lg w-full mx-auto bg-white"
+          >
+            {/* Top fixed Group Name + small Member Search input */}
+            <div className="shrink-0 px-4 pt-3.5 pb-2.5 border-b border-slate-100 space-y-2.5 bg-white">
+              <input
+                type="text"
+                value={groupName}
+                onChange={(e) => setGroupName(e.target.value)}
+                placeholder={t.plusMenu.groupNamePlaceholder}
+                maxLength={60}
+                autoFocus
+                className="w-full h-10 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
+              />
 
-            <div className="text-xs font-semibold text-slate-500">
-              {t.plusMenu.selectMembers} ({selectedMemberIds.length})
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={memberSearchQuery}
+                    onChange={(e) => setMemberSearchQuery(e.target.value)}
+                    placeholder={t.plusMenu.searchMembersPlaceholder}
+                    className="w-full h-9 ps-8.5 pe-8 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
+                  />
+                  {memberSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setMemberSearchQuery("")}
+                      aria-label={t.plusMenu.clearSearchAria}
+                      className="absolute end-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-400"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                <span className="text-xs font-semibold text-slate-500 shrink-0 tabular-nums">
+                  {t.plusMenu.selectMembers} ({selectedMemberIds.length})
+                </span>
+              </div>
             </div>
 
-            <div className="border border-slate-200 rounded-2xl divide-y divide-slate-100 overflow-hidden">
-              {allSurUsers.map((user) => {
-                const selected = selectedMemberIds.includes(user.id);
-                return (
-                  <button
-                    key={user.id}
-                    type="button"
-                    onClick={() => toggleMember(user.id)}
-                    className="w-full min-h-[58px] px-3.5 py-2 flex items-center justify-between gap-3 text-start hover:bg-slate-50"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <Avatar name={user.name} src={user.avatar} size="sm" />
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900 truncate">
-                          {user.name}
-                        </div>
-                        <div className="text-xs text-slate-500 tabular-nums" dir="ltr">
-                          {user.phone}
+            {/* Scrollable Member List */}
+            <div className="flex-1 min-h-0 overflow-y-auto sur-scroll divide-y divide-slate-100">
+              {filteredGroupMembers.length === 0 ? (
+                <p className="p-6 text-xs text-slate-500 text-center">
+                  {t.plusMenu.noMembersMatch}
+                </p>
+              ) : (
+                filteredGroupMembers.map((user) => {
+                  const selected = selectedMemberIds.includes(user.id);
+                  return (
+                    <button
+                      key={user.id}
+                      type="button"
+                      onClick={() => toggleMember(user.id)}
+                      className="w-full min-h-[54px] px-4 py-2 flex items-center justify-between gap-3 text-start hover:bg-slate-50"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar name={user.name} src={user.avatar} size="sm" />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 truncate">
+                            {user.name}
+                          </div>
+                          <div
+                            className="text-xs text-slate-500 tabular-nums ltr-isolate"
+                            dir="ltr"
+                          >
+                            {user.phone}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                    <span
-                      className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${
-                        selected
-                          ? "bg-[#167BE0] border-[#167BE0] text-white"
-                          : "border-slate-300"
-                      }`}
-                    >
-                      {selected && <Check className="w-3.5 h-3.5" />}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span
+                        className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${
+                          selected
+                            ? "bg-[#167BE0] border-[#167BE0] text-white"
+                            : "border-slate-300"
+                        }`}
+                      >
+                        {selected && <Check className="w-3.5 h-3.5" />}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
             </div>
 
-            {actionError && <p className="text-xs text-rose-600">{actionError}</p>}
-
-            <button
-              type="submit"
-              disabled={creatingGroup || !groupName.trim()}
-              className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-50 text-white text-sm font-semibold"
-            >
-              {creatingGroup ? t.plusMenu.creatingGroup : t.plusMenu.createGroup}
-            </button>
+            {/* Pinned Bottom Create Bar (Always accessible even when keyboard is open) */}
+            <div className="shrink-0 px-4 py-2.5 border-t border-slate-200/80 bg-white pb-safe space-y-1.5">
+              {actionError && <p className="text-xs text-rose-600">{actionError}</p>}
+              <button
+                type="submit"
+                disabled={creatingGroup || !groupName.trim()}
+                className="w-full min-h-[42px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold transition-colors"
+              >
+                {creatingGroup
+                  ? t.plusMenu.creatingGroup
+                  : selectedMemberIds.length > 0
+                    ? `${t.plusMenu.createGroup} (${selectedMemberIds.length})`
+                    : t.plusMenu.createGroup}
+              </button>
+            </div>
           </form>
         )}
 
         {subView === "scan_barcode" && (
           <div className="p-4 max-w-md mx-auto space-y-4">
-            {/* Two Programs Switcher: Camera Scanner vs My Barcode */}
+            {/* Two Programs Switcher: Scan QR Code vs My QR Code */}
             <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
               <button
                 type="button"
                 onClick={() => {
                   setActionError("");
-                  setBarcodeProgram("camera");
+                  setQrProgram("camera");
                 }}
                 className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                  barcodeProgram === "camera"
+                  qrProgram === "camera"
                     ? "bg-white text-[#167BE0] shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
@@ -775,10 +932,10 @@ export function PlusActionSheet({
                 type="button"
                 onClick={() => {
                   setActionError("");
-                  setBarcodeProgram("my_code");
+                  setQrProgram("my_code");
                 }}
                 className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                  barcodeProgram === "my_code"
+                  qrProgram === "my_code"
                     ? "bg-white text-[#167BE0] shadow-xs"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
@@ -788,9 +945,9 @@ export function PlusActionSheet({
               </button>
             </div>
 
-            {/* Program 1: SUR ID Barcode Camera Scanner (strictly for adding SUR friends) */}
-            {barcodeProgram === "camera" && (
-              <div className="space-y-4">
+            {/* Program 1: SUR QR Code Scanner + Connect by User ID */}
+            {qrProgram === "camera" && (
+              <div className="space-y-3.5">
                 {scannedFriend ? (
                   <div className="p-5 rounded-3xl bg-[#F2F5FA] border border-blue-200/80 flex flex-col items-center text-center space-y-3">
                     <Avatar
@@ -804,8 +961,10 @@ export function PlusActionSheet({
                         {scannedFriend.user.name}
                       </div>
                       <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                        {scannedFriend.user.id} ·{" "}
-                        <span dir="ltr">{scannedFriend.user.phone}</span>
+                        {t.plusMenu.userIdLabel}:{" "}
+                        <span dir="ltr" className="ltr-isolate font-medium text-slate-700">
+                          {scannedFriend.user.id}
+                        </span>
                       </div>
                     </div>
                     <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-semibold">
@@ -824,7 +983,7 @@ export function PlusActionSheet({
                           resetAndClose();
                           onSelectChat(uid);
                         }}
-                        className="min-h-[42px] px-3 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold"
+                        className="min-h-[40px] px-3 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold"
                       >
                         {t.plusMenu.openChat}
                       </button>
@@ -833,10 +992,11 @@ export function PlusActionSheet({
                         onClick={() => {
                           setScannedFriend(null);
                           setActionError("");
-                          setBarcodeInput("");
+                          setQrInput("");
+                          scanProcessingRef.current = false;
                           setScannerRetryKey((k) => k + 1);
                         }}
-                        className="min-h-[42px] px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold"
+                        className="min-h-[40px] px-3 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold"
                       >
                         {t.plusMenu.scanAnother}
                       </button>
@@ -844,9 +1004,10 @@ export function PlusActionSheet({
                   </div>
                 ) : (
                   <>
-                    <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-square max-h-[280px] w-full flex items-center justify-center">
+                    <div className="relative rounded-2xl overflow-hidden bg-slate-900 aspect-square max-h-[260px] w-full flex items-center justify-center">
                       <video
                         ref={videoRef}
+                        autoPlay
                         playsInline
                         muted
                         className={`w-full h-full object-cover ${
@@ -857,12 +1018,12 @@ export function PlusActionSheet({
 
                       {cameraActive && (
                         <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
-                          <div className="w-48 h-48 rounded-2xl border-2 border-white/85 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
+                          <div className="w-44 h-44 rounded-2xl border-2 border-white/85 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]" />
                         </div>
                       )}
 
                       {!cameraActive && (
-                        <div className="absolute inset-0 p-6 flex flex-col items-center justify-center text-center text-white/85 gap-2">
+                        <div className="absolute inset-0 p-5 flex flex-col items-center justify-center text-center text-white/85 gap-2">
                           <QrCode className="w-10 h-10 text-blue-300" />
                           <p className="text-xs leading-relaxed">
                             {cameraError || t.plusMenu.cameraScanningHint}
@@ -879,19 +1040,20 @@ export function PlusActionSheet({
                       <button
                         type="button"
                         onClick={() => qrFileInputRef.current?.click()}
-                        className="min-h-[40px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center gap-2"
+                        className="min-h-[38px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center gap-2"
                       >
                         <ImagePlus className="w-4 h-4 text-[#167BE0]" />
                         <span>{t.plusMenu.uploadQrImage}</span>
                       </button>
-                      {actionError && !cameraActive && (
+                      {(actionError || cameraError) && !cameraActive && (
                         <button
                           type="button"
                           onClick={() => {
                             setActionError("");
+                            scanProcessingRef.current = false;
                             setScannerRetryKey((k) => k + 1);
                           }}
-                          className="min-h-[40px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-xs font-semibold"
+                          className="min-h-[38px] px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-xs font-semibold"
                         >
                           {t.plusMenu.scanAnother}
                         </button>
@@ -910,84 +1072,108 @@ export function PlusActionSheet({
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    runPhoneSearch(barcodeInput);
+                    void runPhoneSearch(qrInput);
                   }}
                   className="w-full flex gap-2"
-                  dir="ltr"
                 >
                   <input
                     type="text"
-                    value={barcodeInput}
-                    onChange={(e) => setBarcodeInput(e.target.value)}
+                    dir="ltr"
+                    value={qrInput}
+                    onChange={(e) => {
+                      setQrInput(e.target.value);
+                      if (searched) {
+                        setSearched(false);
+                        setSearchResults([]);
+                      }
+                      if (actionError) setActionError("");
+                    }}
                     placeholder={t.plusMenu.enterPhoneBarcode}
-                    className="flex-1 min-w-0 h-11 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
+                    className="flex-1 min-w-0 h-10.5 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
                   />
                   <button
                     type="submit"
-                    disabled={searching || !barcodeInput.trim()}
-                    className="min-h-[44px] px-4 rounded-xl bg-[#167BE0] text-white text-sm font-semibold shrink-0 disabled:opacity-50"
+                    disabled={searching || !qrInput.trim()}
+                    className="min-h-[42px] px-4 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
                   >
-                    {t.plusMenu.findUser}
+                    {searching ? t.plusMenu.searching : t.plusMenu.findUser}
                   </button>
                 </form>
 
-                {actionError && <p className="text-xs text-rose-600 text-center">{actionError}</p>}
+                {actionError && (
+                  <p className="text-xs font-medium text-rose-600 text-center">
+                    {actionError}
+                  </p>
+                )}
 
                 {searched && !searching && (
-                  <div className="w-full border border-slate-200 rounded-2xl divide-y divide-slate-100 text-start">
-                    {searchResults.length === 0 ? (
-                      <p className="p-4 text-sm text-slate-500 text-center">
-                        {t.plusMenu.noUserFound}
-                      </p>
-                    ) : (
-                      searchResults.map((user) => (
-                        <div
-                          key={user.id}
-                          className="p-3.5 flex items-center justify-between gap-3"
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <Avatar name={user.name} src={user.avatar} size="sm" />
-                            <div className="min-w-0">
-                              <div className="text-sm font-semibold text-slate-900 truncate">
-                                {user.name}
-                              </div>
-                              <div className="text-xs text-slate-500 tabular-nums" dir="ltr">
-                                {user.phone}
-                              </div>
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleAddAndOpen(user.id)}
-                            className="min-h-[38px] px-3.5 rounded-lg bg-[#167BE0] text-white text-xs font-semibold shrink-0"
-                          >
-                            {existingIds.has(user.id) ? t.plusMenu.added : t.plusMenu.addFriend}
-                          </button>
+                  <div className="space-y-2">
+                    {searchResults.length > 0 ? (
+                      <>
+                        <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-1.5">
+                          <Check className="w-4 h-4 shrink-0" />
+                          <span>
+                            {t.plusMenu.userFoundNotice} ({searchResults.length})
+                          </span>
                         </div>
-                      ))
+                        <div className="w-full border border-slate-200 rounded-2xl divide-y divide-slate-100 text-start bg-white">
+                          {searchResults.map((user) => (
+                            <div
+                              key={user.id}
+                              className="p-3 flex items-center justify-between gap-3"
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <Avatar name={user.name} src={user.avatar} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="text-sm font-semibold text-slate-900 truncate">
+                                    {user.name}
+                                  </div>
+                                  <div className="text-xs text-slate-500 tabular-nums">
+                                    {t.plusMenu.userIdLabel}:{" "}
+                                    <span dir="ltr" className="ltr-isolate">
+                                      {user.id}
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleAddAndOpen(user.id)}
+                                className="min-h-[36px] px-3.5 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0"
+                              >
+                                {existingIds.has(user.id)
+                                  ? t.plusMenu.added
+                                  : t.plusMenu.addFriend}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50 text-sm text-slate-600 text-center font-medium">
+                        {t.plusMenu.noUserFound}
+                      </div>
                     )}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Program 2: My Own SUR Barcode */}
-            {barcodeProgram === "my_code" && (
-              <div className="p-5 rounded-3xl bg-[#F2F5FA] border border-slate-200/80 flex flex-col items-center text-center space-y-4">
+            {/* Program 2: My Own SUR QR Code (Strictly User ID only — NEVER shows phone number) */}
+            {qrProgram === "my_code" && (
+              <div className="p-5 rounded-3xl bg-[#F2F5FA] border border-slate-200/80 flex flex-col items-center text-center space-y-3.5">
                 <div className="space-y-0.5">
                   <div className="text-base font-display font-bold text-slate-900">
                     {currentUser.name}
                   </div>
-                  <div className="text-xs text-slate-500">
-                    {t.plusMenu.myBarcodeTitle}
-                  </div>
+                  <div className="text-xs text-slate-500">{t.plusMenu.myBarcodeTitle}</div>
                 </div>
 
                 <div className="p-3 bg-white rounded-2xl shadow-xs">
                   {myQrDataUrl ? (
                     <img
                       src={myQrDataUrl}
-                      alt="My SUR QR Barcode"
+                      alt={t.plusMenu.myBarcodeTitle}
                       className="w-48 h-48 block"
                     />
                   ) : (
@@ -995,8 +1181,15 @@ export function PlusActionSheet({
                   )}
                 </div>
 
-                <div className="text-sm font-semibold text-[#167BE0] tabular-nums" dir="ltr">
-                  {currentUser.phone}
+                {/* Exact Profile User ID shown & isolated LTR — NEVER phone number */}
+                <div className="px-3 py-1.5 rounded-xl bg-white border border-slate-200/80 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 max-w-full">
+                  <span className="text-slate-500 shrink-0">{t.plusMenu.userIdLabel}:</span>
+                  <span
+                    dir="ltr"
+                    className="text-[#167BE0] font-bold tabular-nums ltr-isolate truncate"
+                  >
+                    {currentUser.id}
+                  </span>
                 </div>
 
                 <p className="text-xs text-slate-500 leading-relaxed max-w-xs">
@@ -1005,7 +1198,7 @@ export function PlusActionSheet({
 
                 <button
                   type="button"
-                  onClick={handleCopyMyBarcode}
+                  onClick={handleCopyMyQrUserId}
                   className="min-h-[40px] px-4 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5"
                 >
                   {copiedQr ? (
@@ -1032,6 +1225,7 @@ export function PlusActionSheet({
         selectedIso={country.iso}
         title={t.countryLabel}
         searchPlaceholder={t.searchCountryPlaceholder}
+        closeLabel={t.profilePage.sections.closeLabel}
         onSelect={(c) => setCountry(c)}
         onClose={() => setPickerOpen(false)}
       />

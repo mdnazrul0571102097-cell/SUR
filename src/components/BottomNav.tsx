@@ -32,7 +32,7 @@ export function BottomNav({
 
   return (
     <nav
-      aria-label="Primary Navigation"
+      aria-label={t.tabs.navAriaLabel}
       className={
         desktopInline
           ? "w-full bg-white border-t border-slate-200/80 grid grid-cols-3 h-[46px] shrink-0"

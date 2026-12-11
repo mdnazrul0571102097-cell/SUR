@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  Ban,
   Bell,
   BellOff,
   Camera,
@@ -15,6 +16,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Flag,
   Forward,
   Headphones,
   Image as ImageIcon,
@@ -30,15 +32,19 @@ import {
   Pause,
   Phone,
   PhoneMissed,
+  Pin,
   Play,
+  Plus,
   Search,
   Send,
   Share2,
+  ShieldAlert,
   ShieldCheck,
   Smile,
   Sparkles,
   Square,
   Trash2,
+  UserMinus,
   UserPlus,
   Users,
   Video,
@@ -53,8 +59,8 @@ import {
   TRANSLATIONS,
 } from "../i18n/translations";
 import { authService } from "../services/authService";
-import { dbService } from "../services/dbService";
-import { useBackHandler } from "../utils/backNavigation";
+import { BLOCKED_USERS_CHANGED_EVENT, dbService } from "../services/dbService";
+import { setNativeSecureScreen, useBackHandler } from "../utils/backNavigation";
 import {
   compressImage,
   compressVideo,
@@ -68,7 +74,21 @@ import {
   sessionMediaCache,
   shouldAutoDownloadMedia,
 } from "../utils/storageCache";
+import {
+  CUSTOM_WALLPAPER_EVENT,
+  getCustomWallpaperMeta,
+  getCustomWallpaperUrl,
+  getCustomWallpaperUrlSync,
+  saveCustomWallpaper,
+} from "../utils/customWallpaperStore";
+import {
+  FLORAL_WALLPAPERS,
+  getWallpaperDisplayStyle,
+  SOFT_WALLPAPERS,
+  SOLID_WALLPAPERS,
+} from "../utils/wallpaperPresets";
 import type {
+  AutoDeleteDuration,
   AutoDownloadMode,
   ChatBackgroundId,
   ChatFontSize,
@@ -77,6 +97,7 @@ import type {
   MediaQuality,
   Message,
   ReplyPreview,
+  TranslationVoiceGender,
   User,
   VoiceTranslationResult,
 } from "../types/chat";
@@ -103,19 +124,8 @@ interface ChatRoomProps {
   onUserUpdated: (user: User) => void;
   onClearMessages: (peerId: string) => void;
   onOpenPeerChat: (peerId: string) => void;
+  onContactDeleted?: (peerId: string) => void;
 }
-
-const CHAT_BG_CLASSES: Record<ChatBackgroundId, string> = {
-  default: "bg-[#F5F7FB]",
-  soft_blue: "bg-[#EBF3FF]",
-  cool_gray: "bg-[#ECEFF4]",
-  mint_tint: "bg-[#ECFDF5]",
-  warm_sand: "bg-[#FAF5EB]",
-  soft_lavender: "bg-[#F3F0FF]",
-  ocean_wave: "bg-gradient-to-b from-[#EDF4FF] via-[#F5F8FE] to-[#E2EEFF]",
-  soft_dots:
-    "bg-[#F4F7FB] bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:18px_18px]",
-};
 
 const CHAT_FONT_CLASSES: Record<ChatFontSize, string> = {
   small: "text-[13.5px]",
@@ -131,12 +141,60 @@ const QUICK_EMOJIS = [
 
 const WAVE_BARS = [38, 72, 54, 88, 45, 78, 60, 40, 82, 50, 68, 44, 74, 56, 84, 48];
 
+function ViewOnceIcon({ className = "w-4 h-4", viewed = false }: { className?: string; viewed?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      className={className}
+      aria-hidden="true"
+    >
+      <path
+        d="M12 3a9 9 0 0 1 9 9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      <path
+        d="M12 21a9 9 0 0 1-9-9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray="2.5 3.2"
+      />
+      <path
+        d="M21 12a9 9 0 0 1-9 9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray="2.5 3.2"
+      />
+      <path
+        d="M3 12a9 9 0 0 1 9-9"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
+      {!viewed && (
+        <path
+          d="M10.7 9.4 12.4 8.3v7.4"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+    </svg>
+  );
+}
+
 interface TextTranslationState {
   loading: boolean;
   visible: boolean;
   detectedLanguage?: string;
   translatedText?: string;
   targetLanguage?: LanguageCode;
+  voiceGender?: TranslationVoiceGender;
   audioLoading?: boolean;
   audioBase64?: string;
   audioMimeType?: string;
@@ -148,6 +206,7 @@ interface VoiceTranslationState {
   visible: boolean;
   result?: VoiceTranslationResult;
   targetLanguage?: LanguageCode;
+  voiceGender?: TranslationVoiceGender;
   error?: string;
 }
 
@@ -157,17 +216,25 @@ interface PendingVoiceDraft {
   durationSec: number;
 }
 
-interface PendingMediaUpload {
+interface PendingMediaItem {
+  id: string;
   kind: "image" | "video";
   file: File;
   fileName: string;
   originalSize: number;
-  selectedQuality: MediaQuality;
-  caption: string;
+  previewObjectUrl: string;
   compressing: boolean;
   progressPct: number;
   error?: string;
   variants: Partial<Record<MediaQuality, CompressedMediaResult>>;
+}
+
+interface PendingMediaBatch {
+  items: PendingMediaItem[];
+  activeIdx: number;
+  selectedQuality: MediaQuality;
+  viewOnce: boolean;
+  caption: string;
 }
 
 type BottomTrayMode = "none" | "attachments" | "emoji" | "sur_ai";
@@ -256,6 +323,7 @@ export function ChatRoom({
   onUserUpdated,
   onClearMessages,
   onOpenPeerChat,
+  onContactDeleted,
 }: ChatRoomProps) {
   const t = TRANSLATIONS[language];
   const locale = getLocaleForLanguage(language);
@@ -292,17 +360,38 @@ export function ChatRoom({
   const [newGroupNameDraft, setNewGroupNameDraft] = useState("");
   const [addingMembers, setAddingMembers] = useState(false);
   const [wallpaperOpen, setWallpaperOpen] = useState(false);
+  const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(() =>
+    getCustomWallpaperUrlSync()
+  );
+  const [customWallpaperName, setCustomWallpaperName] = useState<string>(
+    () => getCustomWallpaperMeta()?.fileName || ""
+  );
+  const [wallpaperError, setWallpaperError] = useState("");
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [clearingChat, setClearingChat] = useState(false);
+  const [privacyChatModalOpen, setPrivacyChatModalOpen] = useState(false);
+  const [reportConfirmOpen, setReportConfirmOpen] = useState(false);
+  const [blockConfirmOpen, setBlockConfirmOpen] = useState(false);
+  const [deleteContactConfirmOpen, setDeleteContactConfirmOpen] = useState(false);
+  const [isBlockedPeer, setIsBlockedPeer] = useState(false);
+  const [menuActionLoading, setMenuActionLoading] = useState(false);
+  const [autoDeleteNow, setAutoDeleteNow] = useState(() => Date.now());
 
   // Attachment sub-modals, Auto-Download OFF cache, Swipe-Reply & Menus
   const [contactPickerOpen, setContactPickerOpen] = useState(false);
   const [cameraModalOpen, setCameraModalOpen] = useState(false);
   const [cameraError, setCameraError] = useState("");
-  const [pendingMedia, setPendingMedia] = useState<PendingMediaUpload | null>(null);
+  const [pendingBatch, setPendingBatch] = useState<PendingMediaBatch | null>(null);
   const [downloadedMedia, setDownloadedMedia] = useState<Record<string, string>>({});
   const [downloadingMediaIds, setDownloadingMediaIds] = useState<Record<string, boolean>>({});
   const [expiredMediaIds, setExpiredMediaIds] = useState<Record<string, boolean>>({});
+  const [consumedViewOnceIds, setConsumedViewOnceIds] = useState<Record<string, boolean>>({});
+  const [viewOnceViewer, setViewOnceViewer] = useState<{
+    msg: Message;
+    src: string;
+    kind: "image" | "video";
+  } | null>(null);
+  const [viewOnceShielded, setViewOnceShielded] = useState(false);
   const [lightboxMedia, setLightboxMedia] = useState<{
     msg: Message;
     src: string;
@@ -355,12 +444,16 @@ export function ChatRoom({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const inFlightMediaRef = useRef<Record<string, boolean>>({});
+  const pendingBatchRef = useRef<PendingMediaBatch | null>(null);
+  pendingBatchRef.current = pendingBatch;
 
   // Hidden file inputs for Gallery, File, Audio
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
+  const addMoreGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const docInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const cameraFallbackInputRef = useRef<HTMLInputElement | null>(null);
+  const chatWallpaperInputRef = useRef<HTMLInputElement | null>(null);
 
   // Live Camera preview refs
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -368,8 +461,29 @@ export function ChatRoom({
 
   const mutedIds = currentUser.preferences?.mutedConversationIds || [];
   const privacyIds = currentUser.preferences?.privacyConversationIds || [];
+  const pinnedIds = currentUser.preferences?.pinnedConversationIds || [];
+  const autoDeleteTimers = currentUser.preferences?.autoDeleteTimers || {};
   const isMuted = mutedIds.includes(peer.id);
   const isPrivacyChat = privacyIds.includes(peer.id);
+  const isPinned = pinnedIds.includes(peer.id);
+  const autoDeleteMode: AutoDeleteDuration = isPrivacyChat
+    ? autoDeleteTimers[peer.id] || "off"
+    : "off";
+  const voiceGender: TranslationVoiceGender =
+    currentUser.preferences?.translationVoiceGender === "male" ? "male" : "female";
+
+  const autoDeleteMaxAgeMs = useMemo(() => {
+    if (autoDeleteMode === "24h") return 24 * 60 * 60 * 1000;
+    if (autoDeleteMode === "7d") return 7 * 24 * 60 * 60 * 1000;
+    if (autoDeleteMode === "30d") return 30 * 24 * 60 * 60 * 1000;
+    return 0;
+  }, [autoDeleteMode]);
+
+  const visibleMessages = useMemo(() => {
+    if (!autoDeleteMaxAgeMs) return messages;
+    const cutoff = autoDeleteNow - autoDeleteMaxAgeMs;
+    return messages.filter((m) => m.createdAt >= cutoff);
+  }, [messages, autoDeleteMaxAgeMs, autoDeleteNow]);
 
   const syncDraftFromEl = (el: HTMLTextAreaElement, fallbackData?: string) => {
     const val = el.value || fallbackData || "";
@@ -396,12 +510,58 @@ export function ChatRoom({
   }, [translationLanguage, language]);
 
   useEffect(() => {
+    const syncWallpaper = () => {
+      setCustomWallpaperUrl(getCustomWallpaperUrlSync());
+      setCustomWallpaperName(getCustomWallpaperMeta()?.fileName || "");
+    };
+    void getCustomWallpaperUrl().then((url) => {
+      if (url) setCustomWallpaperUrl(url);
+      setCustomWallpaperName(getCustomWallpaperMeta()?.fileName || "");
+    });
+    window.addEventListener(CUSTOM_WALLPAPER_EVENT, syncWallpaper);
+    return () => window.removeEventListener(CUSTOM_WALLPAPER_EVENT, syncWallpaper);
+  }, []);
+
+  useEffect(() => {
     autoTranslatedIdsRef.current.clear();
   }, [peer.id, translateTarget]);
 
   useEffect(() => {
+    if (isGroup) {
+      setIsBlockedPeer(false);
+      return;
+    }
+    let active = true;
+    const syncBlocked = () => {
+      dbService
+        .fetchBlockedUsers(token)
+        .then((list) => {
+          if (active) {
+            setIsBlockedPeer(list.some((u) => u.id === peer.id));
+          }
+        })
+        .catch(() => {});
+    };
+    syncBlocked();
+    window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, syncBlocked);
+    return () => {
+      active = false;
+      window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, syncBlocked);
+    };
+  }, [token, peer.id, isGroup]);
+
+  useEffect(() => {
+    setAutoDeleteNow(Date.now());
+    if (autoDeleteMode === "off") return;
+    const timer = setInterval(() => {
+      setAutoDeleteNow(Date.now());
+    }, 60_000);
+    return () => clearInterval(timer);
+  }, [autoDeleteMode, peer.id]);
+
+  useEffect(() => {
     if (!autoTranslateIncoming) return;
-    for (const msg of messages) {
+    for (const msg of visibleMessages) {
       if (
         msg.senderId !== currentUser.id &&
         msg.type === "text" &&
@@ -414,13 +574,13 @@ export function ChatRoom({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoTranslateIncoming, messages, peer.id, translateTarget]);
+  }, [autoTranslateIncoming, visibleMessages, peer.id, translateTarget]);
 
   useEffect(() => {
     if (!searchOpen) {
       messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [messages.length, peer.id, searchOpen]);
+  }, [visibleMessages.length, peer.id, searchOpen]);
 
   useEffect(() => {
     if (textareaRef.current) {
@@ -436,16 +596,80 @@ export function ChatRoom({
     setComposerError("");
     setPendingVoice(null);
     setClearConfirmOpen(false);
+    setPrivacyChatModalOpen(false);
+    setReportConfirmOpen(false);
+    setBlockConfirmOpen(false);
+    setDeleteContactConfirmOpen(false);
     setReplyTo(null);
     setContextMenuMsg(null);
     setForwardMsg(null);
-    setPendingMedia(null);
+    if (pendingBatchRef.current) {
+      pendingBatchRef.current.items.forEach((item) => {
+        try {
+          URL.revokeObjectURL(item.previewObjectUrl);
+        } catch {
+          // Ignore
+        }
+      });
+    }
+    setPendingBatch(null);
+    setViewOnceViewer(null);
+    setViewOnceShielded(false);
     setLightboxMedia(null);
     setLightboxMenuOpen(false);
   }, [peer.id]);
 
+  // View Once anti-screenshot / screen-shield enforcement (native FLAG_SECURE + web blur shield)
+  useEffect(() => {
+    if (!viewOnceViewer) {
+      setNativeSecureScreen(false);
+      setViewOnceShielded(false);
+      return;
+    }
+
+    setNativeSecureScreen(true);
+    setViewOnceShielded(false);
+
+    const activateShield = () => setViewOnceShielded(true);
+    const onVisibilityChange = () => {
+      if (document.hidden) activateShield();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      if (
+        e.key === "PrintScreen" ||
+        k === "f12" ||
+        ((e.ctrlKey || e.metaKey) && (k === "s" || k === "p")) ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && (k === "s" || k === "3" || k === "4" || k === "5"))
+      ) {
+        e.preventDefault();
+        activateShield();
+      }
+    };
+
+    window.addEventListener("blur", activateShield);
+    window.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      setNativeSecureScreen(false);
+      window.removeEventListener("blur", activateShield);
+      window.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [viewOnceViewer]);
+
   useEffect(() => {
     return () => {
+      if (pendingBatchRef.current) {
+        pendingBatchRef.current.items.forEach((item) => {
+          try {
+            URL.revokeObjectURL(item.previewObjectUrl);
+          } catch {
+            // Ignore
+          }
+        });
+      }
       if (audioPlayerRef.current) {
         audioPlayerRef.current.pause();
         audioPlayerRef.current = null;
@@ -501,10 +725,10 @@ export function ChatRoom({
   const searchMatches = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return [];
-    return messages
+    return visibleMessages
       .filter((m) => m.text && m.text.toLowerCase().includes(q))
       .map((m) => m.id);
-  }, [messages, searchQuery]);
+  }, [visibleMessages, searchQuery]);
 
   useEffect(() => {
     setSearchMatchIdx(0);
@@ -580,11 +804,11 @@ export function ChatRoom({
   const buildReplySnippet = (m: Message): string => {
     if (m.type === "text") return m.text.slice(0, 90);
     if (m.type === "voice") return m.text || t.chatRoom.voiceMessage;
-    if (m.type === "image") return m.fileName || "Photo";
-    if (m.type === "video") return m.fileName || "Video";
-    if (m.type === "file") return m.fileName || "Document";
+    if (m.type === "image") return m.fileName || t.chatRoom.photoLabel;
+    if (m.type === "video") return m.fileName || t.chatRoom.videoLabel;
+    if (m.type === "file") return m.fileName || t.chatRoom.documentLabel;
     if (m.type === "location") return m.location?.label || t.chatRoom.sharedLocationLabel;
-    if (m.type === "contact") return m.sharedContact?.name || "Contact";
+    if (m.type === "contact") return m.sharedContact?.name || t.chatRoom.contactLabel;
     return m.text || "";
   };
 
@@ -624,13 +848,19 @@ export function ChatRoom({
     return "";
   };
 
-  const ensureMediaDataUrl = async (m: Message): Promise<string> => {
-    const existing = getMediaDataUrl(m);
-    if (existing) {
-      markMediaDownloadedOnDevice(m.id);
-      return existing;
+  const ensureMediaDataUrl = async (
+    m: Message,
+    options?: { skipCache?: boolean }
+  ): Promise<string> => {
+    const skipCache = Boolean(options?.skipCache || m.viewOnce);
+    if (!skipCache) {
+      const existing = getMediaDataUrl(m);
+      if (existing) {
+        markMediaDownloadedOnDevice(m.id);
+        return existing;
+      }
     }
-    if (m.mediaExpired || expiredMediaIds[m.id]) {
+    if (m.mediaExpired || expiredMediaIds[m.id] || m.viewOnceViewed || consumedViewOnceIds[m.id]) {
       throw new Error(t.chatRoom.mediaExpired);
     }
     if (inFlightMediaRef.current[m.id]) {
@@ -643,9 +873,11 @@ export function ChatRoom({
       const mime =
         res.mediaMimeType || m.mediaMimeType || (m.type === "video" ? "video/mp4" : "image/jpeg");
       const dataUrl = `data:${mime};base64,${res.mediaBase64}`;
-      sessionMediaCache.set(m.id, dataUrl);
-      markMediaDownloadedOnDevice(m.id);
-      setDownloadedMedia((prev) => ({ ...prev, [m.id]: dataUrl }));
+      if (!skipCache) {
+        sessionMediaCache.set(m.id, dataUrl);
+        markMediaDownloadedOnDevice(m.id);
+        setDownloadedMedia((prev) => ({ ...prev, [m.id]: dataUrl }));
+      }
       return dataUrl;
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : "";
@@ -663,11 +895,50 @@ export function ChatRoom({
     }
   };
 
+  const handleOpenViewOnceMessage = async (msg: Message) => {
+    if (
+      msg.senderId === currentUser.id ||
+      msg.viewOnceViewed ||
+      consumedViewOnceIds[msg.id] ||
+      msg.mediaExpired ||
+      expiredMediaIds[msg.id]
+    ) {
+      return;
+    }
+    try {
+      const src = await ensureMediaDataUrl(msg, { skipCache: true });
+      if (!src) return;
+      setConsumedViewOnceIds((prev) => ({ ...prev, [msg.id]: true }));
+      sessionMediaCache.delete(msg.id);
+      setDownloadedMedia((prev) => {
+        if (!prev[msg.id]) return prev;
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+      setViewOnceViewer({
+        msg,
+        src,
+        kind: msg.type === "video" ? "video" : "image",
+      });
+      void dbService.consumeViewOnceMedia(token, msg.id);
+    } catch (err: unknown) {
+      setConsumedViewOnceIds((prev) => ({ ...prev, [msg.id]: true }));
+      setComposerError(err instanceof Error ? err.message : t.chatRoom.viewOnceOpened);
+    }
+  };
+
+  const handleCloseViewOnceViewer = () => {
+    setViewOnceShielded(false);
+    setViewOnceViewer(null);
+  };
+
   // Load sent/cached media, or auto-download incoming media when Weak Network Mode is off and Auto-Download allows it
   useEffect(() => {
     const allowIncomingAuto = shouldAutoDownloadMedia(lowDataMode, autoDownloadMedia);
     for (const m of messages) {
       if (m.type !== "image" && m.type !== "video") continue;
+      if (m.viewOnce) continue; // Never auto-download or cache View Once media
       if (m.mediaExpired || expiredMediaIds[m.id]) continue;
       if (downloadedMedia[m.id]) continue;
 
@@ -814,7 +1085,7 @@ export function ChatRoom({
           type: "file",
           mediaBase64: forwardMsg.mediaBase64,
           mediaMimeType: forwardMsg.mediaMimeType || "application/octet-stream",
-          fileName: forwardMsg.fileName || "Document",
+          fileName: forwardMsg.fileName || t.chatRoom.documentLabel,
           fileSize: forwardMsg.fileSize || 0,
           text: forwardMsg.text,
           forwarded: true,
@@ -831,7 +1102,7 @@ export function ChatRoom({
         saved = await dbService.sendTextMessage(
           token,
           targetPeerId,
-          forwardMsg.text || "Message",
+          forwardMsg.text || t.chatRoom.messageLabel,
           { forwarded: true }
         );
       }
@@ -1039,18 +1310,21 @@ export function ChatRoom({
         pendingVoice.base64,
         pendingVoice.mimeType,
         targetLang,
-        true
+        true,
+        voiceGender
       );
-      const outBase64 = result.translatedAudioBase64 || pendingVoice.base64;
-      const outMime = result.translatedAudioBase64
-        ? result.translatedAudioMimeType || "audio/wav"
-        : pendingVoice.mimeType;
-      const caption = result.translatedText || result.transcript || "";
+      if (!result.translatedAudioBase64) {
+        throw new Error(
+          result.translatedText && !result.transcript
+            ? result.translatedText
+            : t.chatRoom.translationError
+        );
+      }
       await dispatchVoiceMessage(
-        outBase64,
-        outMime,
+        result.translatedAudioBase64,
+        result.translatedAudioMimeType || "audio/wav",
         pendingVoice.durationSec,
-        caption
+        ""
       );
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.chatRoom.translationError);
@@ -1059,99 +1333,269 @@ export function ChatRoom({
     }
   };
 
-  const runCompressionForPending = async (
+  const runCompressionForBatchItem = async (
+    itemId: string,
     file: File,
     kind: "image" | "video",
     quality: MediaQuality
   ) => {
-    setPendingMedia((prev) =>
-      prev ? { ...prev, selectedQuality: quality, compressing: true, progressPct: 5, error: undefined } : prev
-    );
+    setPendingBatch((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        items: prev.items.map((it) =>
+          it.id === itemId
+            ? { ...it, compressing: true, progressPct: 5, error: undefined }
+            : it
+        ),
+      };
+    });
     try {
       const compressed =
         kind === "image"
           ? await compressImage(file, quality)
           : await compressVideo(file, quality, (pct) => {
-              setPendingMedia((prev) => (prev ? { ...prev, progressPct: pct } : prev));
+              setPendingBatch((prev) => {
+                if (!prev) return prev;
+                return {
+                  ...prev,
+                  items: prev.items.map((it) =>
+                    it.id === itemId ? { ...it, progressPct: pct } : it
+                  ),
+                };
+              });
             });
 
-      setPendingMedia((prev) => {
-        if (!prev || prev.file !== file) return prev;
+      setPendingBatch((prev) => {
+        if (!prev) return prev;
         return {
           ...prev,
-          compressing: false,
-          progressPct: 100,
-          variants: { ...prev.variants, [quality]: compressed },
+          items: prev.items.map((it) =>
+            it.id === itemId
+              ? {
+                  ...it,
+                  compressing: false,
+                  progressPct: 100,
+                  variants: { ...it.variants, [quality]: compressed },
+                }
+              : it
+          ),
         };
       });
     } catch (err: unknown) {
       const errMsg = err instanceof Error ? err.message : t.errors.generic;
-      setPendingMedia((prev) =>
-        prev ? { ...prev, compressing: false, error: errMsg } : prev
-      );
+      setPendingBatch((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          items: prev.items.map((it) =>
+            it.id === itemId ? { ...it, compressing: false, error: errMsg } : it
+          ),
+        };
+      });
     }
   };
 
-  const openPendingMediaPicker = (file: File, kind: "image" | "video") => {
+  const buildPendingItems = (
+    files: File[],
+    forcedKind?: "image" | "video"
+  ): PendingMediaItem[] => {
+    const items: PendingMediaItem[] = [];
+    for (const file of files) {
+      const mime = file.type || "";
+      const kind: "image" | "video" | null =
+        forcedKind ||
+        (mime.startsWith("video/")
+          ? "video"
+          : mime.startsWith("image/")
+            ? "image"
+            : null);
+      if (!kind) continue;
+      items.push({
+        id: `pm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        kind,
+        file,
+        fileName:
+          file.name || `${kind}_${Date.now()}.${kind === "image" ? "jpg" : "mp4"}`,
+        originalSize: file.size,
+        previewObjectUrl: URL.createObjectURL(file),
+        compressing: true,
+        progressPct: 0,
+        variants: {},
+      });
+    }
+    return items;
+  };
+
+  const openPendingMediaPicker = (
+    filesInput: File | File[],
+    forcedKind?: "image" | "video",
+    append = false
+  ) => {
+    const rawFiles = Array.isArray(filesInput) ? filesInput : [filesInput];
+    const newItems = buildPendingItems(rawFiles, forcedKind).slice(0, 20);
+    if (newItems.length === 0) return;
+
     setComposerError("");
     setTrayMode("none");
-    setPendingMedia({
-      kind,
-      file,
-      fileName: file.name || `${kind}_${Date.now()}.${kind === "image" ? "jpg" : "mp4"}`,
-      originalSize: file.size,
-      selectedQuality: "normal", // Normal is default
-      caption: "",
-      compressing: true,
-      progressPct: 0,
-      variants: {},
-    });
-    runCompressionForPending(file, kind, "normal");
-  };
 
-  const handleSelectMediaQuality = (quality: MediaQuality) => {
-    if (!pendingMedia) return;
-    if (pendingMedia.variants[quality]) {
-      setPendingMedia((prev) =>
-        prev ? { ...prev, selectedQuality: quality, error: undefined } : prev
+    if (append && pendingBatchRef.current) {
+      const currQuality = pendingBatchRef.current.selectedQuality;
+      const startLen = pendingBatchRef.current.items.length;
+      const room = Math.max(0, 20 - startLen);
+      const limited = newItems.slice(0, room);
+      if (limited.length === 0) {
+        newItems.forEach((it) => URL.revokeObjectURL(it.previewObjectUrl));
+        return;
+      }
+      setPendingBatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: [...prev.items, ...limited],
+              activeIdx: prev.items.length,
+            }
+          : prev
       );
+      for (const item of limited) {
+        void runCompressionForBatchItem(item.id, item.file, item.kind, currQuality);
+      }
       return;
     }
-    runCompressionForPending(pendingMedia.file, pendingMedia.kind, quality);
+
+    if (pendingBatchRef.current) {
+      pendingBatchRef.current.items.forEach((it) => {
+        try {
+          URL.revokeObjectURL(it.previewObjectUrl);
+        } catch {
+          // Ignore
+        }
+      });
+    }
+
+    setPendingBatch({
+      items: newItems,
+      activeIdx: 0,
+      selectedQuality: "normal", // Default: low MB normal quality
+      viewOnce: false,
+      caption: "",
+    });
+    for (const item of newItems) {
+      void runCompressionForBatchItem(item.id, item.file, item.kind, "normal");
+    }
   };
 
-  const handleSendPendingMedia = async () => {
-    if (!pendingMedia || pendingMedia.compressing || sending) return;
-    const variant = pendingMedia.variants[pendingMedia.selectedQuality];
-    if (!variant) return;
+  const handleClosePendingBatch = () => {
+    if (pendingBatchRef.current) {
+      pendingBatchRef.current.items.forEach((it) => {
+        try {
+          URL.revokeObjectURL(it.previewObjectUrl);
+        } catch {
+          // Ignore
+        }
+      });
+    }
+    setPendingBatch(null);
+  };
+
+  const handleToggleBatchHd = () => {
+    const curr = pendingBatchRef.current;
+    if (!curr) return;
+    const nextQuality: MediaQuality = curr.selectedQuality === "hd" ? "normal" : "hd";
+    setPendingBatch((prev) =>
+      prev ? { ...prev, selectedQuality: nextQuality } : prev
+    );
+    for (const item of curr.items) {
+      if (!item.variants[nextQuality]) {
+        void runCompressionForBatchItem(item.id, item.file, item.kind, nextQuality);
+      }
+    }
+  };
+
+  const handleToggleBatchViewOnce = () => {
+    setPendingBatch((prev) => {
+      if (!prev) return prev;
+      const next = !prev.viewOnce;
+      if (next) {
+        showToast(t.chatRoom.viewOnceSentHint);
+      }
+      return { ...prev, viewOnce: next };
+    });
+  };
+
+  const handleRemoveBatchItem = (idx: number) => {
+    const curr = pendingBatchRef.current;
+    if (!curr) return;
+    const target = curr.items[idx];
+    if (target) {
+      try {
+        URL.revokeObjectURL(target.previewObjectUrl);
+      } catch {
+        // Ignore
+      }
+    }
+    const remaining = curr.items.filter((_, i) => i !== idx);
+    if (remaining.length === 0) {
+      setPendingBatch(null);
+      return;
+    }
+    const nextIdx = Math.min(curr.activeIdx, remaining.length - 1);
+    setPendingBatch((prev) =>
+      prev ? { ...prev, items: remaining, activeIdx: nextIdx } : prev
+    );
+  };
+
+  const handleSendPendingBatch = async () => {
+    const curr = pendingBatchRef.current;
+    if (!curr || sending) return;
+    const quality = curr.selectedQuality;
+    const isAnyCompressing = curr.items.some((it) => it.compressing && !it.variants[quality]);
+    if (isAnyCompressing) return;
 
     const activeReply = replyTo || undefined;
-    const caption = pendingMedia.caption.trim();
-    const outFileName =
-      pendingMedia.kind === "image"
-        ? pendingMedia.fileName.replace(/\.[^.]+$/, "") + ".jpg"
-        : pendingMedia.fileName;
+    const caption = curr.caption.trim();
+    const isViewOnce = curr.viewOnce;
 
     setSending(true);
     setComposerError("");
     try {
-      const saved = await dbService.sendMediaMessage(token, peer.id, {
-        type: pendingMedia.kind,
-        mediaBase64: variant.base64,
-        mediaMimeType: variant.mimeType,
-        mediaQuality: pendingMedia.selectedQuality,
-        fileName: outFileName,
-        fileSize: variant.sizeBytes,
-        text: caption,
-        replyTo: activeReply,
-      });
-      // Cache compressed preview persistently for sender; recipient still sees Auto-Download OFF
-      sessionMediaCache.set(saved.id, variant.dataUrl);
-      markMediaDownloadedOnDevice(saved.id);
-      setDownloadedMedia((prev) => ({ ...prev, [saved.id]: variant.dataUrl }));
-      setPendingMedia(null);
+      const itemsToSend = [...curr.items];
+      for (let i = 0; i < itemsToSend.length; i++) {
+        const item = itemsToSend[i];
+        const variant =
+          item.variants[quality] ||
+          item.variants.normal ||
+          (item.kind === "image"
+            ? await compressImage(item.file, quality)
+            : await compressVideo(item.file, quality));
+
+        const outFileName =
+          item.kind === "image"
+            ? item.fileName.replace(/\.[^.]+$/, "") + ".jpg"
+            : item.fileName;
+
+        const saved = await dbService.sendMediaMessage(token, peer.id, {
+          type: item.kind,
+          mediaBase64: variant.base64,
+          mediaMimeType: variant.mimeType,
+          mediaQuality: quality,
+          viewOnce: isViewOnce,
+          fileName: outFileName,
+          fileSize: variant.sizeBytes,
+          text: !isViewOnce && i === 0 ? caption : "",
+          replyTo: i === 0 ? activeReply : undefined,
+        });
+
+        if (!isViewOnce) {
+          sessionMediaCache.set(saved.id, variant.dataUrl);
+          markMediaDownloadedOnDevice(saved.id);
+          setDownloadedMedia((prev) => ({ ...prev, [saved.id]: variant.dataUrl }));
+        }
+        onMessageSent(saved);
+      }
+
+      handleClosePendingBatch();
       setReplyTo(null);
-      onMessageSent(saved);
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.errors.generic);
     } finally {
@@ -1159,31 +1603,35 @@ export function ChatRoom({
     }
   };
 
-  const sendPickedFile = async (
-    file: File,
+  const sendPickedFiles = async (
+    files: File[],
     forcedType?: "image" | "video" | "file" | "voice"
   ) => {
+    if (!files || files.length === 0) return;
     setComposerError("");
+
+    const mediaFiles = files.filter((f) => {
+      const mime = f.type || "";
+      return (
+        forcedType === "image" ||
+        forcedType === "video" ||
+        (!forcedType && (mime.startsWith("image/") || mime.startsWith("video/")))
+      );
+    });
+
+    if (mediaFiles.length > 0) {
+      openPendingMediaPicker(
+        mediaFiles,
+        forcedType === "image" || forcedType === "video" ? forcedType : undefined
+      );
+      return;
+    }
+
+    const file = files[0];
     const mime = file.type || "application/octet-stream";
 
-    if (
-      forcedType === "image" ||
-      (!forcedType && mime.startsWith("image/"))
-    ) {
-      openPendingMediaPicker(file, "image");
-      return;
-    }
-
-    if (
-      forcedType === "video" ||
-      (!forcedType && mime.startsWith("video/"))
-    ) {
-      openPendingMediaPicker(file, "video");
-      return;
-    }
-
     if (file.size > 4_800_000) {
-      setComposerError("File must be under 4.8 MB.");
+      setComposerError(t.chatRoom.fileSizeLimitError);
       return;
     }
     const reader = new FileReader();
@@ -1246,7 +1694,7 @@ export function ChatRoom({
           type: "image/jpeg",
         });
         setCameraModalOpen(false);
-        openPendingMediaPicker(capturedFile, "image");
+        openPendingMediaPicker([capturedFile], "image");
       },
       "image/jpeg",
       0.92
@@ -1319,7 +1767,7 @@ export function ChatRoom({
       const recent = messages
         .filter((m) => m.type === "text" && m.text)
         .slice(-5)
-        .map((m) => `${m.senderId === currentUser.id ? "Me" : peer.name}: ${m.text}`);
+        .map((m) => `${m.senderId === currentUser.id ? t.chatRoom.meLabel : peer.name}: ${m.text}`);
       const res = await dbService.askSurAi(token, prompt, language, recent);
       setSurAiReply(res.reply);
     } catch (err: unknown) {
@@ -1448,11 +1896,24 @@ export function ChatRoom({
   useBackHandler(addMembersOpen, () => setAddMembersOpen(false), 50);
   useBackHandler(wallpaperOpen, () => setWallpaperOpen(false), 50);
   useBackHandler(clearConfirmOpen, () => setClearConfirmOpen(false), 50);
+  useBackHandler(
+    privacyChatModalOpen,
+    () => setPrivacyChatModalOpen(false),
+    50
+  );
+  useBackHandler(reportConfirmOpen, () => setReportConfirmOpen(false), 50);
+  useBackHandler(blockConfirmOpen, () => setBlockConfirmOpen(false), 50);
+  useBackHandler(
+    deleteContactConfirmOpen,
+    () => setDeleteContactConfirmOpen(false),
+    50
+  );
   useBackHandler(contactPickerOpen, () => setContactPickerOpen(false), 50);
   useBackHandler(Boolean(contextMenuMsg), () => setContextMenuMsg(null), 50);
   useBackHandler(Boolean(forwardMsg), () => setForwardMsg(null), 50);
   useBackHandler(cameraModalOpen, () => setCameraModalOpen(false), 60);
-  useBackHandler(Boolean(pendingMedia), () => setPendingMedia(null), 60);
+  useBackHandler(Boolean(pendingBatch), handleClosePendingBatch, 60);
+  useBackHandler(Boolean(viewOnceViewer), handleCloseViewOnceViewer, 65);
   useBackHandler(
     Boolean(lightboxMedia),
     () => {
@@ -1508,7 +1969,7 @@ export function ChatRoom({
   const handleListenTranslatedText = async (msgId: string) => {
     const tr = textTranslations[msgId];
     if (!tr || !tr.translatedText) return;
-    if (tr.audioBase64) {
+    if (tr.audioBase64 && tr.voiceGender === voiceGender) {
       playBase64Audio(`tts_${msgId}`, tr.audioBase64, tr.audioMimeType || "audio/wav");
       return;
     }
@@ -1518,12 +1979,18 @@ export function ChatRoom({
     }));
     try {
       const targetLang = tr.targetLanguage || translateTarget;
-      const audio = await dbService.speakText(token, tr.translatedText, targetLang);
+      const audio = await dbService.speakText(
+        token,
+        tr.translatedText,
+        targetLang,
+        voiceGender
+      );
       setTextTranslations((prev) => ({
         ...prev,
         [msgId]: {
           ...prev[msgId],
           audioLoading: false,
+          voiceGender,
           audioBase64: audio.audioBase64,
           audioMimeType: audio.mimeType,
         },
@@ -1542,33 +2009,56 @@ export function ChatRoom({
   };
 
   const handleTranslateVoice = async (msg: Message) => {
-    if (!msg.audioBase64) return;
     const existing = voiceTranslations[msg.id];
     if (
       existing &&
-      existing.result &&
-      existing.targetLanguage === translateTarget
+      existing.result?.translatedAudioBase64 &&
+      existing.targetLanguage === translateTarget &&
+      existing.voiceGender === voiceGender
     ) {
-      setVoiceTranslations((prev) => ({
-        ...prev,
-        [msg.id]: { ...existing, visible: !existing.visible },
-      }));
+      playBase64Audio(
+        `voice_tr_${msg.id}`,
+        existing.result.translatedAudioBase64,
+        existing.result.translatedAudioMimeType || "audio/wav"
+      );
       return;
     }
 
+    if (!msg.audioBase64 && !msg.audioUrl) return;
+
     setVoiceTranslations((prev) => ({
       ...prev,
-      [msg.id]: { loading: true, visible: true, targetLanguage: translateTarget },
+      [msg.id]: {
+        loading: true,
+        visible: true,
+        targetLanguage: translateTarget,
+        voiceGender,
+      },
     }));
 
     try {
+      let audioBase64 = msg.audioBase64 || "";
+      if (!audioBase64 && msg.audioUrl) {
+        audioBase64 = await dbService.fetchVoiceAudioBase64(msg.audioUrl);
+      }
+      if (!audioBase64) {
+        throw new Error(t.chatRoom.translationError);
+      }
       const result = await dbService.translateVoice(
         token,
-        msg.audioBase64,
+        audioBase64,
         msg.audioMimeType || "audio/webm",
         translateTarget,
-        true
+        true,
+        voiceGender
       );
+      if (!result.translatedAudioBase64) {
+        throw new Error(
+          result.translatedText && !result.transcript
+            ? result.translatedText
+            : t.chatRoom.translationError
+        );
+      }
       setVoiceTranslations((prev) => ({
         ...prev,
         [msg.id]: {
@@ -1576,21 +2066,22 @@ export function ChatRoom({
           visible: true,
           result,
           targetLanguage: translateTarget,
+          voiceGender,
         },
       }));
-      if (result.translatedAudioBase64) {
-        playBase64Audio(
-          `voice_tr_${msg.id}`,
-          result.translatedAudioBase64,
-          result.translatedAudioMimeType || "audio/wav"
-        );
-      }
+      playBase64Audio(
+        `voice_tr_${msg.id}`,
+        result.translatedAudioBase64,
+        result.translatedAudioMimeType || "audio/wav"
+      );
     } catch (err: unknown) {
       setVoiceTranslations((prev) => ({
         ...prev,
         [msg.id]: {
           loading: false,
           visible: true,
+          targetLanguage: translateTarget,
+          voiceGender,
           error: err instanceof Error ? err.message : t.chatRoom.translationError,
         },
       }));
@@ -1612,14 +2103,46 @@ export function ChatRoom({
     }
   };
 
-  const togglePrivacyChat = async () => {
-    setMenuOpen(false);
-    const nextPrivacy = isPrivacyChat
-      ? privacyIds.filter((id) => id !== peer.id)
-      : [...privacyIds, peer.id];
+  const setPrivacyChatEnabled = async (enable: boolean) => {
+    setMenuActionLoading(true);
+    const nextPrivacy = enable
+      ? Array.from(new Set([...privacyIds, peer.id]))
+      : privacyIds.filter((id) => id !== peer.id);
+    const nextTimers: Record<string, AutoDeleteDuration> = enable
+      ? autoDeleteTimers
+      : { ...autoDeleteTimers, [peer.id]: "off" };
     try {
       const updated = await authService.updatePreferences(token, {
         privacyConversationIds: nextPrivacy,
+        ...(enable ? {} : { autoDeleteTimers: nextTimers }),
+      });
+      onUserUpdated(updated);
+      if (!enable) {
+        setPrivacyChatModalOpen(false);
+      }
+    } catch {
+      // Ignore
+    } finally {
+      setMenuActionLoading(false);
+    }
+  };
+
+  const handleOpenPrivacyChatModal = () => {
+    setMenuOpen(false);
+    setPrivacyChatModalOpen(true);
+    if (!isPrivacyChat) {
+      void setPrivacyChatEnabled(true);
+    }
+  };
+
+  const togglePinConversation = async () => {
+    setMenuOpen(false);
+    const nextPinned = isPinned
+      ? pinnedIds.filter((id) => id !== peer.id)
+      : [peer.id, ...pinnedIds.filter((id) => id !== peer.id)];
+    try {
+      const updated = await authService.updatePreferences(token, {
+        pinnedConversationIds: nextPinned,
       });
       onUserUpdated(updated);
     } catch {
@@ -1627,14 +2150,102 @@ export function ChatRoom({
     }
   };
 
-  const handleChangeWallpaper = async (bg: ChatBackgroundId) => {
+  const handleSetAutoDelete = async (duration: AutoDeleteDuration) => {
+    setMenuActionLoading(true);
+    try {
+      const nextPrivacy = Array.from(new Set([...privacyIds, peer.id]));
+      const nextTimers: Record<string, AutoDeleteDuration> = {
+        ...autoDeleteTimers,
+        [peer.id]: duration,
+      };
+      const updated = await authService.updatePreferences(token, {
+        privacyConversationIds: nextPrivacy,
+        autoDeleteTimers: nextTimers,
+      });
+      onUserUpdated(updated);
+      setAutoDeleteNow(Date.now());
+      if (duration !== "off") {
+        await dbService.purgeAutoDeletedMessages(token, peer.id, duration);
+      }
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setMenuActionLoading(false);
+    }
+  };
+
+  const handleConfirmReport = async () => {
+    setMenuActionLoading(true);
+    try {
+      await dbService.reportUser(token, peer.id, "chat_3dot_report");
+      setReportConfirmOpen(false);
+      showToast(t.chatRoom.reportSuccessToast);
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setMenuActionLoading(false);
+    }
+  };
+
+  const handleConfirmToggleBlock = async () => {
+    setMenuActionLoading(true);
+    try {
+      if (isBlockedPeer) {
+        await dbService.unblockUser(token, peer.id);
+        setIsBlockedPeer(false);
+        showToast(t.chatRoom.unblockedNoticeToast);
+      } else {
+        await dbService.blockUser(token, peer.id);
+        setIsBlockedPeer(true);
+        showToast(t.chatRoom.blockedNoticeToast);
+      }
+      setBlockConfirmOpen(false);
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setMenuActionLoading(false);
+    }
+  };
+
+  const handleConfirmDeleteContact = async () => {
+    setMenuActionLoading(true);
+    try {
+      await dbService.deleteContact(token, peer.id);
+      setDeleteContactConfirmOpen(false);
+      onContactDeleted?.(peer.id);
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setMenuActionLoading(false);
+    }
+  };
+
+  const handleChangeWallpaper = async (
+    bg: ChatBackgroundId,
+    extraName?: string
+  ) => {
     try {
       const updated = await authService.updatePreferences(token, {
         chatBackground: bg,
+        ...(extraName ? { customWallpaperName: extraName } : {}),
       });
       onUserUpdated(updated);
     } catch {
       // Ignore
+    }
+  };
+
+  const handlePickChatGalleryWallpaper = async (file?: File) => {
+    if (!file) return;
+    setWallpaperError("");
+    try {
+      const saved = await saveCustomWallpaper(file);
+      setCustomWallpaperUrl(saved.url);
+      setCustomWallpaperName(saved.fileName);
+      await handleChangeWallpaper("custom", saved.fileName);
+      setWallpaperOpen(false);
+    } catch {
+      setWallpaperError(t.profilePage.sections.customWallpaperError);
     }
   };
 
@@ -1680,30 +2291,31 @@ export function ChatRoom({
     }
   };
 
-  // Media viewer collections
+  // Media viewer collections (strictly excludes View Once media)
   const albumMessages = useMemo(
     () =>
-      messages.filter(
+      visibleMessages.filter(
         (m) =>
           (m.type === "image" || m.type === "video") &&
+          !m.viewOnce &&
           !m.mediaExpired &&
           !expiredMediaIds[m.id] &&
           Boolean(downloadedMedia[m.id] || m.mediaBase64 || m.hasMedia)
       ),
-    [messages, downloadedMedia, expiredMediaIds]
+    [visibleMessages, downloadedMedia, expiredMediaIds]
   );
   const voiceMessages = useMemo(
-    () => messages.filter((m) => m.type === "voice" && m.audioBase64),
-    [messages]
+    () => visibleMessages.filter((m) => m.type === "voice" && m.audioBase64),
+    [visibleMessages]
   );
   const fileMessages = useMemo(
-    () => messages.filter((m) => m.type === "file" && m.mediaBase64),
-    [messages]
+    () => visibleMessages.filter((m) => m.type === "file" && m.mediaBase64),
+    [visibleMessages]
   );
   const linkItems = useMemo(() => {
     const items: Array<{ id: string; url: string; createdAt: number }> = [];
     const regex = /https?:\/\/[^\s]+/gi;
-    for (const m of messages) {
+    for (const m of visibleMessages) {
       if (!m.text) continue;
       const matches = m.text.match(regex);
       if (matches) {
@@ -1713,7 +2325,7 @@ export function ChatRoom({
       }
     }
     return items;
-  }, [messages]);
+  }, [visibleMessages]);
 
   const directContacts = useMemo(
     () => contacts.filter((c) => !c.isGroup && c.user.id !== peer.id).map((c) => c.user),
@@ -1735,24 +2347,53 @@ export function ChatRoom({
       label: sendLabelMap[code],
     }));
 
-  const bgClass = CHAT_BG_CLASSES[chatBackground] || CHAT_BG_CLASSES.default;
+  const wallpaper = getWallpaperDisplayStyle(chatBackground, customWallpaperUrl);
   const fontClass = CHAT_FONT_CLASSES[chatFontSize] || CHAT_FONT_CLASSES.medium;
 
+  const autoDeleteLabelText =
+    autoDeleteMode === "24h"
+      ? t.chatRoom.autoDelete24h
+      : autoDeleteMode === "7d"
+        ? t.chatRoom.autoDelete7d
+        : autoDeleteMode === "30d"
+          ? t.chatRoom.autoDelete30d
+          : t.chatRoom.autoDeleteOff;
+
   const statusText = isGroup
-    ? peer.status
+    ? (() => {
+        const m = peer.status.trim().match(/^(\d+)\s+members$/i);
+        return m ? `${m[1]} ${t.chats.membersCountLabel}` : peer.status;
+      })()
     : peer.online
       ? t.chats.online
       : formatLastSeen(peer.lastSeenAt, locale, t.chatRoom.lastSeenPrefix, t.chats.offline);
 
   return (
-    <div className={`relative flex flex-col h-full ${bgClass}`}>
-      {/* Modern SUR Blue Header: Back | Photo + Name & Online/Last Seen | Audio Call -> Video Call -> 3-Dots */}
-      <header className="relative z-30 h-[60px] px-2.5 sm:px-4 bg-[#167BE0] text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs">
+    <div
+      className={`relative flex flex-col h-full transition-colors duration-200 ${
+        isPrivacyChat ? "bg-[#181C24] text-slate-100" : wallpaper.extraClass
+      }`}
+      style={isPrivacyChat ? undefined : wallpaper.style}
+    >
+      {!isPrivacyChat && wallpaper.hasCustomPhoto && (
+        <div
+          className="pointer-events-none absolute inset-0 bg-slate-950/15 z-0"
+          aria-hidden="true"
+        />
+      )}
+      {/* Header: SUR Blue or Soft Dark Charcoal in Privacy Chat */}
+      <header
+        className={`relative z-30 h-[60px] px-2.5 sm:px-4 text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs transition-colors ${
+          isPrivacyChat
+            ? "bg-[#11151C] border-b border-slate-800/80"
+            : "bg-[#167BE0]"
+        }`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            aria-label="Back"
+            aria-label={t.profilePage.sections.backLabel}
             className="min-h-[42px] min-w-[38px] flex items-center justify-center rounded-full hover:bg-white/15 active:scale-95 transition-all shrink-0"
           >
             <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
@@ -1771,14 +2412,24 @@ export function ChatRoom({
               <h2 className="font-display font-bold text-[15.5px] text-white truncate">
                 {peer.name}
               </h2>
+              {isPinned && (
+                <Pin className="w-3.5 h-3.5 text-sky-200 shrink-0" aria-label={t.chatRoom.menuPin} />
+              )}
               {isPrivacyChat && (
                 <Lock className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-label={t.chatRoom.menuPrivacyChat} />
               )}
               {isMuted && (
-                <BellOff className="w-3.5 h-3.5 text-blue-200 shrink-0" aria-label={t.chatRoom.mutedNotice} />
+                <BellOff
+                  className={`w-3.5 h-3.5 shrink-0 ${isPrivacyChat ? "text-slate-300" : "text-blue-200"}`}
+                  aria-label={t.chatRoom.mutedNotice}
+                />
               )}
             </div>
-            <p className="text-[11.5px] text-blue-100 truncate flex items-center gap-1.5">
+            <p
+              className={`text-[11.5px] truncate flex items-center gap-1.5 ${
+                isPrivacyChat ? "text-slate-300" : "text-blue-100"
+              }`}
+            >
               {!isGroup && peer.online && (
                 <span className="w-2 h-2 rounded-full bg-[#2EE660] shrink-0" />
               )}
@@ -1810,7 +2461,7 @@ export function ChatRoom({
           <button
             type="button"
             onClick={() => setMenuOpen((v) => !v)}
-            aria-label="More options"
+            aria-label={t.chatRoom.moreOptionsAria}
             aria-expanded={menuOpen}
             className="w-9 h-10 rounded-full hover:bg-white/15 active:scale-95 text-white flex items-center justify-center transition-all"
           >
@@ -1826,16 +2477,24 @@ export function ChatRoom({
               onClick={() => setMenuOpen(false)}
               aria-hidden="true"
             />
-            <div className="absolute end-3 top-[58px] z-40 w-64 rounded-2xl bg-white text-slate-900 shadow-xl border border-slate-200/80 py-1.5 overflow-hidden">
+            <div
+              className={`absolute end-3 top-[58px] z-40 w-64 max-h-[calc(100vh-80px)] overflow-y-auto sur-scroll rounded-2xl shadow-xl border py-1.5 ${
+                isPrivacyChat
+                  ? "bg-[#202632] text-slate-100 border-slate-700/90"
+                  : "bg-white text-slate-900 border-slate-200/80"
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => {
                   setMenuOpen(false);
                   setSearchOpen(true);
                 }}
-                className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                  isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                }`}
               >
-                <Search className="w-4 h-4 text-[#167BE0]" />
+                <Search className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
                 <span>{t.chatRoom.menuSearch}</span>
               </button>
 
@@ -1846,9 +2505,11 @@ export function ChatRoom({
                   setMediaTab("album");
                   setMediaModalOpen(true);
                 }}
-                className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                  isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                }`}
               >
-                <Images className="w-4 h-4 text-[#167BE0]" />
+                <Images className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
                 <span>{t.chatRoom.menuMedia}</span>
               </button>
 
@@ -1860,28 +2521,58 @@ export function ChatRoom({
                   setNewGroupNameDraft("");
                   setAddMembersOpen(true);
                 }}
-                className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                  isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                }`}
               >
-                <UserPlus className="w-4 h-4 text-[#167BE0]" />
+                <UserPlus className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
                 <span>{t.chatRoom.menuAddMembers}</span>
               </button>
 
               <button
                 type="button"
+                onClick={togglePinConversation}
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-3 text-start ${
+                  isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Pin className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
+                  <span>{isPinned ? t.chatRoom.menuUnpin : t.chatRoom.menuPin}</span>
+                </span>
+                {isPinned && (
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                      isPrivacyChat ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-[#167BE0]"
+                    }`}
+                  >
+                    {t.profilePage.sections.onBadge}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 onClick={toggleMuteConversation}
-                className="w-full px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-3 hover:bg-slate-50 text-start"
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-3 text-start ${
+                  isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                }`}
               >
                 <span className="flex items-center gap-3">
                   {isMuted ? (
-                    <Bell className="w-4 h-4 text-[#167BE0]" />
+                    <Bell className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
                   ) : (
-                    <BellOff className="w-4 h-4 text-[#167BE0]" />
+                    <BellOff className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
                   )}
                   <span>{isMuted ? t.chatRoom.menuUnmute : t.chatRoom.menuMute}</span>
                 </span>
                 {isMuted && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-[#167BE0]">
-                    ON
+                  <span
+                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                      isPrivacyChat ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-[#167BE0]"
+                    }`}
+                  >
+                    {t.profilePage.sections.onBadge}
                   </span>
                 )}
               </button>
@@ -1892,24 +2583,30 @@ export function ChatRoom({
                   setMenuOpen(false);
                   setWallpaperOpen(true);
                 }}
-                className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                  isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                }`}
               >
-                <Palette className="w-4 h-4 text-[#167BE0]" />
+                <Palette className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
                 <span>{t.chatRoom.menuWallpaper}</span>
               </button>
 
               <button
                 type="button"
-                onClick={togglePrivacyChat}
-                className="w-full px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-3 hover:bg-slate-50 text-start"
+                onClick={handleOpenPrivacyChatModal}
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center justify-between gap-2 text-start ${
+                  isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                }`}
               >
-                <span className="flex items-center gap-3">
-                  <ShieldCheck className="w-4 h-4 text-[#167BE0]" />
-                  <span>{t.chatRoom.menuPrivacyChat}</span>
+                <span className="flex items-center gap-3 min-w-0">
+                  <ShieldCheck className={`w-4 h-4 shrink-0 ${isPrivacyChat ? "text-emerald-400" : "text-[#167BE0]"}`} />
+                  <span className="truncate">{t.chatRoom.menuPrivacyChat}</span>
                 </span>
                 {isPrivacyChat && (
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">
-                    ON
+                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
+                    {autoDeleteMode !== "off"
+                      ? `${t.profilePage.sections.onBadge} · ${autoDeleteLabelText}`
+                      : t.profilePage.sections.onBadge}
                   </span>
                 )}
               </button>
@@ -1920,50 +2617,76 @@ export function ChatRoom({
                   setMenuOpen(false);
                   setClearConfirmOpen(true);
                 }}
-                className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-rose-50 text-rose-600 text-start"
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                  isPrivacyChat
+                    ? "text-rose-400 hover:bg-rose-950/40"
+                    : "text-rose-600 hover:bg-rose-50"
+                }`}
               >
                 <Trash2 className="w-4 h-4" />
                 <span>{t.chatRoom.menuClearHistory}</span>
               </button>
 
-              <div className="my-1 border-t border-slate-100" />
+              {/* Bottom Moderation & Contact Section: Report -> Block -> Delete Contact */}
+              <div
+                className={`my-1 border-t ${
+                  isPrivacyChat ? "border-slate-700/80" : "border-slate-100"
+                }`}
+              />
 
-              {/* Compact Translation Language & Outbound Switcher */}
-              <div className="px-4 py-2 space-y-2">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-                  <span className="flex items-center gap-1.5">
-                    <Languages className="w-3.5 h-3.5 text-[#167BE0]" />
-                    <span>{t.chatRoom.translateTo}</span>
-                  </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setReportConfirmOpen(true);
+                }}
+                className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                  isPrivacyChat
+                    ? "text-amber-300 hover:bg-slate-700/50"
+                    : "text-amber-700 hover:bg-amber-50/70"
+                }`}
+              >
+                <Flag className="w-4 h-4" />
+                <span>{t.chatRoom.menuReport}</span>
+              </button>
+
+              {!isGroup && (
+                <>
                   <button
                     type="button"
-                    onClick={toggleOutboundTranslate}
-                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                      outboundTranslateEnabled
-                        ? "bg-blue-50 text-[#167BE0]"
-                        : "bg-slate-100 text-slate-500"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setBlockConfirmOpen(true);
+                    }}
+                    className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                      isPrivacyChat
+                        ? "text-rose-400 hover:bg-rose-950/40"
+                        : "text-rose-600 hover:bg-rose-50"
                     }`}
                   >
-                    {outboundTranslateEnabled ? "Auto ON" : "Auto OFF"}
+                    <Ban className="w-4 h-4" />
+                    <span>
+                      {isBlockedPeer ? t.chatRoom.menuUnblock : t.chatRoom.menuBlock}
+                    </span>
                   </button>
-                </div>
-                <div className="grid grid-cols-3 gap-1">
-                  {SUPPORTED_LANGUAGES.map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => setTranslateTarget(code)}
-                      className={`py-1 px-1.5 rounded-lg text-[11px] font-semibold truncate transition-colors ${
-                        translateTarget === code
-                          ? "bg-[#167BE0] text-white"
-                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                      }`}
-                    >
-                      {LANGUAGE_LABELS[code].native}
-                    </button>
-                  ))}
-                </div>
-              </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setDeleteContactConfirmOpen(true);
+                    }}
+                    className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                      isPrivacyChat
+                        ? "text-rose-400 hover:bg-rose-950/40"
+                        : "text-rose-600 hover:bg-rose-50"
+                    }`}
+                  >
+                    <UserMinus className="w-4 h-4" />
+                    <span>{t.chatRoom.menuDeleteContact}</span>
+                  </button>
+                </>
+              )}
             </div>
           </>
         )}
@@ -1971,7 +2694,13 @@ export function ChatRoom({
 
       {/* Inline Search Bar (when Search selected from 3-dot menu) */}
       {searchOpen && (
-        <div className="z-20 bg-white border-b border-slate-200 px-3 py-2 flex items-center gap-2 shrink-0">
+        <div
+          className={`z-20 border-b px-3 py-2 flex items-center gap-2 shrink-0 ${
+            isPrivacyChat
+              ? "bg-[#1D222D] border-slate-800 text-slate-100"
+              : "bg-white border-slate-200 text-slate-900"
+          }`}
+        >
           <Search className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             type="text"
@@ -1979,10 +2708,16 @@ export function ChatRoom({
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder={t.chatRoom.searchMessagesPlaceholder}
             autoFocus
-            className="flex-1 min-w-0 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none"
+            className={`flex-1 min-w-0 bg-transparent text-sm placeholder:text-slate-400 focus:outline-none ${
+              isPrivacyChat ? "text-slate-100" : "text-slate-900"
+            }`}
           />
           {searchQuery.trim() && (
-            <span className="text-xs text-slate-500 tabular-nums shrink-0">
+            <span
+              className={`text-xs tabular-nums shrink-0 ${
+                isPrivacyChat ? "text-slate-300" : "text-slate-500"
+              }`}
+            >
               {searchMatches.length > 0
                 ? `${searchMatchIdx + 1}/${searchMatches.length}`
                 : t.chatRoom.noSearchMatches}
@@ -1992,8 +2727,12 @@ export function ChatRoom({
             type="button"
             onClick={() => jumpToSearchMatch(-1)}
             disabled={searchMatches.length === 0}
-            className="p-1 rounded-lg hover:bg-slate-100 text-slate-600 disabled:opacity-40"
-            aria-label="Previous match"
+            className={`p-1 rounded-lg disabled:opacity-40 ${
+              isPrivacyChat
+                ? "hover:bg-slate-700/60 text-slate-300"
+                : "hover:bg-slate-100 text-slate-600"
+            }`}
+            aria-label={t.chatRoom.previousMatchAria}
           >
             <ChevronUp className="w-4 h-4" />
           </button>
@@ -2001,8 +2740,12 @@ export function ChatRoom({
             type="button"
             onClick={() => jumpToSearchMatch(1)}
             disabled={searchMatches.length === 0}
-            className="p-1 rounded-lg hover:bg-slate-100 text-slate-600 disabled:opacity-40"
-            aria-label="Next match"
+            className={`p-1 rounded-lg disabled:opacity-40 ${
+              isPrivacyChat
+                ? "hover:bg-slate-700/60 text-slate-300"
+                : "hover:bg-slate-100 text-slate-600"
+            }`}
+            aria-label={t.chatRoom.nextMatchAria}
           >
             <ChevronDown className="w-4 h-4" />
           </button>
@@ -2012,25 +2755,54 @@ export function ChatRoom({
               setSearchOpen(false);
               setSearchQuery("");
             }}
-            className="p-1 rounded-lg hover:bg-slate-100 text-slate-500"
-            aria-label="Close search"
+            className={`p-1 rounded-lg ${
+              isPrivacyChat
+                ? "hover:bg-slate-700/60 text-slate-300"
+                : "hover:bg-slate-100 text-slate-500"
+            }`}
+            aria-label={t.chatRoom.closeSearchAria}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Privacy Chat Active Banner */}
+      {/* Privacy Chat Active Banner (shows Auto-Delete timer if configured & opens Privacy Chat settings on tap) */}
       {isPrivacyChat && (
-        <div className="bg-emerald-50/95 border-b border-emerald-200/70 px-3 py-1.5 flex items-center justify-center gap-1.5 text-[11.5px] font-medium text-emerald-800 shrink-0">
-          <Lock className="w-3.5 h-3.5 text-emerald-600" />
+        <button
+          type="button"
+          onClick={() => setPrivacyChatModalOpen(true)}
+          className="relative z-20 w-full bg-[#202632]/95 hover:bg-[#252C3A] border-b border-slate-700/80 px-3 py-1.5 flex items-center justify-center gap-1.5 text-[11.5px] font-medium text-emerald-300 shrink-0 transition-colors"
+        >
+          <Lock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span>{t.chatRoom.privacyChatBanner}</span>
+          {autoDeleteMode !== "off" && (
+            <span className="inline-flex items-center gap-1 text-sky-300">
+              <span>·</span>
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>{autoDeleteLabelText}</span>
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Blocked Contact Banner */}
+      {isBlockedPeer && !isGroup && (
+        <div
+          className={`relative z-20 border-b px-3 py-1.5 flex items-center justify-center gap-2 text-[11.5px] font-medium shrink-0 ${
+            isPrivacyChat
+              ? "bg-rose-950/60 border-rose-800/70 text-rose-200"
+              : "bg-rose-50/95 border-rose-200 text-rose-700"
+          }`}
+        >
+          <Ban className="w-3.5 h-3.5 shrink-0" />
+          <span>{t.chatRoom.blockedBanner}</span>
         </div>
       )}
 
       {/* Scrollable Messages Area */}
-      <div className="flex-1 overflow-y-auto overflow-x-hidden sur-scroll px-3 sm:px-5 pt-4 pb-2 space-y-3">
-        {messages.map((msg) => {
+      <div className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden sur-scroll px-3 sm:px-5 pt-4 pb-2 space-y-3">
+        {visibleMessages.map((msg) => {
           const isMine = msg.senderId === currentUser.id;
           const isSearchHighlighted =
             searchOpen &&
@@ -2047,16 +2819,36 @@ export function ChatRoom({
                 }}
                 className="flex justify-center my-2"
               >
-                <div className="inline-flex items-center gap-2.5 px-4 py-2 rounded-full bg-white/95 border border-slate-200/80 shadow-[0_2px_10px_rgba(15,23,42,0.06)]">
-                  <span className="w-6 h-6 rounded-full bg-rose-50 border border-rose-200 text-rose-500 flex items-center justify-center shrink-0">
+                <div
+                  className={`inline-flex items-center gap-2.5 px-4 py-2 rounded-full border shadow-[0_2px_10px_rgba(15,23,42,0.06)] ${
+                    isPrivacyChat
+                      ? "bg-[#242B38] border-slate-700/80 text-slate-100"
+                      : "bg-white/95 border-slate-200/80 text-slate-800"
+                  }`}
+                >
+                  <span
+                    className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${
+                      isPrivacyChat
+                        ? "bg-rose-950/60 border-rose-700/60 text-rose-400"
+                        : "bg-rose-50 border-rose-200 text-rose-500"
+                    }`}
+                  >
                     <PhoneMissed className="w-3.5 h-3.5" />
                   </span>
-                  <span className="text-[13px] font-medium text-slate-800 whitespace-nowrap">
+                  <span
+                    className={`text-[13px] font-medium whitespace-nowrap ${
+                      isPrivacyChat ? "text-slate-100" : "text-slate-800"
+                    }`}
+                  >
                     {msg.callType === "video"
                       ? t.chatRoom.missedVideoCall
                       : t.chatRoom.missedAudioCall}
                   </span>
-                  <span className="text-[12px] text-slate-500 tabular-nums whitespace-nowrap ps-1">
+                  <span
+                    className={`text-[12px] tabular-nums whitespace-nowrap ps-1 ${
+                      isPrivacyChat ? "text-slate-400" : "text-slate-500"
+                    }`}
+                  >
                     {formatMissedCallTimestamp(msg.createdAt, locale)}
                   </span>
                 </div>
@@ -2066,11 +2858,16 @@ export function ChatRoom({
 
           const currentSwipeDx = swipeState?.id === msg.id ? swipeState.dx : 0;
 
-          // 2. VOICE MESSAGE ROUND TABLET PILL + SMALL TRANSCRIBED PILL BELOW
+          // 2. VOICE MESSAGE ROUND TABLET PILL + AUDIO-ONLY TRANSLATE PILL
           if (msg.type === "voice") {
             const voiceTr = voiceTranslations[msg.id];
             const isVoicePlaying = playingAudioId === `voice_${msg.id}`;
-            const hasTranscriptOrTr = Boolean(voiceTr?.visible || msg.text?.trim());
+            const isTranslatedPlaying = playingAudioId === `voice_tr_${msg.id}`;
+            const hasReadyTranslatedAudio = Boolean(
+              voiceTr?.result?.translatedAudioBase64 &&
+                voiceTr.targetLanguage === translateTarget &&
+                voiceTr.voiceGender === voiceGender
+            );
 
             return (
               <div
@@ -2108,14 +2905,26 @@ export function ChatRoom({
                   {(msg.forwarded || msg.replyTo) && (
                     <div className="mb-1 flex flex-col gap-1 max-w-[82%] sm:max-w-[68%]">
                       {msg.forwarded && (
-                        <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500 px-1">
-                          <Forward className="w-3 h-3" />
+                        <span
+                          className={`inline-flex items-center gap-1 text-[10.5px] font-medium border rounded-full px-2 py-0.5 shadow-2xs self-start ${
+                            isPrivacyChat
+                              ? "text-slate-200 bg-[#242B38] border-slate-700"
+                              : "text-slate-700 bg-white/90 border-slate-200/70"
+                          }`}
+                        >
+                          <Forward className={`w-3 h-3 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
                           <span>{t.chatRoom.forwardedLabel}</span>
                         </span>
                       )}
                       {msg.replyTo && (
-                        <div className="rounded-xl bg-white/90 border-s-3 border-[#167BE0] px-2.5 py-1 text-[11px] text-slate-700 shadow-xs">
-                          <span className="font-semibold text-[#167BE0] block">
+                        <div
+                          className={`rounded-xl border-s-3 px-2.5 py-1 text-[11px] shadow-xs ${
+                            isPrivacyChat
+                              ? "bg-[#242B38] border-sky-400 text-slate-200"
+                              : "bg-white/90 border-[#167BE0] text-slate-700"
+                          }`}
+                        >
+                          <span className={`font-semibold block ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
                             {msg.replyTo.senderName}
                           </span>
                           <span className="truncate block max-w-[200px]">
@@ -2130,9 +2939,11 @@ export function ChatRoom({
                   {msg.mediaExpired || expiredMediaIds[msg.id] ? (
                     <div
                       className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 flex items-center gap-2 border ${
-                        isMine
-                          ? "bg-[#DCEBFF]/70 border-[#C4DEFF] text-slate-600"
-                          : "bg-slate-100/90 border-slate-200 text-slate-600"
+                        isPrivacyChat
+                          ? "bg-[#242B38] border-slate-700 text-slate-300"
+                          : isMine
+                            ? "bg-[#DCEBFF]/70 border-[#C4DEFF] text-slate-600"
+                            : "bg-slate-100/90 border-slate-200 text-slate-600"
                       }`}
                     >
                       <Clock className="w-4 h-4 text-slate-400 shrink-0" />
@@ -2142,9 +2953,13 @@ export function ChatRoom({
                   <>
                   <div
                     className={`max-w-[85%] sm:max-w-[70%] rounded-full px-3 py-2 flex items-center gap-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.06)] transition-all ${
-                      isMine
-                        ? "bg-[#DCEBFF] text-slate-900 border border-[#C4DEFF]"
-                        : "bg-white text-slate-900 border border-slate-200/80"
+                      isPrivacyChat
+                        ? isMine
+                          ? "bg-[#1E3A5F] text-slate-100 border border-[#2B4E7C]"
+                          : "bg-[#242B38] text-slate-100 border border-slate-700/80"
+                        : isMine
+                          ? "bg-[#DCEBFF] text-slate-900 border border-[#C4DEFF]"
+                          : "bg-white text-slate-900 border border-slate-200/80"
                     } ${isSearchHighlighted ? "ring-2 ring-amber-400" : ""}`}
                   >
                     <button
@@ -2177,17 +2992,25 @@ export function ChatRoom({
                           style={{ height: `${h}%` }}
                           className={`w-[3px] rounded-full transition-colors ${
                             isVoicePlaying
-                              ? "bg-[#167BE0] animate-pulse"
-                              : isMine
-                                ? "bg-[#167BE0]/55"
-                                : "bg-[#167BE0]/50"
+                              ? isPrivacyChat
+                                ? "bg-sky-300 animate-pulse"
+                                : "bg-[#167BE0] animate-pulse"
+                              : isPrivacyChat
+                                ? "bg-sky-300/65"
+                                : isMine
+                                  ? "bg-[#167BE0]/55"
+                                  : "bg-[#167BE0]/50"
                           }`}
                         />
                       ))}
                     </div>
 
                     {/* Duration & Timestamp */}
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-600 tabular-nums shrink-0 pe-1">
+                    <div
+                      className={`flex items-center gap-1.5 text-[11px] tabular-nums shrink-0 pe-1 ${
+                        isPrivacyChat ? "text-slate-300" : "text-slate-600"
+                      }`}
+                    >
                       <span className="font-semibold">
                         {formatDuration(msg.durationSec || 1)}
                       </span>
@@ -2195,94 +3018,61 @@ export function ChatRoom({
                       <span>{formatTime(msg.createdAt, locale)}</span>
                       {isMine &&
                         (msg.pendingSync ? (
-                          <Clock className="w-3 h-3 text-[#167BE0]/70" />
+                          <Clock className={`w-3 h-3 ${isPrivacyChat ? "text-sky-300/80" : "text-[#167BE0]/70"}`} />
                         ) : msg.status === "seen" ? (
-                          <CheckCheck className="w-3.5 h-3.5 text-[#167BE0]" />
+                          <CheckCheck className={`w-3.5 h-3.5 ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`} />
                         ) : (
-                          <Check className="w-3.5 h-3.5 text-slate-500" />
+                          <Check className={`w-3.5 h-3.5 ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}`} />
                         ))}
                     </div>
                   </div>
 
-                  {/* Compact Transcribed Pill Below Voice Pill */}
+                  {/* Audio-Only Voice Translation Pill (No Transcript or Text Below Voice) */}
                   <div className={`mt-1.5 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`}>
-                    {!voiceTr?.visible && !msg.text?.trim() ? (
-                      <button
-                        type="button"
-                        onClick={() => handleTranslateVoice(msg)}
-                        className="rounded-full bg-white/95 border border-slate-200/80 shadow-xs px-3 py-1 text-[11.5px] font-semibold text-[#167BE0] hover:bg-blue-50 inline-flex items-center gap-1.5 transition-colors"
+                    <button
+                      type="button"
+                      disabled={Boolean(voiceTr?.loading)}
+                      onClick={() => handleTranslateVoice(msg)}
+                      className={`rounded-full border shadow-xs px-3 py-1 text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-70 ${
+                        isTranslatedPlaying
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
+                          : isPrivacyChat
+                            ? "bg-[#242B38] border-slate-700 text-sky-300 hover:bg-[#2C3444]"
+                            : "bg-white/95 border-slate-200/80 text-[#167BE0] hover:bg-blue-50"
+                      }`}
+                    >
+                      {voiceTr?.loading ? (
+                        <>
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>{t.chatRoom.translatingVoice}</span>
+                        </>
+                      ) : isTranslatedPlaying ? (
+                        <>
+                          <Pause className="w-3 h-3" />
+                          <span>{t.chatRoom.playTranslatedVoice}</span>
+                        </>
+                      ) : hasReadyTranslatedAudio ? (
+                        <>
+                          <Volume2 className="w-3 h-3" />
+                          <span>{t.chatRoom.playTranslatedVoice}</span>
+                        </>
+                      ) : (
+                        <>
+                          <Languages className="w-3 h-3" />
+                          <span>{t.chatRoom.translateVoice}</span>
+                        </>
+                      )}
+                    </button>
+                    {voiceTr?.error && (
+                      <p
+                        className={`mt-1 px-2 py-0.5 rounded-lg text-[11px] shadow-2xs ${
+                          isPrivacyChat
+                            ? "bg-[#242B38] text-rose-300"
+                            : "bg-white/90 text-rose-600"
+                        }`}
                       >
-                        <Languages className="w-3 h-3" />
-                        <span>{t.chatRoom.transcribedPill}</span>
-                      </button>
-                    ) : (
-                      hasTranscriptOrTr && (
-                        <div className="rounded-2xl bg-white/95 border border-slate-200/80 shadow-xs px-3.5 py-2 text-xs text-slate-700 space-y-1">
-                          <div className="flex items-center justify-between gap-3">
-                            <span className="inline-flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wide text-[#167BE0]">
-                              <Sparkles className="w-3 h-3" />
-                              <span>{t.chatRoom.transcribedPill}</span>
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleTranslateVoice(msg)}
-                              className="text-[11px] font-semibold text-[#167BE0] hover:underline"
-                            >
-                              {voiceTr?.visible
-                                ? t.chatRoom.hideTranslation
-                                : t.chatRoom.translateVoice}
-                            </button>
-                          </div>
-
-                          {msg.text?.trim() && !voiceTr?.visible && (
-                            <p className="text-[13px] text-slate-800 leading-snug">
-                              {msg.text}
-                            </p>
-                          )}
-
-                          {voiceTr?.visible && (
-                            <div className="space-y-1">
-                              {voiceTr.loading ? (
-                                <span className="inline-flex items-center gap-1.5 text-slate-500">
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#167BE0]" />
-                                  <span>{t.chatRoom.translatingVoice}</span>
-                                </span>
-                              ) : voiceTr.error ? (
-                                <p className="text-rose-600">{voiceTr.error}</p>
-                              ) : voiceTr.result ? (
-                                <>
-                                  <p className="text-[11px] text-slate-500">
-                                    {voiceTr.result.transcript}
-                                  </p>
-                                  <p className="text-[13px] font-medium text-slate-900">
-                                    {voiceTr.result.translatedText}
-                                  </p>
-                                  {voiceTr.result.translatedAudioBase64 && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        playBase64Audio(
-                                          `voice_tr_${msg.id}`,
-                                          voiceTr.result!.translatedAudioBase64!,
-                                          voiceTr.result!.translatedAudioMimeType || "audio/wav"
-                                        )
-                                      }
-                                      className="mt-0.5 px-2.5 py-1 rounded-full bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-[11px] font-semibold inline-flex items-center gap-1"
-                                    >
-                                      {playingAudioId === `voice_tr_${msg.id}` ? (
-                                        <Pause className="w-3 h-3" />
-                                      ) : (
-                                        <Volume2 className="w-3 h-3" />
-                                      )}
-                                      <span>{t.chatRoom.playTranslatedVoice}</span>
-                                    </button>
-                                  )}
-                                </>
-                              ) : null}
-                            </div>
-                          )}
-                        </div>
-                      )
+                        {voiceTr.error}
+                      </p>
                     )}
                   </div>
                   </>
@@ -2292,15 +3082,42 @@ export function ChatRoom({
             );
           }
 
-          // 3. TEXT & RICH MESSAGES (Modern slightly-squared bubbles: Mine light-blue on right, Friend white on left)
+          // 3. TEXT & RICH MESSAGES (Modern slightly-squared bubbles; borderless pure photo/video when captionless)
           const textTr = textTranslations[msg.id];
-          const bubbleColors = isMine
-            ? "bg-[#DCEBFF] text-slate-900 border border-[#C4DEFF] rounded-[12px] rounded-ee-[4px]"
-            : "bg-white text-slate-900 border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.04)] rounded-[12px] rounded-es-[4px]";
+          const bubbleColors = isPrivacyChat
+            ? isMine
+              ? "bg-[#1E3A5F] text-slate-100 border border-[#2B4E7C] rounded-[12px] rounded-ee-[4px]"
+              : "bg-[#242B38] text-slate-100 border border-slate-700/80 shadow-[0_1px_2px_rgba(0,0,0,0.2)] rounded-[12px] rounded-es-[4px]"
+            : isMine
+              ? "bg-[#DCEBFF] text-slate-900 border border-[#C4DEFF] rounded-[12px] rounded-ee-[4px]"
+              : "bg-white text-slate-900 border border-slate-200/80 shadow-[0_1px_2px_rgba(15,23,42,0.04)] rounded-[12px] rounded-es-[4px]";
 
-          const resolvedMediaSrc = getMediaDataUrl(msg);
+          const isViewOnceMsg = (msg.type === "image" || msg.type === "video") && Boolean(msg.viewOnce);
+          const isViewOnceConsumed = Boolean(
+            msg.viewOnceViewed || consumedViewOnceIds[msg.id] || msg.mediaExpired || expiredMediaIds[msg.id]
+          );
+          const resolvedMediaSrc = isViewOnceMsg ? "" : getMediaDataUrl(msg);
           const isMediaExpired = Boolean(msg.mediaExpired || expiredMediaIds[msg.id]);
           const isDownloadingMedia = Boolean(downloadingMediaIds[msg.id]);
+
+          const hasHeaderMetaInBubble = Boolean(
+            msg.forwarded || msg.replyTo || (isGroup && !isMine && msg.senderName)
+          );
+          const isBorderlessMediaOnly =
+            (msg.type === "image" || msg.type === "video") &&
+            !isViewOnceMsg &&
+            !isMediaExpired &&
+            Boolean(resolvedMediaSrc) &&
+            !msg.text &&
+            !hasHeaderMetaInBubble;
+
+          const hasFullBleedMediaWithCaption =
+            (msg.type === "image" || msg.type === "video") &&
+            !isViewOnceMsg &&
+            !isMediaExpired &&
+            Boolean(resolvedMediaSrc) &&
+            Boolean(msg.text) &&
+            !hasHeaderMetaInBubble;
 
           return (
             <div
@@ -2336,59 +3153,156 @@ export function ChatRoom({
                 className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
               >
                 <div
-                  className={`max-w-[85%] sm:max-w-[72%] px-3.5 py-2.5 ${bubbleColors} ${
-                    isSearchHighlighted ? "ring-2 ring-amber-400" : ""
-                  }`}
+                  className={`max-w-[85%] sm:max-w-[72%] ${
+                    isBorderlessMediaOnly
+                      ? "p-0 bg-transparent border-0 rounded-[14px] overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.12)]"
+                      : hasFullBleedMediaWithCaption
+                        ? `p-0 overflow-hidden ${bubbleColors}`
+                        : `px-3.5 py-2.5 ${bubbleColors}`
+                  } ${isSearchHighlighted ? "ring-2 ring-amber-400" : ""}`}
                 >
                   {msg.forwarded && (
-                    <div className="flex items-center gap-1 text-[10.5px] font-medium text-slate-500 mb-1">
+                    <div
+                      className={`flex items-center gap-1 text-[10.5px] font-medium mb-1 ${
+                        isPrivacyChat ? "text-slate-300" : "text-slate-500"
+                      }`}
+                    >
                       <Forward className="w-3 h-3" />
                       <span>{t.chatRoom.forwardedLabel}</span>
                     </div>
                   )}
 
                   {isGroup && !isMine && msg.senderName && (
-                    <div className="text-[11px] font-semibold text-[#167BE0] mb-0.5">
+                    <div
+                      className={`text-[11px] font-semibold mb-0.5 ${
+                        isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                      }`}
+                    >
                       {msg.senderName}
                     </div>
                   )}
 
                   {msg.replyTo && (
                     <div
-                      className={`mb-1.5 rounded-lg border-s-3 border-[#167BE0] px-2.5 py-1.5 text-xs ${
-                        isMine ? "bg-white/65" : "bg-slate-100/80"
+                      className={`mb-1.5 rounded-lg border-s-3 px-2.5 py-1.5 text-xs ${
+                        isPrivacyChat
+                          ? "bg-[#181D27]/85 border-sky-400"
+                          : isMine
+                            ? "bg-white/65 border-[#167BE0]"
+                            : "bg-slate-100/80 border-[#167BE0]"
                       }`}
                     >
-                      <div className="font-semibold text-[11px] text-[#167BE0] truncate">
+                      <div
+                        className={`font-semibold text-[11px] truncate ${
+                          isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                        }`}
+                      >
                         {msg.replyTo.senderName}
                       </div>
-                      <div className="text-slate-700 text-[11.5px] truncate">
+                      <div
+                        className={`text-[11.5px] truncate ${
+                          isPrivacyChat ? "text-slate-200" : "text-slate-700"
+                        }`}
+                      >
                         {msg.replyTo.text}
                       </div>
                     </div>
                   )}
 
-                  {(msg.type === "image" || msg.type === "video") && (
-                    <div className="space-y-1.5">
+                  {(msg.type === "image" || msg.type === "video") && isViewOnceMsg ? (
+                    <button
+                      type="button"
+                      disabled={isMine || isViewOnceConsumed || isDownloadingMedia}
+                      onClick={() => handleOpenViewOnceMessage(msg)}
+                      className={`flex items-center gap-2.5 min-w-[160px] text-start ${
+                        isMine || isViewOnceConsumed ? "cursor-default opacity-80" : "cursor-pointer"
+                      }`}
+                    >
+                      <span
+                        className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                          isViewOnceConsumed
+                            ? isPrivacyChat
+                              ? "bg-slate-700/70 text-slate-400"
+                              : "bg-slate-200/80 text-slate-500"
+                            : isPrivacyChat
+                              ? "bg-sky-500/20 text-sky-300"
+                              : "bg-[#167BE0]/15 text-[#167BE0]"
+                        }`}
+                      >
+                        {isDownloadingMedia ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <ViewOnceIcon className="w-5 h-5" viewed={isViewOnceConsumed} />
+                        )}
+                      </span>
+                      <span className="flex-1 min-w-0">
+                        <span
+                          className={`block text-[13.5px] font-semibold truncate ${
+                            isPrivacyChat ? "text-slate-100" : "text-slate-900"
+                          }`}
+                        >
+                          {isViewOnceConsumed
+                            ? t.chatRoom.viewOnceOpened
+                            : msg.type === "video"
+                              ? t.chatRoom.viewOnceVideo
+                              : t.chatRoom.viewOncePhoto}
+                        </span>
+                        {!isViewOnceConsumed && (
+                          <span
+                            className={`block text-[10.5px] truncate ${
+                              isPrivacyChat ? "text-slate-400" : "text-slate-500"
+                            }`}
+                          >
+                            {t.chatRoom.viewOnce}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  ) : (msg.type === "image" || msg.type === "video") && (
+                    <div className={hasFullBleedMediaWithCaption ? "" : "space-y-1.5"}>
                       {isMediaExpired ? (
-                        <div className="min-w-[210px] rounded-[9px] bg-slate-100/90 border border-slate-200 px-3 py-3 text-center space-y-1">
+                        <div
+                          className={`min-w-[210px] rounded-[9px] border px-3 py-3 text-center space-y-1 ${
+                            isPrivacyChat
+                              ? "bg-[#1B212C] border-slate-700/80"
+                              : "bg-slate-100/90 border-slate-200"
+                          }`}
+                        >
                           <Clock className="w-5 h-5 text-slate-400 mx-auto" />
-                          <p className="text-xs font-medium text-slate-600">
+                          <p
+                            className={`text-xs font-medium ${
+                              isPrivacyChat ? "text-slate-300" : "text-slate-600"
+                            }`}
+                          >
                             {t.chatRoom.mediaExpired}
                           </p>
                         </div>
                       ) : !resolvedMediaSrc ? (
                         isDownloadingMedia || isMine || hasDownloadedMediaOnDevice(msg.id) ? (
-                          <div className="min-w-[215px] w-full rounded-[9px] bg-white/85 border border-slate-200/80 p-3 flex items-center gap-3">
+                          <div
+                            className={`min-w-[215px] w-full rounded-[9px] border p-3 flex items-center gap-3 ${
+                              isPrivacyChat
+                                ? "bg-[#1B212C] border-slate-700/80"
+                                : "bg-white/85 border-slate-200/80"
+                            }`}
+                          >
                             <div className="w-11 h-11 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0 shadow-xs">
                               <Loader2 className="w-5 h-5 animate-spin" />
                             </div>
                             <div className="flex-1 min-w-0">
-                              <div className="text-xs font-bold text-slate-900 truncate">
+                              <div
+                                className={`text-xs font-bold truncate ${
+                                  isPrivacyChat ? "text-slate-100" : "text-slate-900"
+                                }`}
+                              >
                                 {t.chatRoom.downloadingMedia}
                               </div>
-                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                {msg.type === "video" ? "Video" : "Photo"}
+                              <div
+                                className={`text-[11px] truncate mt-0.5 ${
+                                  isPrivacyChat ? "text-slate-400" : "text-slate-500"
+                                }`}
+                              >
+                                {msg.type === "video" ? t.chatRoom.viewOnceVideo : t.chatRoom.viewOncePhoto}
                                 {msg.fileSize ? ` · ${formatBytes(msg.fileSize)}` : ""}
                               </div>
                             </div>
@@ -2404,22 +3318,36 @@ export function ChatRoom({
                                 )
                               )
                             }
-                            className="min-w-[215px] w-full rounded-[9px] bg-white/85 hover:bg-white border border-slate-200/80 p-3 flex items-center gap-3 text-start transition-colors"
+                            className={`min-w-[215px] w-full rounded-[9px] border p-3 flex items-center gap-3 text-start transition-colors ${
+                              isPrivacyChat
+                                ? "bg-[#1B212C] hover:bg-[#232A38] border-slate-700/80"
+                                : "bg-white/85 hover:bg-white border-slate-200/80"
+                            }`}
                           >
                             <div className="w-11 h-11 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0 shadow-xs">
                               <Download className="w-5 h-5" />
                             </div>
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <span className="text-xs font-bold text-slate-900 truncate">
+                                <span
+                                  className={`text-xs font-bold truncate ${
+                                    isPrivacyChat ? "text-slate-100" : "text-slate-900"
+                                  }`}
+                                >
                                   {t.chatRoom.tapToDownload}
                                 </span>
-                                <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#167BE0] text-[10px] font-bold uppercase shrink-0">
-                                  {msg.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal}
-                                </span>
+                                {msg.mediaQuality === "hd" && (
+                                  <span className="px-1.5 py-0.5 rounded bg-blue-50 text-[#167BE0] text-[10px] font-bold uppercase shrink-0">
+                                    {t.chatRoom.qualityHd}
+                                  </span>
+                                )}
                               </div>
-                              <div className="text-[11px] text-slate-500 truncate mt-0.5">
-                                {msg.type === "video" ? "Video" : "Photo"}
+                              <div
+                                className={`text-[11px] truncate mt-0.5 ${
+                                  isPrivacyChat ? "text-slate-400" : "text-slate-500"
+                                }`}
+                              >
+                                {msg.type === "video" ? t.chatRoom.viewOnceVideo : t.chatRoom.viewOncePhoto}
                                 {msg.fileSize ? ` · ${formatBytes(msg.fileSize)}` : ""}
                               </div>
                             </div>
@@ -2436,17 +3364,43 @@ export function ChatRoom({
                               kind: "image",
                             });
                           }}
-                          className="relative block overflow-hidden rounded-[9px] bg-slate-100"
+                          className={`relative block overflow-hidden bg-slate-100 ${
+                            isBorderlessMediaOnly
+                              ? "rounded-[14px]"
+                              : hasFullBleedMediaWithCaption
+                                ? "w-full"
+                                : "rounded-[9px]"
+                          }`}
                         >
                           <img
                             src={resolvedMediaSrc}
-                            alt={msg.fileName || "Photo"}
+                            alt={msg.fileName || t.chatRoom.photoLabel}
                             loading={lowDataMode ? "lazy" : "eager"}
-                            className="max-h-64 w-auto object-cover"
+                            className="max-h-72 w-auto max-w-full object-cover block"
                           />
-                          <span className="absolute top-2 end-2 px-1.5 py-0.5 rounded bg-black/55 text-white text-[10px] font-bold uppercase">
-                            {msg.mediaQuality === "hd" ? "HD" : "Normal"}
-                          </span>
+                          {msg.mediaQuality === "hd" && (
+                            <span className="absolute top-2 start-2 px-1.5 py-0.5 rounded bg-black/50 text-white text-[9.5px] font-bold uppercase">
+                              {t.chatRoom.qualityHd}
+                            </span>
+                          )}
+                          {isBorderlessMediaOnly && (
+                            <span
+                              dir="ltr"
+                              className="ltr-isolate absolute bottom-1.5 right-2 px-2 py-0.5 rounded-full bg-black/50 backdrop-blur-[2px] text-white text-[10.5px] font-medium flex items-center gap-1 tabular-nums"
+                            >
+                              <span>{formatTime(msg.createdAt, locale)}</span>
+                              {isMine &&
+                                (msg.pendingSync ? (
+                                  <Clock className="w-3 h-3 text-white/80" />
+                                ) : msg.status === "seen" ? (
+                                  <CheckCheck className="w-3.5 h-3.5 text-sky-300" />
+                                ) : msg.status === "delivered" ? (
+                                  <CheckCheck className="w-3.5 h-3.5 text-white/90" />
+                                ) : (
+                                  <Check className="w-3.5 h-3.5 text-white/90" />
+                                ))}
+                            </span>
+                          )}
                         </button>
                       ) : (
                         <button
@@ -2459,13 +3413,19 @@ export function ChatRoom({
                               kind: "video",
                             });
                           }}
-                          className="relative block w-full overflow-hidden rounded-[9px] bg-black group"
+                          className={`relative block w-full overflow-hidden bg-black group ${
+                            isBorderlessMediaOnly
+                              ? "rounded-[14px]"
+                              : hasFullBleedMediaWithCaption
+                                ? "w-full"
+                                : "rounded-[9px]"
+                          }`}
                         >
                           <video
                             playsInline
                             muted
                             preload="metadata"
-                            className="max-h-64 w-full object-cover opacity-90"
+                            className="max-h-72 w-full object-cover opacity-90 block"
                             src={resolvedMediaSrc}
                           />
                           <span className="absolute inset-0 flex items-center justify-center">
@@ -2473,14 +3433,38 @@ export function ChatRoom({
                               <Play className="w-5 h-5 ms-0.5 fill-current" />
                             </span>
                           </span>
-                          <span className="absolute top-2 end-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-bold uppercase">
-                            {msg.mediaQuality === "hd" ? "HD" : "Normal"}
-                          </span>
+                          {msg.mediaQuality === "hd" && (
+                            <span className="absolute top-2 start-2 px-1.5 py-0.5 rounded bg-black/55 text-white text-[9.5px] font-bold uppercase">
+                              {t.chatRoom.qualityHd}
+                            </span>
+                          )}
+                          {isBorderlessMediaOnly && (
+                            <span
+                              dir="ltr"
+                              className="ltr-isolate absolute bottom-1.5 right-2 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-[2px] text-white text-[10.5px] font-medium flex items-center gap-1 tabular-nums"
+                            >
+                              <span>{formatTime(msg.createdAt, locale)}</span>
+                              {isMine &&
+                                (msg.pendingSync ? (
+                                  <Clock className="w-3 h-3 text-white/80" />
+                                ) : msg.status === "seen" ? (
+                                  <CheckCheck className="w-3.5 h-3.5 text-sky-300" />
+                                ) : msg.status === "delivered" ? (
+                                  <CheckCheck className="w-3.5 h-3.5 text-white/90" />
+                                ) : (
+                                  <Check className="w-3.5 h-3.5 text-white/90" />
+                                ))}
+                            </span>
+                          )}
                         </button>
                       )}
 
                       {msg.text && (
-                        <p className={`${fontClass} leading-relaxed whitespace-pre-wrap break-words`}>
+                        <p
+                          className={`${fontClass} leading-relaxed whitespace-pre-wrap break-words ${
+                            hasFullBleedMediaWithCaption ? "px-3.5 pt-2" : ""
+                          }`}
+                        >
                           {msg.text}
                         </p>
                       )}
@@ -2489,14 +3473,24 @@ export function ChatRoom({
 
                   {msg.type === "file" && msg.mediaBase64 && (
                   <div className="flex items-center gap-3 min-w-[200px]">
-                    <div className="w-10 h-10 rounded-[10px] bg-white/80 border border-slate-200/80 text-[#167BE0] flex items-center justify-center shrink-0">
+                    <div
+                      className={`w-10 h-10 rounded-[10px] border flex items-center justify-center shrink-0 ${
+                        isPrivacyChat
+                          ? "bg-[#1B212C] border-slate-700 text-sky-300"
+                          : "bg-white/80 border-slate-200/80 text-[#167BE0]"
+                      }`}
+                    >
                       <FileText className="w-5 h-5" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 truncate">
-                        {msg.fileName || "Document"}
+                      <div
+                        className={`text-sm font-semibold truncate ${
+                          isPrivacyChat ? "text-slate-100" : "text-slate-900"
+                        }`}
+                      >
+                        {msg.fileName || t.chatRoom.documentLabel}
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className={`text-[11px] ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}`}>
                         {formatBytes(msg.fileSize)}
                       </div>
                     </div>
@@ -2514,14 +3508,28 @@ export function ChatRoom({
                 {msg.type === "location" && msg.location && (
                   <div className="space-y-2 min-w-[200px]">
                     <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-[10px] bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                      <div
+                        className={`w-9 h-9 rounded-[10px] flex items-center justify-center shrink-0 ${
+                          isPrivacyChat
+                            ? "bg-rose-950/60 text-rose-400"
+                            : "bg-rose-50 text-rose-600"
+                        }`}
+                      >
                         <MapPin className="w-5 h-5" />
                       </div>
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-slate-900">
+                        <div
+                          className={`text-sm font-semibold ${
+                            isPrivacyChat ? "text-slate-100" : "text-slate-900"
+                          }`}
+                        >
                           {msg.location.label || t.chatRoom.sharedLocationLabel}
                         </div>
-                        <div className="text-[11px] text-slate-500 tabular-nums">
+                        <div
+                          className={`text-[11px] tabular-nums ${
+                            isPrivacyChat ? "text-slate-400" : "text-slate-500"
+                          }`}
+                        >
                           {msg.location.lat.toFixed(4)}, {msg.location.lng.toFixed(4)}
                         </div>
                       </div>
@@ -2530,7 +3538,9 @@ export function ChatRoom({
                       href={`https://maps.google.com/?q=${msg.location.lat},${msg.location.lng}`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#167BE0] hover:underline"
+                      className={`inline-flex items-center gap-1.5 text-xs font-semibold hover:underline ${
+                        isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                      }`}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
                       <span>{t.chatRoom.openMap}</span>
@@ -2542,10 +3552,19 @@ export function ChatRoom({
                   <div className="flex items-center gap-3 min-w-[200px]">
                     <Avatar name={msg.sharedContact.name} size="sm" />
                     <div className="flex-1 min-w-0">
-                      <div className="text-sm font-semibold text-slate-900 truncate">
+                      <div
+                        className={`text-sm font-semibold truncate ${
+                          isPrivacyChat ? "text-slate-100" : "text-slate-900"
+                        }`}
+                      >
                         {msg.sharedContact.name}
                       </div>
-                      <div className="text-xs text-slate-600 tabular-nums" dir="ltr">
+                      <div
+                        className={`text-xs tabular-nums ${
+                          isPrivacyChat ? "text-slate-300" : "text-slate-600"
+                        }`}
+                        dir="ltr"
+                      >
                         {msg.sharedContact.phone}
                       </div>
                     </div>
@@ -2570,31 +3589,47 @@ export function ChatRoom({
                     {textTr?.visible && (
                       <div
                         className={`pt-2 border-t text-sm space-y-1.5 ${
-                          isMine
-                            ? "border-[#B3D1FA] text-slate-800"
-                            : "border-slate-100 text-slate-700"
+                          isPrivacyChat
+                            ? "border-slate-600/60 text-slate-200"
+                            : isMine
+                              ? "border-[#B3D1FA] text-slate-800"
+                              : "border-slate-100 text-slate-700"
                         }`}
                       >
                         {textTr.loading ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs text-slate-500">
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#167BE0]" />
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-xs ${
+                              isPrivacyChat ? "text-slate-300" : "text-slate-500"
+                            }`}
+                          >
+                            <Loader2
+                              className={`w-3.5 h-3.5 animate-spin ${
+                                isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                              }`}
+                            />
                             <span>{t.chatRoom.translating}</span>
                           </span>
                         ) : textTr.error ? (
-                          <p className="text-xs text-rose-600">{textTr.error}</p>
+                          <p className={`text-xs ${isPrivacyChat ? "text-rose-300" : "text-rose-600"}`}>
+                            {textTr.error}
+                          </p>
                         ) : (
                           <>
-                            <div className="text-[11px] text-slate-500">
+                            <div className={`text-[11px] ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}`}>
                               {t.chatRoom.translatedFrom}: {textTr.detectedLanguage}
                             </div>
-                            <p className="font-medium leading-relaxed text-slate-900">
+                            <p className={`font-medium leading-relaxed ${isPrivacyChat ? "text-white" : "text-slate-900"}`}>
                               {textTr.translatedText}
                             </p>
                             <button
                               type="button"
                               onClick={() => handleListenTranslatedText(msg.id)}
                               disabled={textTr.audioLoading}
-                              className="min-h-[30px] px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white border border-slate-200/80 text-[#167BE0] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                              className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
+                                isPrivacyChat
+                                  ? "bg-[#1B212C] hover:bg-[#2C3444] border-slate-700 text-sky-300"
+                                  : "bg-white/90 hover:bg-white border-slate-200/80 text-[#167BE0]"
+                              }`}
                             >
                               {textTr.audioLoading ? (
                                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -2616,39 +3651,58 @@ export function ChatRoom({
                   </div>
                 )}
 
-                {/* Footer Row */}
-                <div className="flex items-center justify-between gap-3 mt-1.5 text-[11px] text-slate-500">
-                  {msg.type === "text" ? (
-                    <button
-                      type="button"
-                      onClick={() => handleTranslateText(msg)}
-                      className="inline-flex items-center gap-1 font-medium text-[#167BE0] hover:text-[#1268C4] transition-colors"
-                    >
-                      <Languages className="w-3 h-3" />
-                      <span>
-                        {textTr?.visible
-                          ? t.chatRoom.hideTranslation
-                          : t.chatRoom.translate}
-                      </span>
-                    </button>
-                  ) : (
-                    <span />
-                  )}
+                {/* Footer Row (suppressed when captionless photo/video already displays overlaid corner timestamp) */}
+                {!isBorderlessMediaOnly && (
+                  <div
+                    className={`flex items-center justify-between gap-3 mt-1.5 text-[11px] ${
+                      isPrivacyChat ? "text-slate-300" : "text-slate-500"
+                    } ${hasFullBleedMediaWithCaption ? "px-3.5 pb-2.5" : ""}`}
+                  >
+                    {msg.type === "text" ? (
+                      <button
+                        type="button"
+                        onClick={() => handleTranslateText(msg)}
+                        className={`inline-flex items-center gap-1 font-medium transition-colors ${
+                          isPrivacyChat
+                            ? "text-sky-300 hover:text-sky-200"
+                            : "text-[#167BE0] hover:text-[#1268C4]"
+                        }`}
+                      >
+                        <Languages className="w-3 h-3" />
+                        <span>
+                          {textTr?.visible
+                            ? t.chatRoom.hideTranslation
+                            : t.chatRoom.translate}
+                        </span>
+                      </button>
+                    ) : (
+                      <span />
+                    )}
 
-                  <div className="flex items-center gap-1 tabular-nums shrink-0 ms-auto">
-                    <span>{formatTime(msg.createdAt, locale)}</span>
-                    {isMine &&
-                      (msg.pendingSync ? (
-                        <Clock className="w-3 h-3 text-[#167BE0]/70" aria-label={t.chatRoom.queued2g} />
-                      ) : msg.status === "seen" ? (
-                        <CheckCheck className="w-3.5 h-3.5 text-[#167BE0]" />
-                      ) : msg.status === "delivered" ? (
-                        <CheckCheck className="w-3.5 h-3.5 text-slate-500" />
-                      ) : (
-                        <Check className="w-3.5 h-3.5 text-slate-500" />
-                      ))}
+                    <div className="flex items-center gap-1 tabular-nums shrink-0 ms-auto" dir="ltr">
+                      <span>{formatTime(msg.createdAt, locale)}</span>
+                      {isMine &&
+                        (msg.pendingSync ? (
+                          <Clock
+                            className={`w-3 h-3 ${isPrivacyChat ? "text-sky-300/80" : "text-[#167BE0]/70"}`}
+                            aria-label={t.chatRoom.queued2g}
+                          />
+                        ) : msg.status === "seen" ? (
+                          <CheckCheck
+                            className={`w-3.5 h-3.5 ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}
+                          />
+                        ) : msg.status === "delivered" ? (
+                          <CheckCheck
+                            className={`w-3.5 h-3.5 ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}`}
+                          />
+                        ) : (
+                          <Check
+                            className={`w-3.5 h-3.5 ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}`}
+                          />
+                        ))}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
               </div>
             </div>
@@ -2664,10 +3718,23 @@ export function ChatRoom({
           ref={galleryInputRef}
           type="file"
           accept="image/*,video/*"
+          multiple
           className="hidden"
           onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) sendPickedFile(f);
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            if (files.length > 0) sendPickedFiles(files);
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={addMoreGalleryInputRef}
+          type="file"
+          accept="image/*,video/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const files = e.target.files ? Array.from(e.target.files) : [];
+            if (files.length > 0) openPendingMediaPicker(files, undefined, true);
             e.target.value = "";
           }}
         />
@@ -2678,7 +3745,7 @@ export function ChatRoom({
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) sendPickedFile(f, "file");
+            if (f) sendPickedFiles([f], "file");
             e.target.value = "";
           }}
         />
@@ -2689,7 +3756,7 @@ export function ChatRoom({
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) sendPickedFile(f, "voice");
+            if (f) sendPickedFiles([f], "voice");
             e.target.value = "";
           }}
         />
@@ -2703,7 +3770,7 @@ export function ChatRoom({
             const f = e.target.files?.[0];
             if (f) {
               setCameraModalOpen(false);
-              sendPickedFile(f, "image");
+              sendPickedFiles([f], "image");
             }
             e.target.value = "";
           }}
@@ -2720,24 +3787,54 @@ export function ChatRoom({
           )}
 
           {(micError || composerError) && (
-            <p className="text-xs text-rose-600 mb-1.5 px-2 bg-white/90 rounded-lg py-1 inline-block">
+            <p
+              className={`text-xs mb-1.5 px-2 rounded-lg py-1 inline-block ${
+                isPrivacyChat
+                  ? "text-rose-300 bg-[#242B38]"
+                  : "text-rose-600 bg-white/90"
+              }`}
+            >
               {micError || composerError}
             </p>
           )}
 
           {replyTo && (
-            <div className="mb-2 px-3 py-2 rounded-2xl bg-white shadow-sm border border-blue-100 flex items-center justify-between gap-2">
-              <div className="border-s-3 border-[#167BE0] ps-2.5 min-w-0">
-                <div className="text-[11px] font-bold text-[#167BE0] truncate">
+            <div
+              className={`mb-2 px-3 py-2 rounded-2xl shadow-sm border flex items-center justify-between gap-2 ${
+                isPrivacyChat
+                  ? "bg-[#242B38] border-slate-700"
+                  : "bg-white border-blue-100"
+              }`}
+            >
+              <div
+                className={`border-s-3 ps-2.5 min-w-0 ${
+                  isPrivacyChat ? "border-sky-400" : "border-[#167BE0]"
+                }`}
+              >
+                <div
+                  className={`text-[11px] font-bold truncate ${
+                    isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                  }`}
+                >
                   {t.chatRoom.replyingTo} · {replyTo.senderName}
                 </div>
-                <div className="text-xs text-slate-600 truncate">{replyTo.text}</div>
+                <div
+                  className={`text-xs truncate ${
+                    isPrivacyChat ? "text-slate-300" : "text-slate-600"
+                  }`}
+                >
+                  {replyTo.text}
+                </div>
               </div>
               <button
                 type="button"
                 onClick={() => setReplyTo(null)}
-                aria-label="Cancel reply"
-                className="w-7 h-7 rounded-full hover:bg-slate-100 text-slate-400 flex items-center justify-center shrink-0"
+                aria-label={t.chatRoom.cancelReplyAria}
+                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                  isPrivacyChat
+                    ? "hover:bg-slate-700 text-slate-300"
+                    : "hover:bg-slate-100 text-slate-400"
+                }`}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2746,16 +3843,22 @@ export function ChatRoom({
 
           {/* Outbound Text Language Selector Menu */}
           {sendMenuOpen && outboundTranslateEnabled && !recording && !pendingVoice && (
-            <div className="mb-2.5 p-2.5 rounded-2xl bg-white shadow-lg border border-blue-100 space-y-1.5">
+            <div
+              className={`mb-2.5 p-2.5 rounded-2xl shadow-lg border space-y-1.5 ${
+                isPrivacyChat
+                  ? "bg-[#242B38] border-slate-700"
+                  : "bg-white border-blue-100"
+              }`}
+            >
               <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold text-[#167BE0]">
+                <span className={`text-xs font-semibold ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
                   {t.chatRoom.translate}
                 </span>
                 <button
                   type="button"
                   onClick={() => setSendMenuOpen(false)}
-                  aria-label="Close"
-                  className="text-slate-400 hover:text-slate-600 p-0.5"
+                  aria-label={t.profilePage.sections.closeLabel}
+                  className={`p-0.5 ${isPrivacyChat ? "text-slate-400 hover:text-slate-200" : "text-slate-400 hover:text-slate-600"}`}
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -2767,7 +3870,11 @@ export function ChatRoom({
                     type="button"
                     disabled={translatingSend}
                     onClick={() => handleTranslateAndSendText(opt.code)}
-                    className="min-h-[36px] px-2 py-1 rounded-xl bg-slate-50 hover:bg-[#167BE0] hover:text-white border border-slate-200 text-slate-800 text-xs font-semibold transition-colors disabled:opacity-50"
+                    className={`min-h-[36px] px-2 py-1 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-50 ${
+                      isPrivacyChat
+                        ? "bg-[#1B212C] hover:bg-[#167BE0] hover:text-white border-slate-700 text-slate-100"
+                        : "bg-slate-50 hover:bg-[#167BE0] hover:text-white border-slate-200 text-slate-800"
+                    }`}
                   >
                     {opt.label}
                   </button>
@@ -2777,113 +3884,167 @@ export function ChatRoom({
           )}
 
           {translatingSend && (
-            <div className="mb-2 px-3 py-1.5 rounded-full bg-white shadow-sm text-[#167BE0] text-xs font-medium inline-flex items-center gap-2">
+            <div
+              className={`mb-2 px-3 py-1.5 rounded-full shadow-sm text-xs font-medium inline-flex items-center gap-2 ${
+                isPrivacyChat
+                  ? "bg-[#242B38] text-sky-300"
+                  : "bg-white text-[#167BE0]"
+              }`}
+            >
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
               <span>{t.chatRoom.translatingBeforeSend}</span>
             </div>
           )}
 
           {pendingVoice ? (
-            <div className="bg-white rounded-3xl shadow-lg border border-slate-200/80 p-3 space-y-2.5">
-              <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xl bg-[#F2F4F8]">
-                <button
-                  type="button"
-                  onClick={() =>
-                    playBase64Audio(
-                      "draft_voice_preview",
-                      pendingVoice.base64,
-                      pendingVoice.mimeType
-                    )
-                  }
-                  className="w-9 h-9 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0"
-                  aria-label={t.chatRoom.voiceMessage}
+            <div className="space-y-2">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`flex-1 min-w-0 min-h-[48px] rounded-full shadow-[0_6px_24px_rgba(15,23,42,0.10)] border px-2 py-1.5 flex items-center gap-2.5 ${
+                    isPrivacyChat
+                      ? "bg-[#242B38] border-slate-700/80"
+                      : "bg-white border-slate-200/70"
+                  }`}
                 >
-                  {playingAudioId === "draft_voice_preview" ? (
-                    <Pause className="w-4 h-4" />
-                  ) : (
-                    <Play className="w-4 h-4 ms-0.5" />
-                  )}
-                </button>
-
-                <div className="flex-1 min-w-0">
-                  <div className="text-xs font-semibold text-slate-800">
-                    {t.chatRoom.chooseVoiceLanguage}
-                  </div>
-                  <div className="text-[11px] text-slate-500 tabular-nums">
-                    {t.chatRoom.voiceMessage} · {formatDuration(pendingVoice.durationSec)}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    stopAudioPlayback();
-                    setPendingVoice(null);
-                  }}
-                  aria-label={t.chatRoom.cancelVoice}
-                  className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-200/70"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="grid grid-cols-3 gap-1.5 items-center">
                   <button
                     type="button"
-                    disabled={translatingSend || sending}
                     onClick={() =>
-                      dispatchVoiceMessage(
+                      playBase64Audio(
+                        "draft_voice_preview",
                         pendingVoice.base64,
-                        pendingVoice.mimeType,
-                        pendingVoice.durationSec,
-                        ""
+                        pendingVoice.mimeType
                       )
                     }
-                    className="min-h-[38px] px-2 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold transition-colors disabled:opacity-50"
+                    className="w-9 h-9 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors"
+                    aria-label={t.chatRoom.voiceMessage}
                   >
-                    {t.chatRoom.sendOriginalVoice}
+                    {playingAudioId === "draft_voice_preview" ? (
+                      <Pause className="w-4 h-4" />
+                    ) : (
+                      <Play className="w-4 h-4 ms-0.5" />
+                    )}
                   </button>
-                  {(["bn", "ar"] as LanguageCode[]).map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      disabled={translatingSend || sending}
-                      onClick={() => handleTranslateAndSendVoice(code)}
-                      className="min-h-[24px] px-1.5 py-0.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-[10.5px] font-semibold transition-colors disabled:opacity-50"
+
+                  <div className="flex-1 min-w-0 flex flex-col justify-center">
+                    <div className="flex items-center gap-[2.5px] h-4">
+                      {WAVE_BARS.slice(0, 14).map((h, idx) => (
+                        <span
+                          key={idx}
+                          style={{ height: `${Math.max(25, Math.round(h * 0.85))}%` }}
+                          className={`w-[2.5px] rounded-full transition-colors ${
+                            playingAudioId === "draft_voice_preview"
+                              ? isPrivacyChat
+                                ? "bg-sky-300 animate-pulse"
+                                : "bg-[#167BE0] animate-pulse"
+                              : isPrivacyChat
+                                ? "bg-sky-300/65"
+                                : "bg-[#167BE0]/55"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <div
+                      className={`text-[11px] tabular-nums leading-tight truncate mt-0.5 ${
+                        isPrivacyChat ? "text-slate-300" : "text-slate-500"
+                      }`}
                     >
-                      {sendLabelMap[code]}
-                    </button>
-                  ))}
+                      {t.chatRoom.voiceMessage} · {formatDuration(pendingVoice.durationSec)}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopAudioPlayback();
+                      setPendingVoice(null);
+                    }}
+                    aria-label={t.chatRoom.cancelVoice}
+                    className={`w-9 h-9 flex items-center justify-center rounded-full shrink-0 transition-colors ${
+                      isPrivacyChat
+                        ? "text-slate-300 hover:bg-slate-700/60 hover:text-rose-400"
+                        : "text-slate-500 hover:bg-slate-100 hover:text-rose-600"
+                    }`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5 items-center">
-                  {(["en", "ur", "hi", "es"] as LanguageCode[]).map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      disabled={translatingSend || sending}
-                      onClick={() => handleTranslateAndSendVoice(code)}
-                      className="min-h-[24px] px-1.5 py-0.5 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-[10.5px] font-semibold transition-colors disabled:opacity-50"
-                    >
-                      {sendLabelMap[code]}
-                    </button>
-                  ))}
-                </div>
+
+                <button
+                  type="button"
+                  disabled={translatingSend || sending}
+                  onClick={() =>
+                    dispatchVoiceMessage(
+                      pendingVoice.base64,
+                      pendingVoice.mimeType,
+                      pendingVoice.durationSec,
+                      ""
+                    )
+                  }
+                  aria-label={t.chatRoom.send}
+                  className="w-12 h-12 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(11,132,232,0.28)] transition-all disabled:opacity-50"
+                >
+                  <Send className="w-5 h-5 rtl:rotate-180" />
+                </button>
               </div>
+
+              {outboundTranslateEnabled && (
+                <div
+                  className={`rounded-2xl shadow-lg border p-2.5 space-y-2 ${
+                    isPrivacyChat
+                      ? "bg-[#242B38] border-slate-700/80"
+                      : "bg-white border-slate-200/80"
+                  }`}
+                >
+                  <div className={`px-0.5 text-xs font-semibold ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
+                    {t.chatRoom.chooseVoiceLanguage}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {SUPPORTED_LANGUAGES.map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        disabled={translatingSend || sending}
+                        onClick={() => handleTranslateAndSendVoice(code)}
+                        className={`min-h-[34px] px-2 py-1 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-50 truncate ${
+                          isPrivacyChat
+                            ? "bg-[#1B212C] hover:bg-[#167BE0] hover:text-white border-slate-700 text-slate-100"
+                            : "bg-slate-50 hover:bg-[#167BE0] hover:text-white border-slate-200 text-slate-800"
+                        }`}
+                      >
+                        {sendLabelMap[code]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           ) : recording ? (
-            <div className="bg-white rounded-full shadow-[0_6px_24px_rgba(15,23,42,0.12)] border border-slate-200/70 flex items-center justify-between gap-3 h-12 px-2">
+            <div
+              className={`rounded-full shadow-[0_6px_24px_rgba(15,23,42,0.12)] border flex items-center justify-between gap-3 h-12 px-2 ${
+                isPrivacyChat
+                  ? "bg-[#242B38] border-slate-700/80"
+                  : "bg-white border-slate-200/70"
+              }`}
+            >
               <button
                 type="button"
                 onClick={cancelRecording}
-                aria-label="Cancel"
-                className="w-9 h-9 flex items-center justify-center rounded-full text-slate-500 hover:bg-slate-100"
+                aria-label={t.profilePage.sections.cancelLabel}
+                className={`w-9 h-9 flex items-center justify-center rounded-full ${
+                  isPrivacyChat
+                    ? "text-slate-300 hover:bg-slate-700/60"
+                    : "text-slate-500 hover:bg-slate-100"
+                }`}
               >
                 <X className="w-5 h-5" />
               </button>
 
-              <div className="flex items-center gap-2 text-sm font-medium text-rose-600 tabular-nums">
-                <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse" />
+              <div
+                className={`flex items-center gap-2 text-sm font-medium tabular-nums ${
+                  isPrivacyChat ? "text-rose-400" : "text-rose-600"
+                }`}
+              >
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" />
                 <span>
                   {t.chatRoom.recording} · {formatDuration(recordSeconds)}
                 </span>
@@ -2895,13 +4056,19 @@ export function ChatRoom({
                 className="h-9 px-4 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold flex items-center gap-1.5"
               >
                 <Square className="w-3 h-3 fill-current" />
-                <span>{outboundTranslateEnabled ? "Next" : t.chatRoom.tapToStop}</span>
+                <span>{outboundTranslateEnabled ? t.chatRoom.nextButton : t.chatRoom.tapToStop}</span>
               </button>
             </div>
           ) : (
             <form onSubmit={handleSendText} className="flex items-end gap-2.5">
-              {/* Floating White Pill Input Box: Left Photo Icon | Middle "Message" | Right Emoji Icon */}
-              <div className="flex-1 min-w-0 min-h-[48px] bg-white rounded-[26px] shadow-[0_6px_24px_rgba(15,23,42,0.10)] border border-slate-200/70 px-2.5 py-1.5 flex items-end gap-1.5">
+              {/* Floating Pill Input Box */}
+              <div
+                className={`flex-1 min-w-0 min-h-[48px] rounded-[26px] shadow-[0_6px_24px_rgba(15,23,42,0.10)] border px-2.5 py-1.5 flex items-end gap-1.5 ${
+                  isPrivacyChat
+                    ? "bg-[#242B38] border-slate-700/80"
+                    : "bg-white border-slate-200/70"
+                }`}
+              >
                 <button
                   type="button"
                   onClick={() =>
@@ -2909,11 +4076,15 @@ export function ChatRoom({
                       prev === "attachments" ? "none" : "attachments"
                     )
                   }
-                  aria-label="Attachments"
+                  aria-label={t.chatRoom.attachmentsAria}
                   className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                     trayMode === "attachments"
-                      ? "bg-blue-50 text-[#167BE0]"
-                      : "text-slate-500 hover:bg-slate-100"
+                      ? isPrivacyChat
+                        ? "bg-sky-500/20 text-sky-300"
+                        : "bg-blue-50 text-[#167BE0]"
+                      : isPrivacyChat
+                        ? "text-slate-300 hover:bg-slate-700/60"
+                        : "text-slate-500 hover:bg-slate-100"
                   }`}
                 >
                   <ImageIcon className="w-5 h-5" />
@@ -2953,7 +4124,9 @@ export function ChatRoom({
                     }
                   }}
                   placeholder={t.chatRoom.messagePlaceholder}
-                  className={`flex-1 min-w-0 min-h-[36px] max-h-[120px] py-1.5 px-1 bg-transparent ${fontClass} leading-5 text-slate-900 placeholder:text-slate-400 resize-none overflow-y-auto focus:outline-none`}
+                  className={`flex-1 min-w-0 min-h-[36px] max-h-[120px] py-1.5 px-1 bg-transparent ${fontClass} leading-5 placeholder:text-slate-400 resize-none overflow-y-auto focus:outline-none ${
+                    isPrivacyChat ? "text-slate-100" : "text-slate-900"
+                  }`}
                 />
 
                 {draft.trim().length > 0 && outboundTranslateEnabled && (
@@ -2965,7 +4138,9 @@ export function ChatRoom({
                     className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                       sendMenuOpen
                         ? "bg-[#167BE0] text-white"
-                        : "bg-blue-50 text-[#167BE0] hover:bg-blue-100"
+                        : isPrivacyChat
+                          ? "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
+                          : "bg-blue-50 text-[#167BE0] hover:bg-blue-100"
                     }`}
                   >
                     <Languages className="w-4 h-4" />
@@ -2977,11 +4152,15 @@ export function ChatRoom({
                   onClick={() =>
                     setTrayMode((prev) => (prev === "emoji" ? "none" : "emoji"))
                   }
-                  aria-label="Emoji"
+                  aria-label={t.chatRoom.emojiAria}
                   className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                     trayMode === "emoji"
-                      ? "bg-blue-50 text-[#167BE0]"
-                      : "text-slate-500 hover:bg-slate-100"
+                      ? isPrivacyChat
+                        ? "bg-sky-500/20 text-sky-300"
+                        : "bg-blue-50 text-[#167BE0]"
+                      : isPrivacyChat
+                        ? "text-slate-300 hover:bg-slate-700/60"
+                        : "text-slate-500 hover:bg-slate-100"
                   }`}
                 >
                   <Smile className="w-5 h-5" />
@@ -3014,7 +4193,13 @@ export function ChatRoom({
 
         {/* Rising Attachment Drawer (8 items: Gallery, Camera, Location, Contacts, File, Audio, SUR AI, Translate On/Off) */}
         {trayMode === "attachments" && (
-          <div className="bg-white border-t border-slate-200/80 px-4 py-4 shadow-inner">
+          <div
+            className={`border-t px-4 py-4 shadow-inner ${
+              isPrivacyChat
+                ? "bg-[#1D222D] border-slate-800"
+                : "bg-white border-slate-200/80"
+            }`}
+          >
             <div className="grid grid-cols-4 gap-y-4 gap-x-2 max-w-md mx-auto">
               {[
                 {
@@ -3085,8 +4270,12 @@ export function ChatRoom({
                   icon: Languages,
                   tone: outboundTranslateEnabled
                     ? "bg-[#167BE0] text-white"
-                    : "bg-slate-100 text-slate-500",
-                  badge: outboundTranslateEnabled ? "ON" : "OFF",
+                    : isPrivacyChat
+                      ? "bg-slate-700 text-slate-300"
+                      : "bg-slate-100 text-slate-500",
+                  badge: outboundTranslateEnabled
+                    ? t.profilePage.sections.onBadge
+                    : t.profilePage.sections.offBadge,
                   onClick: toggleOutboundTranslate,
                 },
               ].map((item) => {
@@ -3114,7 +4303,11 @@ export function ChatRoom({
                         </span>
                       )}
                     </span>
-                    <span className="text-[11px] font-medium text-slate-700 text-center leading-tight">
+                    <span
+                      className={`text-[11px] font-medium text-center leading-tight ${
+                        isPrivacyChat ? "text-slate-200" : "text-slate-700"
+                      }`}
+                    >
                       {item.label}
                     </span>
                   </button>
@@ -3126,7 +4319,13 @@ export function ChatRoom({
 
         {/* Rising Emoji Drawer */}
         {trayMode === "emoji" && (
-          <div className="bg-white border-t border-slate-200/80 px-4 py-3">
+          <div
+            className={`border-t px-4 py-3 ${
+              isPrivacyChat
+                ? "bg-[#1D222D] border-slate-800"
+                : "bg-white border-slate-200/80"
+            }`}
+          >
             <div className="grid grid-cols-8 gap-1.5 max-w-md mx-auto">
               {QUICK_EMOJIS.map((emoji) => (
                 <button
@@ -3137,7 +4336,9 @@ export function ChatRoom({
                     setComposerDraft(next);
                     textareaRef.current?.focus();
                   }}
-                  className="h-10 rounded-xl hover:bg-slate-100 text-xl flex items-center justify-center transition-colors"
+                  className={`h-10 rounded-xl text-xl flex items-center justify-center transition-colors ${
+                    isPrivacyChat ? "hover:bg-slate-700/60" : "hover:bg-slate-100"
+                  }`}
                 >
                   {emoji}
                 </button>
@@ -3148,17 +4349,27 @@ export function ChatRoom({
 
         {/* Rising SUR AI Assistant Drawer */}
         {trayMode === "sur_ai" && (
-          <div className="bg-white border-t border-slate-200/80 px-4 py-3.5 space-y-2.5">
+          <div
+            className={`border-t px-4 py-3.5 space-y-2.5 ${
+              isPrivacyChat
+                ? "bg-[#1D222D] border-slate-800 text-slate-100"
+                : "bg-white border-slate-200/80 text-slate-900"
+            }`}
+          >
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 text-sm font-bold text-[#167BE0]">
+              <div className={`flex items-center gap-1.5 text-sm font-bold ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
                 <Sparkles className="w-4 h-4" />
                 <span>{t.chatRoom.surAiTitle}</span>
               </div>
               <button
                 type="button"
                 onClick={() => setTrayMode("none")}
-                className="p-1 rounded-full hover:bg-slate-100 text-slate-400"
-                aria-label="Close SUR AI"
+                className={`p-1 rounded-full ${
+                  isPrivacyChat
+                    ? "hover:bg-slate-700 text-slate-300"
+                    : "hover:bg-slate-100 text-slate-400"
+                }`}
+                aria-label={t.chatRoom.closeSurAiAria}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3171,7 +4382,11 @@ export function ChatRoom({
                 onChange={(e) => setSurAiPrompt(e.target.value)}
                 placeholder={t.chatRoom.surAiPlaceholder}
                 autoFocus
-                className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none"
+                className={`flex-1 min-w-0 h-10 px-3 rounded-xl border text-sm focus:outline-none ${
+                  isPrivacyChat
+                    ? "bg-[#242B38] border-slate-700 text-slate-100 focus:bg-[#2B3342]"
+                    : "bg-slate-50 border-slate-200 text-slate-900 focus:bg-white"
+                }`}
               />
               <button
                 type="submit"
@@ -3187,8 +4402,18 @@ export function ChatRoom({
             </form>
 
             {surAiReply && (
-              <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-100 space-y-2">
-                <p className="text-xs text-slate-800 whitespace-pre-wrap leading-relaxed">
+              <div
+                className={`p-3 rounded-xl border space-y-2 ${
+                  isPrivacyChat
+                    ? "bg-[#242B38] border-slate-700"
+                    : "bg-blue-50/70 border-blue-100"
+                }`}
+              >
+                <p
+                  className={`text-xs whitespace-pre-wrap leading-relaxed ${
+                    isPrivacyChat ? "text-slate-100" : "text-slate-800"
+                  }`}
+                >
                   {surAiReply}
                 </p>
                 <div className="flex items-center gap-2 justify-end">
@@ -3199,7 +4424,11 @@ export function ChatRoom({
                       setTrayMode("none");
                       textareaRef.current?.focus();
                     }}
-                    className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                    className={`px-3 py-1.5 rounded-lg border text-xs font-semibold ${
+                      isPrivacyChat
+                        ? "bg-[#1B212C] border-slate-700 text-slate-100 hover:bg-slate-700"
+                        : "bg-white border-slate-200 text-slate-800 hover:bg-slate-50"
+                    }`}
                   >
                     {t.chatRoom.surAiInsert}
                   </button>
@@ -3281,7 +4510,7 @@ export function ChatRoom({
                         >
                           <Download className="w-5 h-5" />
                           <span className="text-[10px] font-semibold">
-                            {m.mediaQuality === "hd" ? "HD" : "Normal"}
+                            {m.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal}
                           </span>
                         </button>
                       );
@@ -3299,7 +4528,7 @@ export function ChatRoom({
                       >
                         <img
                           src={src}
-                          alt={m.fileName || "Photo"}
+                          alt={m.fileName || t.chatRoom.photoLabel}
                           className="w-full h-full object-cover"
                         />
                       </button>
@@ -3389,7 +4618,7 @@ export function ChatRoom({
                         <FileText className="w-5 h-5 text-[#167BE0] shrink-0" />
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-900 truncate">
-                            {m.fileName || "Document"}
+                            {m.fileName || t.chatRoom.documentLabel}
                           </div>
                           <div className="text-xs text-slate-500">
                             {formatBytes(m.fileSize)}
@@ -3521,7 +4750,7 @@ export function ChatRoom({
       {/* Wallpaper Picker Modal */}
       {wallpaperOpen && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 space-y-4">
+          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3.5 max-h-[85vh] overflow-y-auto sur-scroll">
             <div className="flex items-center justify-between">
               <h3 className="font-display font-bold text-base text-slate-900">
                 {t.chatRoom.wallpaperTitle}
@@ -3534,35 +4763,227 @@ export function ChatRoom({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="grid grid-cols-3 gap-2.5">
-              {(
-                [
-                  { id: "default", label: t.profilePage.sections.bgDefault, cls: "bg-[#F5F7FB]" },
-                  { id: "soft_blue", label: t.profilePage.sections.bgSoftBlue, cls: "bg-[#EBF3FF]" },
-                  { id: "cool_gray", label: t.profilePage.sections.bgCoolGray, cls: "bg-[#ECEFF4]" },
-                  { id: "mint_tint", label: t.profilePage.sections.bgMintTint, cls: "bg-[#ECFDF5]" },
-                  { id: "warm_sand", label: t.profilePage.sections.bgWarmSand, cls: "bg-[#FAF5EB]" },
-                  { id: "soft_lavender", label: t.profilePage.sections.bgSoftLavender, cls: "bg-[#F3F0FF]" },
-                ] as Array<{ id: ChatBackgroundId; label: string; cls: string }>
-              ).map((wp) => (
-                <button
-                  key={wp.id}
-                  type="button"
-                  onClick={() => {
-                    handleChangeWallpaper(wp.id);
-                    setWallpaperOpen(false);
-                  }}
-                  className={`p-2 rounded-2xl border text-center space-y-1.5 transition-all ${
-                    chatBackground === wp.id
-                      ? "border-[#167BE0] ring-2 ring-[#167BE0]/20"
-                      : "border-slate-200"
-                  }`}
-                >
-                  <div className={`w-full h-12 rounded-xl border border-slate-200/70 ${wp.cls}`} />
-                  <div className="text-xs font-medium text-slate-800">{wp.label}</div>
-                </button>
-              ))}
-            </div>
+
+            <input
+              ref={chatWallpaperInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                void handlePickChatGalleryWallpaper(file);
+              }}
+            />
+
+            {(() => {
+              const s = t.profilePage.sections;
+              const bgLabelMap: Partial<Record<ChatBackgroundId, string>> = {
+                default: s.bgDefault,
+                soft_blue: s.bgSoftBlue,
+                cool_gray: s.bgCoolGray,
+                mint_tint: s.bgMintTint,
+                warm_sand: s.bgWarmSand,
+                soft_lavender: s.bgSoftLavender,
+                solid_blue: s.bgSolidBlue,
+                solid_teal: s.bgSolidTeal,
+                solid_plum: s.bgSolidPlum,
+                solid_slate: s.bgSolidSlate,
+                floral_blossom: s.bgFloralBlossom,
+                floral_botanical: s.bgFloralBotanical,
+                floral_lavender: s.bgFloralLavender,
+                floral_rose: s.bgFloralRose,
+              };
+
+              return (
+                <div className="space-y-3">
+                  {/* Soft / Pastel Colors (4) */}
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      {s.wallpaperSoftGroup}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {SOFT_WALLPAPERS.map((wp) => {
+                        const active = chatBackground === wp.id;
+                        return (
+                          <button
+                            key={wp.id}
+                            type="button"
+                            onClick={() => {
+                              void handleChangeWallpaper(wp.id);
+                              setWallpaperOpen(false);
+                            }}
+                            className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
+                              active
+                                ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
+                                : "border-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <div
+                              className="w-full h-7 rounded-lg border border-slate-200/80 flex items-center justify-center"
+                              style={{ backgroundColor: wp.color }}
+                            >
+                              {active && <Check className="w-3.5 h-3.5 text-[#167BE0]" />}
+                            </div>
+                            <div className="text-[10.5px] font-medium text-slate-800 truncate">
+                              {bgLabelMap[wp.id] || wp.id}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Solid Colors (4) */}
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      {s.wallpaperSolidGroup}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {SOLID_WALLPAPERS.map((wp) => {
+                        const active = chatBackground === wp.id;
+                        return (
+                          <button
+                            key={wp.id}
+                            type="button"
+                            onClick={() => {
+                              void handleChangeWallpaper(wp.id);
+                              setWallpaperOpen(false);
+                            }}
+                            className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
+                              active
+                                ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
+                                : "border-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <div
+                              className="w-full h-7 rounded-lg border border-slate-200/50 flex items-center justify-center"
+                              style={{ backgroundColor: wp.color }}
+                            >
+                              {active && <Check className="w-3.5 h-3.5 text-white" />}
+                            </div>
+                            <div className="text-[10.5px] font-medium text-slate-800 truncate">
+                              {bgLabelMap[wp.id] || wp.id}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Floral Backgrounds (4) */}
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-semibold text-slate-500">
+                      {s.wallpaperFloralGroup}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {FLORAL_WALLPAPERS.map((wp) => {
+                        const active = chatBackground === wp.id;
+                        return (
+                          <button
+                            key={wp.id}
+                            type="button"
+                            onClick={() => {
+                              void handleChangeWallpaper(wp.id);
+                              setWallpaperOpen(false);
+                            }}
+                            className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
+                              active
+                                ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
+                                : "border-slate-200 hover:bg-slate-50"
+                            }`}
+                          >
+                            <div
+                              className="w-full h-10 rounded-lg border border-slate-200/80 bg-cover bg-center flex items-center justify-center"
+                              style={{
+                                backgroundColor: wp.color,
+                                backgroundImage: wp.imageUrl
+                                  ? `url("${wp.imageUrl}")`
+                                  : undefined,
+                              }}
+                            >
+                              {active && (
+                                <span className="w-4 h-4 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-xs">
+                                  <Check className="w-2.5 h-2.5" />
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10.5px] font-medium text-slate-800 truncate">
+                              {bgLabelMap[wp.id] || wp.id}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Custom Photo from Phone Gallery */}
+                  <div className="pt-1 space-y-1.5">
+                    {customWallpaperUrl ? (
+                      <div
+                        className={`p-1.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                          chatBackground === "custom"
+                            ? "border-[#167BE0] bg-blue-50/40"
+                            : "border-slate-200/80 bg-slate-50/70"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleChangeWallpaper(
+                              "custom",
+                              customWallpaperName ||
+                                currentUser.preferences?.customWallpaperName ||
+                                s.customWallpaperLabel
+                            );
+                            setWallpaperOpen(false);
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 text-start"
+                        >
+                          <img
+                            src={customWallpaperUrl}
+                            alt={s.customWallpaperLabel}
+                            className="w-9 h-9 rounded-lg object-cover border border-slate-200/80 shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                              <span className="truncate">{s.customWallpaperLabel}</span>
+                              {chatBackground === "custom" && (
+                                <Check className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
+                              )}
+                            </div>
+                            <div className="text-[10.5px] text-slate-500 truncate">
+                              {currentUser.preferences?.customWallpaperName ||
+                                customWallpaperName ||
+                                s.customWallpaperLabel}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => chatWallpaperInputRef.current?.click()}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[#167BE0] text-[11px] font-semibold shrink-0 transition-colors"
+                        >
+                          {s.changeWallpaperFromGallery}
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => chatWallpaperInputRef.current?.click()}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-[#167BE0] text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <ImageIcon className="w-4 h-4 shrink-0" />
+                        <span>{s.chooseWallpaperFromGallery}</span>
+                      </button>
+                    )}
+                    {wallpaperError && (
+                      <p className="text-[11px] text-rose-600 px-1">{wallpaperError}</p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -3592,6 +5013,218 @@ export function ChatRoom({
                 className="min-h-[42px] rounded-xl bg-rose-600 text-white text-sm font-semibold disabled:opacity-50"
               >
                 {t.profilePage.sections.yes}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Privacy Chat Settings Modal (includes ON/OFF toggle & Auto-Delete Timer inside Privacy Chat) */}
+      {privacyChatModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-display font-bold text-base text-slate-900 truncate">
+                    {t.chatRoom.menuPrivacyChat}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrivacyChatModalOpen(false)}
+                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500 shrink-0"
+                aria-label={t.profilePage.sections.closeLabel}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 leading-relaxed">
+              {t.chatRoom.privacyChatModalDesc}
+            </p>
+
+            {/* Privacy Chat ON/OFF Toggle */}
+            <button
+              type="button"
+              disabled={menuActionLoading}
+              onClick={() => setPrivacyChatEnabled(!isPrivacyChat)}
+              className={`w-full min-h-[48px] px-4 rounded-2xl border flex items-center justify-between gap-3 transition-colors ${
+                isPrivacyChat
+                  ? "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+                  : "bg-slate-50 border-slate-200 text-slate-800"
+              }`}
+            >
+              <span className="flex items-center gap-2.5 text-sm font-semibold">
+                <Lock className={`w-4 h-4 ${isPrivacyChat ? "text-emerald-600" : "text-slate-400"}`} />
+                <span>{t.chatRoom.privacyChatToggleLabel}</span>
+              </span>
+              <span
+                className={`w-11 h-6 rounded-full p-0.5 flex items-center transition-colors shrink-0 ${
+                  isPrivacyChat ? "bg-emerald-600 justify-end" : "bg-slate-300 justify-start"
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+              </span>
+            </button>
+
+            {/* Auto-Delete Timer inside Privacy Chat */}
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 px-0.5">
+                <Clock className="w-3.5 h-3.5 text-[#167BE0]" />
+                <span>{t.chatRoom.privacyAutoDeleteLabel}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: "off", label: t.chatRoom.autoDeleteOff },
+                    { id: "24h", label: t.chatRoom.autoDelete24h },
+                    { id: "7d", label: t.chatRoom.autoDelete7d },
+                    { id: "30d", label: t.chatRoom.autoDelete30d },
+                  ] as Array<{ id: AutoDeleteDuration; label: string }>
+                ).map((opt) => {
+                  const selected = autoDeleteMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={menuActionLoading}
+                      onClick={() => handleSetAutoDelete(opt.id)}
+                      className={`min-h-[42px] px-3 rounded-2xl border flex items-center justify-between gap-2 text-xs font-semibold transition-colors ${
+                        selected
+                          ? "bg-blue-50 border-[#167BE0] text-[#167BE0]"
+                          : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800"
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {selected && <Check className="w-4 h-4 text-[#167BE0] shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPrivacyChatModalOpen(false)}
+              className="w-full min-h-[42px] rounded-2xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-sm font-semibold transition-colors"
+            >
+              {t.chatRoom.privacyChatDoneBtn}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Report Confirmation Modal */}
+      {reportConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-5">
+          <div className="w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-3.5 shadow-xl">
+            <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+              <Flag className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="font-display font-bold text-base text-slate-900">
+                {t.chatRoom.reportConfirmTitle}
+              </p>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                {t.chatRoom.reportConfirmDesc}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setReportConfirmOpen(false)}
+                className="min-h-[42px] rounded-xl bg-slate-100 text-slate-800 text-sm font-semibold"
+              >
+                {t.profilePage.sections.no}
+              </button>
+              <button
+                type="button"
+                disabled={menuActionLoading}
+                onClick={handleConfirmReport}
+                className="min-h-[42px] rounded-xl bg-amber-600 text-white text-sm font-semibold disabled:opacity-50"
+              >
+                {t.chatRoom.reportSubmit}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Block / Unblock Confirmation Modal */}
+      {blockConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-5">
+          <div className="w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-3.5 shadow-xl">
+            <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <Ban className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="font-display font-bold text-base text-slate-900">
+                {isBlockedPeer
+                  ? t.chatRoom.unblockConfirmTitle
+                  : t.chatRoom.blockConfirmTitle}
+              </p>
+              {!isBlockedPeer && (
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  {t.chatRoom.blockConfirmDesc}
+                </p>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setBlockConfirmOpen(false)}
+                className="min-h-[42px] rounded-xl bg-slate-100 text-slate-800 text-sm font-semibold"
+              >
+                {t.profilePage.sections.no}
+              </button>
+              <button
+                type="button"
+                disabled={menuActionLoading}
+                onClick={handleConfirmToggleBlock}
+                className="min-h-[42px] rounded-xl bg-rose-600 text-white text-sm font-semibold disabled:opacity-50"
+              >
+                {isBlockedPeer ? t.chatRoom.menuUnblock : t.chatRoom.menuBlock}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2-Tap Delete Contact Confirmation Modal */}
+      {deleteContactConfirmOpen && (
+        <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-5">
+          <div className="w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-3.5 shadow-xl">
+            <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <UserMinus className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="font-display font-bold text-base text-slate-900">
+                {t.chatRoom.deleteContactConfirmTitle}
+              </p>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                {t.chatRoom.deleteContactConfirmDesc}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeleteContactConfirmOpen(false)}
+                className="min-h-[42px] rounded-xl bg-slate-100 text-slate-800 text-sm font-semibold"
+              >
+                {t.profilePage.sections.no}
+              </button>
+              <button
+                type="button"
+                disabled={menuActionLoading}
+                onClick={handleConfirmDeleteContact}
+                className="min-h-[42px] rounded-xl bg-rose-600 text-white text-sm font-semibold disabled:opacity-50"
+              >
+                {t.chatRoom.deleteContactConfirmBtn}
               </button>
             </div>
           </div>
@@ -3689,144 +5322,285 @@ export function ChatRoom({
         </div>
       )}
 
-      {/* Pre-Send Photo / Video Normal vs HD Quality Sheet */}
-      {pendingMedia && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden flex flex-col max-h-[90vh]">
-            <header className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="font-display font-bold text-base text-slate-900">
-                {t.chatRoom.qualityPickerTitle}
-              </h3>
+      {/* Multi-Photo / Video Gallery Preview + Bottom Action Bar ([Thumb] [Caption + small HD] [small (1)] [Send]) */}
+      {pendingBatch && (() => {
+        const activeItem =
+          pendingBatch.items[pendingBatch.activeIdx] || pendingBatch.items[0];
+        if (!activeItem) return null;
+        const activeVariant =
+          activeItem.variants[pendingBatch.selectedQuality] || activeItem.variants.normal;
+        const previewSrc = activeVariant?.dataUrl || activeItem.previewObjectUrl;
+        const isAnyWait = pendingBatch.items.some(
+          (it) => it.compressing && !it.variants[pendingBatch.selectedQuality]
+        );
+        const totalSizeBytes = pendingBatch.items.reduce(
+          (acc, it) =>
+            acc +
+            (it.variants[pendingBatch.selectedQuality]?.sizeBytes ??
+              it.variants.normal?.sizeBytes ??
+              0),
+          0
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/95 flex flex-col">
+            {/* Compact Top Header */}
+            <header className="h-14 px-3 flex items-center justify-between text-white shrink-0 pt-safe">
               <button
                 type="button"
-                onClick={() => setPendingMedia(null)}
-                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500"
+                onClick={handleClosePendingBatch}
+                aria-label={t.profilePage.sections.closeLabel}
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
               >
                 <X className="w-5 h-5" />
               </button>
-            </header>
 
-            <div className="p-4 space-y-3.5 overflow-y-auto sur-scroll">
-              {/* Preview */}
-              <div className="relative rounded-2xl bg-slate-950 overflow-hidden flex items-center justify-center h-52">
-                {pendingMedia.variants[pendingMedia.selectedQuality]?.dataUrl ? (
-                  pendingMedia.kind === "image" ? (
-                    <img
-                      src={pendingMedia.variants[pendingMedia.selectedQuality]!.dataUrl}
-                      alt={pendingMedia.fileName}
-                      className="max-h-full max-w-full object-contain"
-                    />
-                  ) : (
-                    <video
-                      controls
-                      playsInline
-                      src={pendingMedia.variants[pendingMedia.selectedQuality]!.dataUrl}
-                      className="max-h-full max-w-full object-contain"
-                    />
-                  )
-                ) : (
-                  <div className="text-center text-white space-y-2">
-                    <Loader2 className="w-7 h-7 animate-spin mx-auto text-blue-400" />
-                    <div className="text-xs font-medium text-slate-200">
-                      {t.chatRoom.compressingMedia}
-                      {pendingMedia.kind === "video" && pendingMedia.progressPct > 0
-                        ? ` ${pendingMedia.progressPct}%`
-                        : ""}
-                    </div>
-                  </div>
-                )}
-
-                {pendingMedia.variants[pendingMedia.selectedQuality] && (
-                  <span className="absolute bottom-2.5 end-2.5 px-2.5 py-1 rounded-full bg-black/70 text-white text-[11px] font-semibold tabular-nums">
-                    {formatBytes(pendingMedia.variants[pendingMedia.selectedQuality]!.sizeBytes)}
+              <div className="flex items-center gap-2 text-xs font-medium text-white/90">
+                <span className="tabular-nums">
+                  {pendingBatch.activeIdx + 1} / {pendingBatch.items.length}
+                </span>
+                <span className="text-white/40">·</span>
+                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[11px] font-semibold tabular-nums">
+                  {pendingBatch.selectedQuality === "hd"
+                    ? t.chatRoom.qualityHd
+                    : t.chatRoom.qualityNormal}
+                  {totalSizeBytes > 0 ? ` · ${formatBytes(totalSizeBytes)}` : ""}
+                </span>
+                {pendingBatch.viewOnce && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#167BE0] text-white text-[10.5px] font-semibold inline-flex items-center gap-1">
+                    <ViewOnceIcon className="w-3.5 h-3.5" />
+                    <span>{t.chatRoom.viewOnce}</span>
                   </span>
                 )}
               </div>
 
-              {/* 2 Quality Options: Normal (Default) vs HD */}
-              <div className="grid grid-cols-2 gap-2.5">
-                {(["normal", "hd"] as MediaQuality[]).map((q) => {
-                  const selected = pendingMedia.selectedQuality === q;
-                  const variant = pendingMedia.variants[q];
-                  const desc =
-                    q === "normal"
-                      ? pendingMedia.kind === "image"
-                        ? t.chatRoom.qualityNormalPhotoDesc
-                        : t.chatRoom.qualityNormalVideoDesc
-                      : pendingMedia.kind === "image"
-                        ? t.chatRoom.qualityHdPhotoDesc
-                        : t.chatRoom.qualityHdVideoDesc;
-                  return (
-                    <button
-                      key={q}
-                      type="button"
-                      disabled={pendingMedia.compressing}
-                      onClick={() => handleSelectMediaQuality(q)}
-                      className={`p-3 rounded-2xl border text-start transition-all ${
-                        selected
-                          ? "border-[#167BE0] bg-blue-50/70 ring-2 ring-[#167BE0]/20"
-                          : "border-slate-200 bg-white hover:bg-slate-50"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="font-display font-bold text-sm text-slate-900">
-                          {q === "normal" ? t.chatRoom.qualityNormal : t.chatRoom.qualityHd}
-                        </span>
-                        {variant && (
-                          <span className="text-[11px] font-semibold text-[#167BE0] tabular-nums">
-                            {formatBytes(variant.sizeBytes)}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-600 mt-1 leading-snug">
-                        {desc}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-
-              {pendingMedia.error && (
-                <p className="text-xs text-rose-600 bg-rose-50 rounded-xl px-3 py-2">
-                  {pendingMedia.error}
-                </p>
-              )}
-
-              <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                <span>{t.chatRoom.thirtyDayExpiryNote}</span>
-              </p>
-
-              <div className="flex items-center gap-2 pt-1">
-                <input
-                  type="text"
-                  value={pendingMedia.caption}
-                  onChange={(e) =>
-                    setPendingMedia((prev) =>
-                      prev ? { ...prev, caption: e.target.value } : prev
-                    )
-                  }
-                  placeholder={t.chatRoom.captionPlaceholder}
-                  className="flex-1 min-w-0 h-11 px-3.5 rounded-full bg-slate-100 text-sm text-slate-900 focus:bg-white focus:ring-2 focus:ring-[#167BE0]/20 focus:outline-none"
-                />
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={
-                    pendingMedia.compressing ||
-                    sending ||
-                    !pendingMedia.variants[pendingMedia.selectedQuality]
-                  }
-                  onClick={handleSendPendingMedia}
-                  className="h-11 px-5 rounded-full bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 shrink-0"
+                  onClick={() => addMoreGalleryInputRef.current?.click()}
+                  aria-label={t.chatRoom.addMoreMedia}
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors"
                 >
-                  <Send className="w-4 h-4 rtl:rotate-180" />
-                  <span>{t.chatRoom.sendNow}</span>
+                  <Plus className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveBatchItem(pendingBatch.activeIdx)}
+                  aria-label={t.chatRoom.actionDelete}
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-rose-500/80 flex items-center justify-center transition-colors"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </header>
+
+            {/* Main Photo / Video Preview */}
+            <div className="flex-1 min-h-0 flex items-center justify-center p-3 relative">
+              {activeItem.kind === "image" ? (
+                <img
+                  src={previewSrc}
+                  alt={activeItem.fileName}
+                  className="max-h-full max-w-full rounded-2xl object-contain"
+                />
+              ) : (
+                <video
+                  controls
+                  playsInline
+                  src={previewSrc}
+                  className="max-h-full max-w-full rounded-2xl object-contain"
+                />
+              )}
+
+              {activeItem.compressing && (
+                <div className="absolute bottom-5 start-1/2 -translate-x-1/2 px-3 py-1 rounded-full bg-black/70 text-white text-xs font-medium inline-flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400" />
+                  <span>
+                    {t.chatRoom.compressingMedia}
+                    {activeItem.kind === "video" && activeItem.progressPct > 0
+                      ? ` ${activeItem.progressPct}%`
+                      : ""}
+                  </span>
+                </div>
+              )}
+
+              {activeItem.error && (
+                <div className="absolute top-4 inset-x-4 max-w-sm mx-auto px-3 py-2 rounded-xl bg-rose-600/90 text-white text-xs text-center">
+                  {activeItem.error}
+                </div>
+              )}
+            </div>
+
+            {/* Multi-Selection Thumbnail Strip (shown cleanly when 2+ items selected) */}
+            {pendingBatch.items.length > 1 && (
+              <div className="px-3 pb-2 flex items-center gap-2 overflow-x-auto sur-scroll shrink-0 justify-center">
+                {pendingBatch.items.map((item, idx) => {
+                  const isActive = idx === pendingBatch.activeIdx;
+                  const thumbUrl =
+                    item.variants.normal?.dataUrl ||
+                    item.variants.hd?.dataUrl ||
+                    item.previewObjectUrl;
+                  return (
+                    <div key={item.id} className="relative shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingBatch((prev) =>
+                            prev ? { ...prev, activeIdx: idx } : prev
+                          )
+                        }
+                        className={`w-11 h-11 rounded-xl overflow-hidden border-2 transition-all block ${
+                          isActive
+                            ? "border-[#167BE0] scale-105"
+                            : "border-white/25 opacity-75 hover:opacity-100"
+                        }`}
+                      >
+                        {item.kind === "image" ? (
+                          <img
+                            src={thumbUrl}
+                            alt={item.fileName}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <video
+                            muted
+                            playsInline
+                            src={thumbUrl}
+                            className="w-full h-full object-cover"
+                          />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveBatchItem(idx)}
+                        aria-label={t.chatRoom.actionDelete}
+                        className="absolute -top-1 -end-1 w-4 h-4 rounded-full bg-slate-900/90 border border-white/40 text-white flex items-center justify-center"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+                {pendingBatch.items.length < 20 && (
+                  <button
+                    type="button"
+                    onClick={() => addMoreGalleryInputRef.current?.click()}
+                    aria-label={t.chatRoom.addMoreMedia}
+                    className="w-11 h-11 rounded-xl border border-dashed border-white/40 bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 transition-colors"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Screenshot-2 Styled Compact Bottom Action Bar */}
+            <div className="px-3 pt-1.5 pb-4 pb-safe bg-gradient-to-t from-black/95 via-black/75 to-transparent shrink-0">
+              {pendingBatch.viewOnce && (
+                <div className="mb-2 flex justify-center">
+                  <span className="px-3 py-0.5 rounded-full bg-white/10 border border-white/15 text-white/90 text-[11px] font-medium">
+                    {t.chatRoom.viewOnceProtectedNotice}
+                  </span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 max-w-xl mx-auto">
+                {/* Active Thumbnail Preview + Tap to Add More */}
+                <button
+                  type="button"
+                  onClick={() => addMoreGalleryInputRef.current?.click()}
+                  aria-label={t.chatRoom.addMoreMedia}
+                  className="relative w-10 h-10 rounded-xl overflow-hidden border border-white/30 bg-white/10 shrink-0"
+                >
+                  {activeItem.kind === "image" ? (
+                    <img
+                      src={previewSrc}
+                      alt={activeItem.fileName}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <video
+                      muted
+                      playsInline
+                      src={previewSrc}
+                      className="w-full h-full object-cover"
+                    />
+                  )}
+                  <span className="absolute bottom-0 end-0 w-4 h-4 rounded-tl-md bg-black/70 text-white flex items-center justify-center">
+                    <Plus className="w-2.5 h-2.5" />
+                  </span>
+                </button>
+
+                {/* White Caption Pill with Small HD Toggle Inside */}
+                <div className="flex-1 min-w-0 h-10 rounded-full bg-white ps-3.5 pe-1.5 flex items-center gap-1.5 shadow-sm">
+                  <input
+                    type="text"
+                    value={pendingBatch.caption}
+                    disabled={pendingBatch.viewOnce}
+                    onChange={(e) =>
+                      setPendingBatch((prev) =>
+                        prev ? { ...prev, caption: e.target.value } : prev
+                      )
+                    }
+                    placeholder={
+                      pendingBatch.viewOnce
+                        ? t.chatRoom.viewOnce
+                        : t.chatRoom.captionPlaceholder
+                    }
+                    className="flex-1 min-w-0 bg-transparent text-[13.5px] text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleToggleBatchHd}
+                    aria-pressed={pendingBatch.selectedQuality === "hd"}
+                    className={`h-6 px-1.5 rounded-md text-[10px] font-extrabold tracking-tight border shrink-0 transition-all ${
+                      pendingBatch.selectedQuality === "hd"
+                        ? "bg-[#167BE0] text-white border-[#167BE0] shadow-xs"
+                        : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/80"
+                    }`}
+                  >
+                    {t.chatRoom.qualityHd}
+                  </button>
+                </div>
+
+                {/* Small View Once (1) Button Between HD & Send */}
+                <button
+                  type="button"
+                  onClick={handleToggleBatchViewOnce}
+                  aria-pressed={pendingBatch.viewOnce}
+                  aria-label={t.chatRoom.viewOnce}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-all ${
+                    pendingBatch.viewOnce
+                      ? "bg-[#167BE0] text-white ring-2 ring-white/80 shadow-md"
+                      : "bg-white/15 text-white/90 hover:bg-white/25"
+                  }`}
+                >
+                  <ViewOnceIcon className="w-4 h-4" />
+                </button>
+
+                {/* Circular SUR Blue Send Button with Multi-Item Count */}
+                <button
+                  type="button"
+                  disabled={sending || isAnyWait}
+                  onClick={handleSendPendingBatch}
+                  aria-label={t.chatRoom.send}
+                  className="relative w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 disabled:opacity-50 text-white flex items-center justify-center shrink-0 shadow-[0_4px_14px_rgba(22,123,224,0.45)] transition-all"
+                >
+                  {sending ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Send className="w-4 h-4 rtl:rotate-180" />
+                  )}
+                  {pendingBatch.items.length > 1 && (
+                    <span className="absolute -top-1 -end-1 min-w-[17px] h-[17px] px-1 rounded-full bg-white text-[#167BE0] text-[10px] font-bold flex items-center justify-center shadow-xs tabular-nums">
+                      {pendingBatch.items.length}
+                    </span>
+                  )}
                 </button>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Long-Press Context Action Sheet */}
       {contextMenuMsg && (
@@ -3842,7 +5616,18 @@ export function ChatRoom({
               {buildReplySnippet(contextMenuMsg)}
             </div>
 
-            {contextMenuMsg.type === "image" || contextMenuMsg.type === "video" ? (
+            {contextMenuMsg.viewOnce ? (
+              <div className="divide-y divide-slate-100">
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSingleMessage(contextMenuMsg)}
+                  className="w-full py-3 px-2 flex items-center gap-3 text-sm font-medium text-rose-600 hover:bg-rose-50 rounded-xl"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>{t.chatRoom.actionDelete}</span>
+                </button>
+              </div>
+            ) : contextMenuMsg.type === "image" || contextMenuMsg.type === "video" ? (
               <div className="divide-y divide-slate-100">
                 <button
                   type="button"
@@ -4022,7 +5807,7 @@ export function ChatRoom({
                 setLightboxMenuOpen(false);
                 setLightboxMedia(null);
               }}
-              aria-label="Close"
+              aria-label={t.profilePage.sections.closeLabel}
               className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
             >
               <X className="w-5 h-5" />
@@ -4030,10 +5815,13 @@ export function ChatRoom({
 
             <div className="text-center min-w-0 px-2">
               <div className="text-xs font-semibold text-white truncate max-w-[180px]">
-                {lightboxMedia.msg.fileName || (lightboxMedia.kind === "video" ? "Video" : "Photo")}
+                {lightboxMedia.msg.fileName ||
+                  (lightboxMedia.kind === "video" ? t.chatRoom.videoLabel : t.chatRoom.photoLabel)}
               </div>
               <div className="text-[10px] text-slate-300 uppercase">
-                {lightboxMedia.msg.mediaQuality === "hd" ? "HD" : "Normal"}
+                {lightboxMedia.msg.mediaQuality === "hd"
+                  ? t.chatRoom.qualityHd
+                  : t.chatRoom.qualityNormal}
                 {lightboxMedia.msg.fileSize
                   ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}`
                   : ""}
@@ -4043,7 +5831,7 @@ export function ChatRoom({
             <button
               type="button"
               onClick={() => setLightboxMenuOpen((v) => !v)}
-              aria-label="Media actions"
+              aria-label={t.chatRoom.mediaActionsAria}
               className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
             >
               <MoreVertical className="w-5 h-5" />
@@ -4106,7 +5894,7 @@ export function ChatRoom({
             {lightboxMedia.kind === "image" ? (
               <img
                 src={lightboxMedia.src}
-                alt={lightboxMedia.msg.fileName || "Photo"}
+                alt={lightboxMedia.msg.fileName || t.chatRoom.photoLabel}
                 className="max-h-full max-w-full rounded-xl object-contain"
               />
             ) : (
@@ -4118,6 +5906,79 @@ export function ChatRoom({
                 className="max-h-full max-w-full rounded-xl object-contain"
               />
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Protected View Once Viewer (Auto-Deletes After Viewing & Blocks Screenshots/Save/Forward) */}
+      {viewOnceViewer && (
+        <div
+          className="fixed inset-0 z-[60] bg-black flex flex-col select-none sur-view-once-protected"
+          onContextMenu={(e) => e.preventDefault()}
+          onDragStart={(e) => e.preventDefault()}
+        >
+          <header className="h-14 px-3 flex items-center justify-between text-white shrink-0 pt-safe">
+            <button
+              type="button"
+              onClick={handleCloseViewOnceViewer}
+              aria-label={t.profilePage.sections.closeLabel}
+              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-white/90 text-xs font-semibold">
+              <ViewOnceIcon className="w-4 h-4" />
+              <span>{t.chatRoom.viewOnce}</span>
+            </div>
+
+            <span className="w-10 h-10" />
+          </header>
+
+          <div className="flex-1 flex items-center justify-center p-4 min-h-0 relative">
+            {viewOnceViewer.kind === "image" ? (
+              <img
+                src={viewOnceViewer.src}
+                alt={t.chatRoom.viewOnce}
+                draggable={false}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`max-h-full max-w-full rounded-xl object-contain pointer-events-none select-none transition-all ${
+                  viewOnceShielded ? "blur-3xl opacity-10" : ""
+                }`}
+              />
+            ) : (
+              <video
+                src={viewOnceViewer.src}
+                autoPlay
+                playsInline
+                controls
+                controlsList="nodownload noplaybackrate"
+                disablePictureInPicture
+                onEnded={handleCloseViewOnceViewer}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`max-h-full max-w-full rounded-xl object-contain transition-all ${
+                  viewOnceShielded ? "blur-3xl opacity-10" : ""
+                }`}
+              />
+            )}
+
+            {viewOnceShielded && (
+              <button
+                type="button"
+                onClick={() => setViewOnceShielded(false)}
+                className="absolute inset-0 bg-black/85 flex flex-col items-center justify-center gap-2 text-white p-6 text-center"
+              >
+                <ShieldAlert className="w-10 h-10 text-amber-400" />
+                <span className="text-sm font-semibold">
+                  {t.chatRoom.viewOnceProtectedNotice}
+                </span>
+              </button>
+            )}
+          </div>
+
+          <div className="px-4 py-3 text-center text-[11.5px] text-white/75 flex items-center justify-center gap-1.5 pb-safe">
+            <ShieldCheck className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span>{t.chatRoom.viewOnceProtectedNotice}</span>
           </div>
         </div>
       )}

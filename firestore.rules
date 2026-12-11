@@ -84,6 +84,7 @@ service cloud.firestore {
           'id', 'conversationId', 'senderId', 'receiverId', 'senderName', 'isGroup',
           'type', 'text', 'audioUrl', 'audioMimeType', 'durationSec',
           'mediaUrl', 'mediaStoragePath', 'mediaMimeType', 'mediaQuality',
+          'viewOnce', 'viewOnceViewed',
           'hasMedia', 'mediaExpired', 'expiresAt', 'fileName', 'fileSize',
           'location', 'sharedContact', 'callType', 'replyTo', 'forwarded',
           'status', 'createdAt'
@@ -105,6 +106,8 @@ service cloud.firestore {
         && (!('mediaStoragePath' in data) || (data.mediaStoragePath is string && data.mediaStoragePath.size() <= 512))
         && (!('mediaMimeType' in data) || (data.mediaMimeType is string && data.mediaMimeType.size() <= 120))
         && (!('mediaQuality' in data) || data.mediaQuality in ['normal', 'hd'])
+        && (!('viewOnce' in data) || data.viewOnce is bool)
+        && (!('viewOnceViewed' in data) || data.viewOnceViewed is bool)
         && (!('hasMedia' in data) || data.hasMedia is bool)
         && (!('mediaExpired' in data) || data.mediaExpired is bool)
         && (!('expiresAt' in data) || data.expiresAt is number)
@@ -243,7 +246,7 @@ service cloud.firestore {
           && incoming().senderId == existing().senderId
           && incoming().receiverId == existing().receiverId
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'mediaExpired', 'mediaUrl', 'audioUrl']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'mediaExpired', 'mediaUrl', 'audioUrl', 'viewOnceViewed', 'hasMedia']);
         allow delete: if isValidId(conversationId) && isValidId(messageId) && isConversationParticipant(conversationId);
       }
     }

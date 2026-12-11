@@ -35,6 +35,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.ltr-isolate {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 /* Smooth subtle scrollbars for desktop while keeping mobile native */
 .sur-scroll::-webkit-scrollbar {
   width: 5px;
@@ -47,4 +52,11 @@
 .sur-scroll::-webkit-scrollbar-thumb {
   background-color: rgba(148, 163, 184, 0.35);
   border-radius: 9999px;
+}
+
+@media print {
+  .sur-view-once-protected {
+    display: none !important;
+    visibility: hidden !important;
+  }
 }

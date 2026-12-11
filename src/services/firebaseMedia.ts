@@ -1,3 +1,6 @@
+import { apiUrl, isStandaloneNative } from "../utils/apiUrl";
+import { firebaseAuth } from "./firebaseClient";
+
 const CLOUDINARY_CLOUD_NAME = "ikl4vufs";
 const CLOUDINARY_UPLOAD_PRESET = "sur_unsigned";
 
@@ -72,20 +75,15 @@ function optimizeCloudinaryDeliveryUrl(
   return secureUrl;
 }
 
-export async function uploadBase64ToStorage(
+async function uploadDirectToCloudinary(
   storagePath: string,
-  base64OrDataUrl: string,
-  explicitMimeType?: string
+  bytes: Uint8Array,
+  contentType: string,
+  resourceType: "image" | "video" | "auto",
+  folder: string,
+  tags: string,
+  fileName: string
 ): Promise<string> {
-  const { bytes, mimeType } = base64ToUint8Array(base64OrDataUrl);
-  const contentType =
-    explicitMimeType ||
-    (mimeType !== "application/octet-stream" ? mimeType : "image/jpeg");
-
-  const resourceType = getCloudinaryResourceType(contentType);
-  const { folder, tags } = getUploadMetaForPath(storagePath);
-  const fileName = storagePath.split("/").pop() || `sur_${Date.now()}`;
-
   const blob = new Blob([bytes.buffer as ArrayBuffer], { type: contentType });
   const formData = new FormData();
   formData.append("file", blob, fileName);
@@ -118,6 +116,113 @@ export async function uploadBase64ToStorage(
   return optimizeCloudinaryDeliveryUrl(data.secure_url, resourceType, contentType);
 }
 
+async function uploadViaServerProxy(
+  storagePath: string,
+  rawBase64: string,
+  contentType: string,
+  folder: string,
+  tags: string,
+  fileName: string
+): Promise<string> {
+  const idToken = await firebaseAuth.currentUser?.getIdToken().catch(() => undefined);
+  if (!idToken) {
+    throw new Error("Authentication required for media proxy upload.");
+  }
+  const res = await fetch(apiUrl("/api/media/upload"), {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Requested-With": "SUR-App",
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      base64: rawBase64,
+      mimeType: contentType,
+      fileName,
+      folder,
+      tags,
+    }),
+  });
+  const data = (await res.json().catch(() => ({}))) as {
+    secureUrl?: string;
+    deleteToken?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.secureUrl) {
+    throw new Error(data.error || "Media proxy upload failed.");
+  }
+  if (data.deleteToken) {
+    deleteTokenByPath.set(storagePath, data.deleteToken);
+  }
+  return data.secureUrl;
+}
+
+export async function uploadBase64ToStorage(
+  storagePath: string,
+  base64OrDataUrl: string,
+  explicitMimeType?: string
+): Promise<string> {
+  const { bytes, mimeType } = base64ToUint8Array(base64OrDataUrl);
+  const contentType =
+    explicitMimeType ||
+    (mimeType !== "application/octet-stream" ? mimeType : "image/jpeg");
+
+  const resourceType = getCloudinaryResourceType(contentType);
+  const { folder, tags } = getUploadMetaForPath(storagePath);
+  const fileName = storagePath.split("/").pop() || `sur_${Date.now()}`;
+  const cleanBase64 = base64OrDataUrl.includes(",")
+    ? base64OrDataUrl.split(",")[1]
+    : base64OrDataUrl.trim();
+
+  // 1. Direct upload to Cloudinary (with 1 fast retry on transient network glitch)
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await uploadDirectToCloudinary(
+        storagePath,
+        bytes,
+        contentType,
+        resourceType,
+        folder,
+        tags,
+        fileName
+      );
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+  }
+
+  // 2. Fallback to same-origin server proxy (/api/media/upload) when reachable
+  if (!isStandaloneNative()) {
+    try {
+      return await uploadViaServerProxy(
+        storagePath,
+        cleanBase64,
+        contentType,
+        folder,
+        tags,
+        fileName
+      );
+    } catch (proxyErr) {
+      lastErr = proxyErr;
+    }
+  }
+
+  // 3. Offline / restricted-network fallback: store compact media directly in Firestore if within 750KB limit
+  const inlineDataUrl = `data:${contentType.split(";")[0].trim()};base64,${cleanBase64}`;
+  if (inlineDataUrl.length <= 750_000) {
+    return inlineDataUrl;
+  }
+
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("Failed to upload media. Please check your internet connection.");
+}
+
 export async function fetchUrlAsBase64(url: string): Promise<string> {
   if (/^data:/i.test(url)) {
     const commaIdx = url.indexOf(",");
@@ -127,9 +232,19 @@ export async function fetchUrlAsBase64(url: string): Promise<string> {
   const cached = downloadCache.get(url);
   if (cached) return cached;
 
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error("Failed to download media.");
+  let res: Response | null = null;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetch(url);
+      if (res.ok) break;
+    } catch (err) {
+      lastErr = err;
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+    }
+  }
+  if (!res || !res.ok) {
+    throw lastErr instanceof Error ? lastErr : new Error("Failed to download media.");
   }
   const buffer = await res.arrayBuffer();
   const bytes = new Uint8Array(buffer);

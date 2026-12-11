@@ -142,14 +142,14 @@ function pickLiveVideoMime(): string {
   return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
 }
 
-function blobToBase64Data(blob: Blob): Promise<string> {
+function blobToBase64Data(blob: Blob, errorMsg = ""): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onloadend = () => {
       const res = typeof reader.result === "string" ? reader.result : "";
       resolve(res.includes(",") ? res.split(",")[1] : res);
     };
-    reader.onerror = () => reject(new Error("Could not read media."));
+    reader.onerror = () => reject(new Error(errorMsg));
     reader.readAsDataURL(blob);
   });
 }
@@ -167,15 +167,19 @@ async function resolveStatusMediaSrc(st: StatusPost): Promise<{
   return { mediaSrc, audioSrc };
 }
 
-async function fetchMediaAsBase64(url: string): Promise<string> {
+async function fetchMediaAsBase64(
+  url: string,
+  loadErrorMsg = "",
+  readErrorMsg = ""
+): Promise<string> {
   if (/^data:/i.test(url)) {
     const commaIdx = url.indexOf(",");
     return commaIdx >= 0 ? url.slice(commaIdx + 1) : url;
   }
   const res = await fetch(url);
-  if (!res.ok) throw new Error("Could not load media");
+  if (!res.ok) throw new Error(loadErrorMsg);
   const blob = await res.blob();
-  return blobToBase64Data(blob);
+  return blobToBase64Data(blob, readErrorMsg);
 }
 
 export function StatusTab({
@@ -624,7 +628,8 @@ export function StatusTab({
           b64,
           post.audioMimeType || "audio/webm",
           language,
-          true
+          true,
+          currentUser.preferences?.translationVoiceGender === "male" ? "male" : "female"
         );
         setTranslations((prev) => ({
           ...prev,
@@ -654,9 +659,9 @@ export function StatusTab({
   const buildReplyPreview = (post: StatusPost) => {
     const labelMap: Record<StatusType, string> = {
       text: post.text.slice(0, 70),
-      image: post.text ? `📷 ${post.text.slice(0, 55)}` : "📷 Photo Status",
-      video: post.text ? `🎬 ${post.text.slice(0, 55)}` : "🎬 Video Status",
-      voice: post.text ? `🎤 ${post.text.slice(0, 55)}` : "🎤 Voice Status",
+      image: post.text ? `📷 ${post.text.slice(0, 55)}` : `📷 ${t.statusTab.typePhoto}`,
+      video: post.text ? `🎬 ${post.text.slice(0, 55)}` : `🎬 ${t.statusTab.typeVideo}`,
+      voice: post.text ? `🎤 ${post.text.slice(0, 55)}` : `🎤 ${t.statusTab.voiceStatusLabel}`,
     };
     const msgType: MessageType =
       post.type === "image"
@@ -717,7 +722,13 @@ export function StatusTab({
       if (shareTarget.type === "image" || shareTarget.type === "video") {
         const b64 =
           shareTarget.mediaBase64 ||
-          (shareTarget.mediaUrl ? await fetchMediaAsBase64(shareTarget.mediaUrl) : "");
+          (shareTarget.mediaUrl
+            ? await fetchMediaAsBase64(
+                shareTarget.mediaUrl,
+                t.statusTab.loadMediaError,
+                t.statusTab.readMediaError
+              )
+            : "");
         if (b64) {
           sent = await dbService.sendMediaMessage(token, friendId, {
             type: shareTarget.type,
@@ -745,7 +756,13 @@ export function StatusTab({
       } else if (shareTarget.type === "voice") {
         const b64 =
           shareTarget.audioBase64 ||
-          (shareTarget.audioUrl ? await fetchMediaAsBase64(shareTarget.audioUrl) : "");
+          (shareTarget.audioUrl
+            ? await fetchMediaAsBase64(
+                shareTarget.audioUrl,
+                t.statusTab.loadMediaError,
+                t.statusTab.readMediaError
+              )
+            : "");
         if (b64) {
           sent = await dbService.sendVoiceMessage(
             token,
@@ -760,7 +777,7 @@ export function StatusTab({
           sent = await dbService.sendTextMessage(
             token,
             friendId,
-            shareTarget.text || "Voice Status",
+            shareTarget.text || t.statusTab.voiceStatusLabel,
             { forwarded: true }
           );
         }
@@ -820,7 +837,7 @@ export function StatusTab({
         compressedBytes: result.sizeBytes,
       });
     } catch (err) {
-      setComposeError(err instanceof Error ? err.message : "Could not process photo.");
+      setComposeError(err instanceof Error ? err.message : t.statusTab.processPhotoError);
     } finally {
       setCompressing(false);
     }
@@ -848,7 +865,7 @@ export function StatusTab({
         durationSec: result.durationSec || Math.max(1, Math.round(dur)),
       });
     } catch (err) {
-      setComposeError(err instanceof Error ? err.message : "Could not process video.");
+      setComposeError(err instanceof Error ? err.message : t.statusTab.processVideoError);
     } finally {
       setCompressing(false);
     }
@@ -869,7 +886,7 @@ export function StatusTab({
         }
       }, 60);
     } catch {
-      setComposeError("Camera permission is needed to record status video.");
+      setComposeError(t.statusTab.cameraPermissionError);
     }
   };
 
@@ -976,7 +993,7 @@ export function StatusTab({
         const cleanMime = (mime || "audio/webm").split(";")[0];
         const blob = new Blob(voiceChunksRef.current, { type: cleanMime });
         if (blob.size > 0) {
-          const base64 = await blobToBase64Data(blob);
+          const base64 = await blobToBase64Data(blob, t.statusTab.readMediaError);
           const dur = Math.max(1, Math.min(30, Math.round((Date.now() - startedAt) / 1000)));
           setStagedMedia({
             base64,
@@ -1006,7 +1023,7 @@ export function StatusTab({
         });
       }, 1000);
     } catch {
-      setComposeError("Microphone permission is needed to record voice status.");
+      setComposeError(t.statusTab.micPermissionError);
     }
   };
 
@@ -1056,7 +1073,7 @@ export function StatusTab({
         slideRefs.current[0]?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 60);
     } catch (err) {
-      setComposeError(err instanceof Error ? err.message : "Could not post status.");
+      setComposeError(err instanceof Error ? err.message : t.statusTab.postStatusError);
     } finally {
       setPosting(false);
     }
@@ -1155,11 +1172,11 @@ export function StatusTab({
           <button
             type="button"
             onClick={openNewStatusComposer}
-            className="flex items-center gap-3 min-h-[44px] pr-3 py-1 rounded-2xl hover:bg-white/5 active:scale-[0.98] transition-all text-start"
+            className="flex items-center gap-3 min-h-[44px] pe-3 py-1 rounded-2xl hover:bg-white/5 active:scale-[0.98] transition-all text-start"
           >
             <div className="relative shrink-0">
               <Avatar name={currentUser.name} src={currentUser.avatar} size="md" />
-              <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#167BE0] text-white border-2 border-slate-950 flex items-center justify-center shadow-sm">
+              <span className="absolute -bottom-0.5 -end-0.5 w-5 h-5 rounded-full bg-[#167BE0] text-white border-2 border-slate-950 flex items-center justify-center shadow-sm">
                 <Plus className="w-3 h-3 stroke-[2.75]" />
               </span>
             </div>
@@ -1179,8 +1196,8 @@ export function StatusTab({
             type="button"
             onClick={() => setIsFullscreen((f) => !f)}
             className="hidden md:inline-flex items-center justify-center w-11 h-11 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors shrink-0"
-            title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+            title={isFullscreen ? t.statusTab.exitFullscreenLabel : t.statusTab.fullscreenLabel}
+            aria-label={isFullscreen ? t.statusTab.exitFullscreenLabel : t.statusTab.fullscreenLabel}
           >
             {isFullscreen ? (
               <Minimize2 className="w-4 h-4" />
@@ -1301,7 +1318,7 @@ export function StatusTab({
                         <button
                           key={item.id}
                           type="button"
-                          aria-label={`Status ${sIdx + 1}`}
+                          aria-label={`${t.statusTab.statusLabel} ${sIdx + 1}`}
                           onClick={() => {
                             setSubIndexByAuthor((prev) => ({
                               ...prev,
@@ -1372,7 +1389,7 @@ export function StatusTab({
                         <button
                           type="button"
                           onClick={() => setIsMuted((m) => !m)}
-                          aria-label={isMuted ? "Unmute" : "Mute"}
+                          aria-label={isMuted ? t.statusTab.unmuteLabel : t.statusTab.muteLabel}
                           className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center transition-colors"
                         >
                           {isMuted ? (
@@ -1439,13 +1456,13 @@ export function StatusTab({
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <div className="text-slate-400 text-xs">Video unavailable</div>
+                        <div className="text-slate-400 text-xs">{t.statusTab.videoUnavailable}</div>
                       )}
 
                       {isVideoPaused && (
                         <div className="absolute inset-0 flex items-center justify-center bg-black/30 pointer-events-none">
                           <div className="w-14 h-14 rounded-full bg-black/65 text-white flex items-center justify-center">
-                            <Play className="w-6 h-6 ml-0.5" />
+                            <Play className="w-6 h-6 ms-0.5" />
                           </div>
                         </div>
                       )}
@@ -1469,7 +1486,7 @@ export function StatusTab({
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <div className="text-slate-400 text-xs">Photo unavailable</div>
+                        <div className="text-slate-400 text-xs">{t.statusTab.photoUnavailable}</div>
                       )}
 
                       {displayText && (
@@ -1493,12 +1510,12 @@ export function StatusTab({
                         }}
                         disabled={!audioAvailable}
                         className="w-20 h-20 rounded-full bg-white text-[#167BE0] flex items-center justify-center shadow-xl active:scale-95 transition-transform mb-4"
-                        aria-label={isVoicePlaying ? "Pause" : "Play"}
+                        aria-label={isVoicePlaying ? t.statusTab.pauseLabel : t.statusTab.playLabel}
                       >
                         {isVoicePlaying ? (
                           <Pause className="w-8 h-8" />
                         ) : (
-                          <Play className="w-8 h-8 ml-1" />
+                          <Play className="w-8 h-8 ms-1" />
                         )}
                       </button>
 
@@ -1515,7 +1532,7 @@ export function StatusTab({
                       </div>
 
                       <div className="text-xs font-semibold text-white/90 tabular-nums">
-                        {post.durationSec ? `0:${String(post.durationSec).padStart(2, "0")}` : "Voice"}
+                        {post.durationSec ? `0:${String(post.durationSec).padStart(2, "0")}` : t.statusTab.typeVoice}
                       </div>
 
                       {(displayText || tr?.transcript) && (
@@ -1612,7 +1629,7 @@ export function StatusTab({
                   {/* Bottom Control Row: Reply box (friend's status) + Single SUR Share button at bottom-right */}
                   <div className="flex items-center gap-2">
                     {!grp.isMine ? (
-                      <div className="flex-1 flex items-center gap-1.5 bg-white/10 border border-white/15 rounded-full pl-2 pr-1.5 py-1 min-w-0">
+                      <div className="flex-1 flex items-center gap-1.5 bg-white/10 border border-white/15 rounded-full ps-2 pe-1.5 py-1 min-w-0">
                         <button
                           type="button"
                           onClick={() => setStickerOpen((o) => !o)}
@@ -1643,7 +1660,7 @@ export function StatusTab({
                             type="button"
                             onClick={() => handleSendStatusReply()}
                             disabled={sendingReply}
-                            aria-label="Send"
+                            aria-label={t.statusTab.sendAria}
                             className="w-9 h-9 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors"
                           >
                             <Send className="w-4 h-4" />
@@ -1651,7 +1668,7 @@ export function StatusTab({
                         )}
                       </div>
                     ) : (
-                      <div className="flex-1 text-xs text-slate-400 truncate pl-1">
+                      <div className="flex-1 text-xs text-slate-400 truncate ps-1">
                         {authorGroups.length > 1 ? t.statusTab.swipeHint : ""}
                       </div>
                     )}
@@ -1779,7 +1796,10 @@ export function StatusTab({
                           <div className="text-sm font-semibold text-slate-900 truncate">
                             {c.user.name}
                           </div>
-                          <div className="text-[11.5px] text-slate-500 truncate">
+                          <div
+                            dir="ltr"
+                            className="text-[11.5px] text-slate-500 truncate tabular-nums ltr-isolate"
+                          >
                             {c.user.phone}
                           </div>
                         </div>
@@ -1951,17 +1971,17 @@ export function StatusTab({
                     <div className="w-full max-w-[280px] mx-auto aspect-square rounded-2xl overflow-hidden bg-slate-900 relative shadow-md">
                       <img
                         src={stagedMedia.dataUrl}
-                        alt="Preview"
+                        alt={t.statusTab.previewLabel}
                         className="w-full h-full object-cover"
                       />
                       <button
                         type="button"
                         onClick={() => setStagedMedia(null)}
-                        className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center"
+                        className="absolute top-2 end-2 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center"
                       >
                         <X className="w-4 h-4" />
                       </button>
-                      <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] tabular-nums">
+                      <div className="absolute bottom-2 start-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] tabular-nums">
                         {formatBytesCompact(stagedMedia.compressedBytes)}
                       </div>
                     </div>
@@ -2009,11 +2029,11 @@ export function StatusTab({
                       <button
                         type="button"
                         onClick={() => setStagedMedia(null)}
-                        className="absolute top-2 right-2 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center"
+                        className="absolute top-2 end-2 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center"
                       >
                         <X className="w-4 h-4" />
                       </button>
-                      <div className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] tabular-nums">
+                      <div className="absolute top-2 start-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] tabular-nums">
                         {formatBytesCompact(stagedMedia.compressedBytes)}
                       </div>
                     </div>

@@ -5,6 +5,7 @@ interface AvatarProps {
   src?: string;
   size?: "sm" | "md" | "header" | "lg" | "xl";
   online?: boolean;
+  onlineLabel?: string;
   imgClassName?: string;
 }
 
@@ -39,7 +40,7 @@ function pickTone(name: string): string {
   return PALETTE[hash % PALETTE.length];
 }
 
-export function Avatar({ name, src, size = "md", online, imgClassName }: AvatarProps) {
+export function Avatar({ name, src, size = "md", online, onlineLabel, imgClassName }: AvatarProps) {
   const [imgError, setImgError] = useState(false);
   const showImage = Boolean(src) && !imgError;
 
@@ -65,7 +66,7 @@ export function Avatar({ name, src, size = "md", online, imgClassName }: AvatarP
       )}
       {online === true && (
         <span
-          aria-label="Online"
+          {...(onlineLabel ? { "aria-label": onlineLabel } : { "aria-hidden": true })}
           className="absolute bottom-0 end-0 w-3.5 h-3.5 rounded-full bg-[#1FD142] ring-2 ring-white"
         />
       )}

@@ -26,7 +26,15 @@ import type {
   User,
   UserPreferences,
 } from "../types/chat";
-import { formatPhoneE164, isValidE164 } from "../utils/phone";
+import {
+  COUNTRY_CODES,
+  formatPhoneE164,
+  isValidE164,
+} from "../utils/phone";
+import {
+  getDeviceSessionId,
+  upsertActiveSession,
+} from "../utils/deviceSession";
 import {
   firebaseAuth,
   firebaseDb,
@@ -41,23 +49,47 @@ const TOKEN_STORAGE_KEY = "sur_auth_token";
 const DEVICE_ACCOUNTS_KEY = "sur_firebase_device_accounts_v1";
 const CACHED_USER_KEY = "sur_firebase_cached_user_v1";
 
-const DEFAULT_PREFERENCES: UserPreferences = {
+export const DEFAULT_PREFERENCES: UserPreferences = {
   soundEnabled: true,
   vibrationEnabled: true,
   callSoundEnabled: true,
   callRingtone: "sur_chime",
   messageTone: "sur_note",
+  quietHoursEnabled: false,
+  quietHoursStart: "22:00",
+  quietHoursEnd: "07:00",
   chatBackground: "default",
   chatFontSize: "medium",
   weakNetworkMode: true,
   autoDownloadMedia: "wifi",
+  autoClearCache: false,
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
+  whoCanCallMe: "everyone",
+  readReceiptsEnabled: true,
+  appLockEnabled: false,
+  appLockMethod: "pin",
+  appLockDigest: "",
+  activeSessions: [],
+  revokedSessionIds: [],
   twoStepEnabled: false,
+  translationVoiceGender: "female",
   autoTranslateIncoming: false,
   mutedConversationIds: [],
   privacyConversationIds: [],
+  pinnedConversationIds: [],
+  hiddenConversationIds: [],
+  autoDeleteTimers: {},
+  deletedContactIds: [],
 };
+
+function inferCountryCode(e164: string): string {
+  const sorted = [...COUNTRY_CODES].sort(
+    (a, b) => b.dialCode.length - a.dialCode.length
+  );
+  const match = sorted.find((c) => e164.startsWith(c.dialCode));
+  return match?.dialCode || e164.slice(0, 4);
+}
 
 interface SavedAccountMeta {
   id: string;
@@ -277,11 +309,45 @@ class SurAuthService implements AuthProvider {
         const profile = await fetchUserProfileWithSettings(firebaseUser.uid);
         if (profile) {
           const now = Date.now();
+          const deviceId = getDeviceSessionId();
+          const revoked = profile.preferences?.revokedSessionIds || [];
+          if (revoked.includes(deviceId)) {
+            setStoredToken(null);
+            setCachedUser(null);
+            await firebaseSignOut(firebaseAuth).catch(() => {});
+            return null;
+          }
+
+          const updatedSessions = upsertActiveSession(
+            profile.preferences?.activeSessions,
+            revoked,
+            now
+          );
+          const nextPrefs: UserPreferences = {
+            ...DEFAULT_PREFERENCES,
+            ...(profile.preferences || {}),
+            activeSessions: updatedSessions,
+          };
+
           updateDoc(doc(firebaseDb, "users", firebaseUser.uid), {
             online: true,
             lastSeenAt: now,
           }).catch(() => {});
-          const refreshed: User = { ...profile, online: true, lastSeenAt: now };
+          setDoc(
+            doc(firebaseDb, "users", firebaseUser.uid, "private", "settings"),
+            {
+              preferences: nextPrefs,
+              updatedAt: now,
+            },
+            { merge: true }
+          ).catch(() => {});
+
+          const refreshed: User = {
+            ...profile,
+            online: true,
+            lastSeenAt: now,
+            preferences: nextPrefs,
+          };
           const token = await firebaseUser
             .getIdToken()
             .catch(() => firebaseUser.uid);
@@ -410,8 +476,23 @@ class SurAuthService implements AuthProvider {
     let isNew = false;
     let finalUser: User;
 
+    const deviceId = getDeviceSessionId();
     if (existingUser) {
       const nextLang = params.preferredLanguage || existingUser.preferredLanguage;
+      const nextRevoked = (existingUser.preferences?.revokedSessionIds || []).filter(
+        (id) => id !== deviceId
+      );
+      const nextSessions = upsertActiveSession(
+        existingUser.preferences?.activeSessions,
+        nextRevoked,
+        now
+      );
+      const mergedPrefs: UserPreferences = {
+        ...DEFAULT_PREFERENCES,
+        ...(existingUser.preferences || {}),
+        activeSessions: nextSessions,
+        revokedSessionIds: nextRevoked,
+      };
       const updatePayload = {
         name: cleanName.slice(0, 60),
         phone: e164,
@@ -425,12 +506,26 @@ class SurAuthService implements AuthProvider {
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
+      setDoc(
+        settingsRef,
+        {
+          preferences: mergedPrefs,
+          updatedAt: now,
+        },
+        { merge: true }
+      ).catch(() => {});
       finalUser = {
         ...existingUser,
         ...updatePayload,
+        preferences: mergedPrefs,
       };
     } else {
       isNew = true;
+      const initialPrefs: UserPreferences = {
+        ...DEFAULT_PREFERENCES,
+        activeSessions: upsertActiveSession([], [], now),
+        revokedSessionIds: [],
+      };
       const profileDoc = {
         id: uid,
         name: cleanName.slice(0, 60),
@@ -450,7 +545,7 @@ class SurAuthService implements AuthProvider {
       }
       try {
         await setDoc(settingsRef, {
-          preferences: { ...DEFAULT_PREFERENCES },
+          preferences: initialPrefs,
           updatedAt: now,
         });
       } catch (err) {
@@ -462,7 +557,7 @@ class SurAuthService implements AuthProvider {
       }
       finalUser = {
         ...profileDoc,
-        preferences: { ...DEFAULT_PREFERENCES },
+        preferences: initialPrefs,
       };
     }
 
@@ -513,19 +608,34 @@ class SurAuthService implements AuthProvider {
     const uid = cred.user.uid;
     const now = Date.now();
     const existing = await fetchUserProfileWithSettings(uid);
-    const user: User = existing || {
-      id: uid,
-      name: name.trim().slice(0, 60) || "SUR User",
-      phone: cred.user.phoneNumber || handle.e164Phone,
-      countryCode: handle.e164Phone.slice(0, 4),
-      avatar: "",
-      status: "Available on SUR",
-      preferredLanguage: "en",
-      online: true,
-      createdAt: now,
-      lastSeenAt: now,
-      preferences: { ...DEFAULT_PREFERENCES },
-    };
+    const phoneVal = cred.user.phoneNumber || handle.e164Phone;
+    const nowSessions = upsertActiveSession(
+      existing?.preferences?.activeSessions,
+      existing?.preferences?.revokedSessionIds,
+      now
+    );
+    const user: User = existing
+      ? {
+          ...existing,
+          preferences: {
+            ...DEFAULT_PREFERENCES,
+            ...(existing.preferences || {}),
+            activeSessions: nowSessions,
+          },
+        }
+      : {
+          id: uid,
+          name: name.trim().slice(0, 60) || "SUR User",
+          phone: phoneVal,
+          countryCode: inferCountryCode(phoneVal),
+          avatar: "",
+          status: "Available on SUR",
+          preferredLanguage: "en",
+          online: true,
+          createdAt: now,
+          lastSeenAt: now,
+          preferences: { ...DEFAULT_PREFERENCES, activeSessions: nowSessions },
+        };
     if (!existing) {
       await setDoc(doc(firebaseDb, "users", uid), {
         id: user.id,
@@ -540,7 +650,7 @@ class SurAuthService implements AuthProvider {
         lastSeenAt: user.lastSeenAt,
       });
       await setDoc(doc(firebaseDb, "users", uid, "private", "settings"), {
-        preferences: { ...DEFAULT_PREFERENCES },
+        preferences: user.preferences,
         updatedAt: now,
       });
     }
@@ -560,6 +670,28 @@ class SurAuthService implements AuthProvider {
     }
     const uid = firebaseAuth.currentUser?.uid;
     if (uid) {
+      try {
+        const current = await fetchUserProfileWithSettings(uid);
+        if (current?.preferences?.activeSessions) {
+          const deviceId = getDeviceSessionId();
+          const filtered = current.preferences.activeSessions.filter(
+            (s) => s.id !== deviceId
+          );
+          await setDoc(
+            doc(firebaseDb, "users", uid, "private", "settings"),
+            {
+              preferences: {
+                ...current.preferences,
+                activeSessions: filtered,
+              },
+              updatedAt: Date.now(),
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
+      } catch {
+        // Best-effort session cleanup
+      }
       updateDoc(doc(firebaseDb, "users", uid), {
         online: false,
         lastSeenAt: Date.now(),
@@ -718,13 +850,28 @@ class SurAuthService implements AuthProvider {
     return updated;
   }
 
+  async verifyTwoStepPin(token: string, pin: string): Promise<boolean> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.verifyTwoStepPin(token, pin);
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
+    const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+    const snap = await getDoc(settingsRef);
+    if (!snap.exists()) return true;
+    const data = snap.data() as { twoStepPin?: string };
+    if (!data.twoStepPin) return true;
+    return data.twoStepPin === pin.trim();
+  }
+
   async updateSecurityPin(
     token: string,
     twoStepEnabled: boolean,
-    pin?: string
+    pin?: string,
+    currentPin?: string
   ): Promise<User> {
     if (token.startsWith("local_tok_")) {
-      return localStore.updateSecurityPin(token, twoStepEnabled, pin);
+      return localStore.updateSecurityPin(token, twoStepEnabled, pin, currentPin);
     }
     const uid = firebaseAuth.currentUser?.uid;
     if (!uid) throw new Error("Authentication required.");
@@ -753,6 +900,12 @@ class SurAuthService implements AuthProvider {
       );
     }
 
+    if (currentPrefs.twoStepEnabled && existingPin && typeof currentPin === "string") {
+      if (currentPin.trim() !== existingPin) {
+        throw new Error("Current PIN does not match.");
+      }
+    }
+
     if (twoStepEnabled) {
       if (pin && !/^\d{4,6}$/.test(pin.trim())) {
         throw new Error("PIN must be 4 to 6 digits.");
@@ -773,8 +926,10 @@ class SurAuthService implements AuthProvider {
     };
     if (pin) {
       payload.twoStepPin = pin.trim();
-    } else if (existingPin) {
+    } else if (twoStepEnabled && existingPin) {
       payload.twoStepPin = existingPin;
+    } else if (!twoStepEnabled) {
+      payload.twoStepPin = "";
     }
 
     try {
@@ -791,6 +946,49 @@ class SurAuthService implements AuthProvider {
     if (!updated) throw new Error("Failed to update Two-Step Verification.");
     setCachedUser(updated);
     return updated;
+  }
+
+  async terminateSession(token: string, targetSessionId: string): Promise<User> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.terminateSession(token, targetSessionId);
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
+    const current = await fetchUserProfileWithSettings(uid);
+    const prefs = current?.preferences || DEFAULT_PREFERENCES;
+    const nextSessions = (prefs.activeSessions || []).filter(
+      (s) => s.id !== targetSessionId
+    );
+    const nextRevoked = Array.from(
+      new Set([...(prefs.revokedSessionIds || []), targetSessionId])
+    ).slice(-20);
+    return this.updatePreferences(token, {
+      activeSessions: nextSessions,
+      revokedSessionIds: nextRevoked,
+    });
+  }
+
+  async terminateOtherSessions(token: string): Promise<User> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.terminateOtherSessions(token);
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) throw new Error("Authentication required.");
+    const currentDeviceId = getDeviceSessionId();
+    const current = await fetchUserProfileWithSettings(uid);
+    const prefs = current?.preferences || DEFAULT_PREFERENCES;
+    const allSessions = prefs.activeSessions || [];
+    const removedIds = allSessions
+      .filter((s) => s.id !== currentDeviceId)
+      .map((s) => s.id);
+    const remaining = allSessions.filter((s) => s.id === currentDeviceId);
+    const nextRevoked = Array.from(
+      new Set([...(prefs.revokedSessionIds || []), ...removedIds])
+    ).slice(-20);
+    return this.updatePreferences(token, {
+      activeSessions: remaining.length > 0 ? remaining : upsertActiveSession([], nextRevoked),
+      revokedSessionIds: nextRevoked,
+    });
   }
 
   async getLinkedAccounts(token: string): Promise<User[]> {

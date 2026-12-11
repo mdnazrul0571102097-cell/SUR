@@ -33,19 +33,41 @@ function setCachedTranslation(
   TRANSLATION_CACHE.set(key, value);
 }
 
+const TTS_CACHE = new Map<
+  string,
+  { audioBase64: string; mimeType: string }
+>();
+
+function setCachedTts(
+  key: string,
+  value: { audioBase64: string; mimeType: string }
+): void {
+  if (TTS_CACHE.size >= 100) {
+    const oldestKey = TTS_CACHE.keys().next().value;
+    if (oldestKey) TTS_CACHE.delete(oldestKey);
+  }
+  TTS_CACHE.set(key, value);
+}
+
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedTtsClient: GoogleGenAI | null = null;
+
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in environment secrets.");
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  if (!cachedAiClient) {
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedAiClient;
 }
 
 function getTtsClient(): GoogleGenAI {
@@ -53,19 +75,31 @@ function getTtsClient(): GoogleGenAI {
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not configured in environment secrets.");
   }
-  return new GoogleGenAI({
-    apiKey,
-    apiVersion: "v1beta",
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  if (!cachedTtsClient) {
+    cachedTtsClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedTtsClient;
 }
 
 function formatReadableGeminiError(err: unknown): Error {
   const rawMsg = err instanceof Error ? err.message : String(err || "Translation failed.");
+  const lower = rawMsg.toLowerCase();
+  const isAbort =
+    (err instanceof Error && err.name === "AbortError") ||
+    lower.includes("aborted") ||
+    lower.includes("timed out") ||
+    lower.includes("timeout");
+  if (isAbort) {
+    return new Error("Translation service is temporarily busy. Please tap again.");
+  }
   const jsonMatch = rawMsg.match(/\{[\s\S]*\}/);
   if (jsonMatch) {
     try {
@@ -87,8 +121,7 @@ function formatReadableGeminiError(err: unknown): Error {
     rawMsg.includes("503") ||
     rawMsg.includes("504") ||
     rawMsg.includes("UNAVAILABLE") ||
-    rawMsg.includes("high demand") ||
-    rawMsg.includes("timed out")
+    rawMsg.includes("high demand")
   ) {
     return new Error("Translation service is temporarily busy. Please tap Translate again.");
   }
@@ -139,32 +172,32 @@ async function generateTextTranslation(
   const response = await withTimeout(
     ai.models.generateContent({
       model,
-      contents: `Detect the language of the following chat message and translate it naturally into ${targetName}. Keep the tone conversational and preserve meaning.\n\nMessage:\n${text}`,
+      contents: `Detect the language (including regional dialects, mixed languages, or Romanized scripts like Banglish, Hinglish, Arabizi, or Roman Urdu) of the following chat message and translate it into natural, idiomatic, grammatically accurate ${targetName} using the proper native script for ${targetName}.\nPreserve emojis, numbers, names, punctuation, and URLs.\n\nMessage:\n${text}`,
       config: {
-        abortSignal: AbortSignal.timeout(9000),
+        abortSignal: AbortSignal.timeout(20000),
         ...(isGemini4
           ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
           : { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }),
         systemInstruction:
-          "You are an accurate multilingual chat translator. Return only JSON with detectedLanguage (short language name in English) and translatedText (natural translation in the requested target language).",
+          "You are an expert multilingual chat translator fluent in Bengali, Arabic, Urdu, Hindi, English, Spanish, and colloquial dialects or Romanized transliterations. Return ONLY valid JSON with detectedLanguage (short language name in English) and translatedText (fluent, accurate translation strictly in the requested target language's native script).",
         responseMimeType: "application/json",
         responseSchema: {
           type: Type.OBJECT,
           properties: {
             detectedLanguage: {
               type: Type.STRING,
-              description: "Detected source language name in English, e.g. Arabic, Bengali, Hindi, English",
+              description: "Detected source language name in English, e.g. Arabic, Bengali, Hindi, Urdu, Spanish, English",
             },
             translatedText: {
               type: Type.STRING,
-              description: "The translated text in the requested target language",
+              description: "The natural, accurate translated text in the requested target language",
             },
           },
           required: ["detectedLanguage", "translatedText"],
         },
       },
     }),
-    9500,
+    21000,
     "Translation request"
   );
 
@@ -188,9 +221,7 @@ export async function translateTextWithGemini(
 
   const ai = getAiClient();
   const targetName = LANGUAGE_NAMES[targetLanguage];
-  // Prioritize gemini-3.1-flash-lite (ThinkingLevel.MINIMAL) for instant low-latency chat translation,
-  // with gemini-4-hydrogen as fallback so gateway timeouts never occur.
-  const modelsToTry = ["gemini-3.1-flash-lite", "gemini-4-hydrogen"];
+  const modelsToTry = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"];
 
   let lastError: unknown;
   for (let i = 0; i < modelsToTry.length; i++) {
@@ -208,43 +239,56 @@ export async function translateTextWithGemini(
   throw formatReadableGeminiError(lastError);
 }
 
+export type VoiceGender = "female" | "male";
+
 export async function synthesizeSpeechWithGemini(
   text: string,
-  targetLanguage: LanguageCode
+  targetLanguage: LanguageCode,
+  voiceGender: VoiceGender = "female"
 ): Promise<{ audioBase64: string; mimeType: string }> {
+  const cleanText = text.trim();
+  const normalizedGender: VoiceGender = voiceGender === "male" ? "male" : "female";
+  const cacheKey = `${targetLanguage}:${normalizedGender}:${cleanText}`;
+  const cached = TTS_CACHE.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
   const ttsAi = getTtsClient();
   const targetName = LANGUAGE_NAMES[targetLanguage];
+  const voiceName = normalizedGender === "male" ? "Charon" : "Kore";
+  const modelsToTry = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
 
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
     try {
       const response = await withTimeout(
         ttsAi.models.generateContent({
-          model: "gemini-3.8-flash-lite-tts",
+          model: modelsToTry[attempt],
           contents: [
             {
               role: "user",
               parts: [
                 {
-                  text,
+                  text: cleanText,
                   speechMetadata: {
-                    style: `Clear, natural, warm ${targetName} conversational voice`,
+                    style: `Speak naturally, clearly, and warmly in a ${normalizedGender} voice in ${targetName} with accurate native pronunciation.`,
                   },
                 },
               ],
             },
           ],
           config: {
-            abortSignal: AbortSignal.timeout(12000),
+            abortSignal: AbortSignal.timeout(28000),
             responseModalities: ["AUDIO"],
             speechConfig: {
               voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: "Kore" },
+                prebuiltVoiceConfig: { voiceName },
               },
             },
           },
         }),
-        12500,
+        29000,
         "Speech synthesis"
       );
 
@@ -253,13 +297,15 @@ export async function synthesizeSpeechWithGemini(
         throw new Error("Voice synthesis did not return audio output.");
       }
 
-      return {
+      const result = {
         audioBase64: base64Audio,
         mimeType: "audio/wav",
       };
+      setCachedTts(cacheKey, result);
+      return result;
     } catch (err) {
       lastError = err;
-      if (attempt === 0) await sleep(300);
+      if (attempt < modelsToTry.length - 1) await sleep(300);
     }
   }
   throw formatReadableGeminiError(lastError);
@@ -270,6 +316,7 @@ export async function translateVoiceWithGemini(params: {
   mimeType: string;
   targetLanguage: LanguageCode;
   includeAudio?: boolean;
+  voiceGender?: VoiceGender;
 }): Promise<{
   transcript: string;
   detectedLanguage: string;
@@ -278,14 +325,15 @@ export async function translateVoiceWithGemini(params: {
   translatedAudioMimeType?: string;
 }> {
   const ai = getAiClient();
-  const betaAi = getTtsClient(); // v1beta client required by 3.x/3.5 audio models
+  const betaAi = getTtsClient(); // v1beta client required by 3.5 audio models
   const cleanBase64 = params.audioBase64.includes(",")
     ? params.audioBase64.split(",")[1]
     : params.audioBase64;
+  const cleanMimeType = (params.mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
 
   const audioPart = {
     inlineData: {
-      mimeType: params.mimeType || "audio/webm",
+      mimeType: cleanMimeType,
       data: cleanBase64,
     },
   };
@@ -294,7 +342,7 @@ export async function translateVoiceWithGemini(params: {
   let lastTranscribeErr: unknown;
   const transcribeAttempts: Array<{ client: GoogleGenAI; model: string }> = [
     { client: betaAi, model: "gemini-3.5-transcribe" },
-    { client: ai, model: "gemini-3.1-flash-lite" },
+    { client: ai, model: "gemini-4-hydrogen" },
   ];
 
   for (const attempt of transcribeAttempts) {
@@ -306,15 +354,18 @@ export async function translateVoiceWithGemini(params: {
             parts: [
               audioPart,
               {
-                text: "Transcribe this voice message accurately in its original spoken language. Return only the transcription text.",
+                text: "Transcribe all spoken speech in this voice message verbatim in its exact original spoken language and native script (including regional dialects like Bengali, Arabic, Urdu, Hindi, English, or Spanish). Do NOT translate it, do NOT add commentary, and return an empty string if there is no speech.",
               },
             ],
           },
           config: {
-            abortSignal: AbortSignal.timeout(15000),
+            abortSignal: AbortSignal.timeout(25000),
+            ...(attempt.model.startsWith("gemini-4-")
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
           },
         }),
-        15500,
+        26000,
         "Audio transcription"
       );
       transcript = (transcribeResponse.text ?? "").trim();
@@ -327,7 +378,7 @@ export async function translateVoiceWithGemini(params: {
 
   if (!transcript) {
     if (lastTranscribeErr) throw formatReadableGeminiError(lastTranscribeErr);
-    throw new Error("Could not transcribe speech from this voice message.");
+    throw new Error("Could not detect clear speech in this voice message.");
   }
 
   const translation = await translateTextWithGemini(transcript, params.targetLanguage);
@@ -336,12 +387,17 @@ export async function translateVoiceWithGemini(params: {
   let translatedAudioMimeType: string | undefined;
 
   if (params.includeAudio !== false) {
-    const speech = await synthesizeSpeechWithGemini(
-      translation.translatedText,
-      params.targetLanguage
-    );
-    translatedAudioBase64 = speech.audioBase64;
-    translatedAudioMimeType = speech.mimeType;
+    try {
+      const speech = await synthesizeSpeechWithGemini(
+        translation.translatedText,
+        params.targetLanguage,
+        params.voiceGender === "male" ? "male" : "female"
+      );
+      translatedAudioBase64 = speech.audioBase64;
+      translatedAudioMimeType = speech.mimeType;
+    } catch (ttsErr) {
+      console.warn("Voice translation TTS fallback (returning text translation):", ttsErr);
+    }
   }
 
   return {
@@ -365,7 +421,7 @@ export async function askSurAiWithGemini(params: {
       ? `\n\nRecent chat context (most recent last):\n${params.recentMessages.slice(-6).join("\n")}`
       : "";
 
-  const modelsToTry = ["gemini-3.1-flash-lite", "gemini-4-hydrogen"];
+  const modelsToTry = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"];
   let lastError: unknown;
 
   for (let i = 0; i < modelsToTry.length; i++) {

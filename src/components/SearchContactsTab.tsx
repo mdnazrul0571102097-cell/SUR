@@ -8,6 +8,7 @@ import type { ContactItem, LanguageCode, User } from "../types/chat";
 interface SearchContactsTabProps {
   token: string;
   contacts: ContactItem[];
+  hiddenIds?: string[];
   language: LanguageCode;
   onSelectChat: (peerId: string) => void;
   onStartCall: (peer: User) => void;
@@ -18,6 +19,7 @@ interface SearchContactsTabProps {
 export function SearchContactsTab({
   token,
   contacts,
+  hiddenIds = [],
   language,
   onSelectChat,
   onStartCall,
@@ -62,12 +64,15 @@ export function SearchContactsTab({
       return;
     }
     let active = true;
+    const hiddenSet = new Set(hiddenIds);
     const existingIds = new Set(directContacts.map((c) => c.user.id));
     dbService
       .searchUsersByPhone(token, query.trim())
       .then((users) => {
         if (!active) return;
-        setGlobalMatches(users.filter((u) => !existingIds.has(u.id)));
+        setGlobalMatches(
+          users.filter((u) => !existingIds.has(u.id) && !hiddenSet.has(u.id))
+        );
       })
       .catch(() => {
         if (active) setGlobalMatches([]);
@@ -75,7 +80,7 @@ export function SearchContactsTab({
     return () => {
       active = false;
     };
-  }, [query, token, directContacts]);
+  }, [query, token, directContacts, hiddenIds]);
 
   const handleAddAndChat = async (userId: string) => {
     try {
@@ -110,7 +115,7 @@ export function SearchContactsTab({
                 setQuery("");
                 inputRef.current?.focus();
               }}
-              aria-label="Clear"
+              aria-label={t.searchTab.clearAria}
               className="absolute end-2.5 p-1 text-slate-400 hover:text-slate-600"
             >
               <X className="w-4 h-4" />
@@ -128,7 +133,7 @@ export function SearchContactsTab({
           </h2>
           {groupContacts.length > 0 && !query.trim() && (
             <span className="text-xs text-slate-400">
-              {directContacts.length} contacts
+              {directContacts.length} {t.searchTab.contactsCountLabel}
             </span>
           )}
         </div>
@@ -170,8 +175,18 @@ export function SearchContactsTab({
                   <div className="font-display font-semibold text-[15px] text-slate-900 truncate">
                     {item.user.name}
                   </div>
-                  <div className="text-xs text-slate-500 truncate mt-0.5 tabular-nums" dir="ltr">
-                    {item.user.phone}
+                  <div
+                    className="text-xs text-slate-500 truncate mt-0.5 tabular-nums"
+                    dir={item.isGroup ? undefined : "ltr"}
+                  >
+                    {item.isGroup
+                      ? (() => {
+                          const m = item.user.phone.trim().match(/^(\d+)\s+members$/i);
+                          return m
+                            ? `${m[1]} ${t.chats.membersCountLabel}`
+                            : item.user.phone;
+                        })()
+                      : item.user.phone}
                   </div>
                 </div>
 

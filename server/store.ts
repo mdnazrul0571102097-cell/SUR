@@ -19,8 +19,19 @@ export type ChatBackgroundId =
   | "soft_blue"
   | "cool_gray"
   | "mint_tint"
+  | "warm_sand"
+  | "soft_lavender"
   | "ocean_wave"
-  | "soft_dots";
+  | "soft_dots"
+  | "solid_blue"
+  | "solid_teal"
+  | "solid_plum"
+  | "solid_slate"
+  | "floral_blossom"
+  | "floral_botanical"
+  | "floral_lavender"
+  | "floral_rose"
+  | "custom";
 export type ChatFontSize = "small" | "medium" | "large";
 export type MediaQuality = "normal" | "hd";
 export type StatusType = "text" | "image" | "video" | "voice";
@@ -38,6 +49,8 @@ export interface ReplyPreview {
   text: string;
 }
 
+export type AutoDeleteDuration = "off" | "24h" | "7d" | "30d";
+
 export interface UserPreferences {
   soundEnabled: boolean;
   vibrationEnabled: boolean;
@@ -47,8 +60,12 @@ export interface UserPreferences {
   lastSeenVisibility: PrivacyAudience;
   profilePhotoVisibility: PrivacyAudience;
   twoStepEnabled: boolean;
+  translationVoiceGender?: "female" | "male";
   mutedConversationIds?: string[];
   privacyConversationIds?: string[];
+  pinnedConversationIds?: string[];
+  autoDeleteTimers?: Record<string, AutoDeleteDuration>;
+  deletedContactIds?: string[];
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -60,8 +77,12 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   lastSeenVisibility: "everyone",
   profilePhotoVisibility: "everyone",
   twoStepEnabled: false,
+  translationVoiceGender: "female",
   mutedConversationIds: [],
   privacyConversationIds: [],
+  pinnedConversationIds: [],
+  autoDeleteTimers: {},
+  deletedContactIds: [],
 };
 
 export interface UserRecord {
@@ -122,6 +143,8 @@ export interface MessageRecord {
   mediaBase64?: string;
   mediaMimeType?: string;
   mediaQuality?: MediaQuality;
+  viewOnce?: boolean;
+  viewOnceViewed?: boolean;
   hasMedia?: boolean;
   mediaExpired?: boolean;
   expiresAt?: number;
@@ -736,9 +759,25 @@ class Store {
     if (typeof updates.weakNetworkMode === "boolean") current.weakNetworkMode = updates.weakNetworkMode;
     if (
       updates.chatBackground &&
-      ["default", "soft_blue", "cool_gray", "mint_tint", "ocean_wave", "soft_dots"].includes(
-        updates.chatBackground
-      )
+      [
+        "default",
+        "soft_blue",
+        "cool_gray",
+        "mint_tint",
+        "warm_sand",
+        "soft_lavender",
+        "ocean_wave",
+        "soft_dots",
+        "solid_blue",
+        "solid_teal",
+        "solid_plum",
+        "solid_slate",
+        "floral_blossom",
+        "floral_botanical",
+        "floral_lavender",
+        "floral_rose",
+        "custom",
+      ].includes(updates.chatBackground)
     ) {
       current.chatBackground = updates.chatBackground;
     }
@@ -777,6 +816,45 @@ class Store {
             .slice(0, 100)
         )
       );
+    }
+    if (Array.isArray(updates.pinnedConversationIds)) {
+      current.pinnedConversationIds = Array.from(
+        new Set(
+          updates.pinnedConversationIds
+            .filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id.length <= 64)
+            .slice(0, 50)
+        )
+      );
+    }
+    if (Array.isArray(updates.deletedContactIds)) {
+      current.deletedContactIds = Array.from(
+        new Set(
+          updates.deletedContactIds
+            .filter((id): id is string => typeof id === "string" && id.trim().length > 0 && id.length <= 64)
+            .slice(0, 200)
+        )
+      );
+    }
+    if (updates.autoDeleteTimers && typeof updates.autoDeleteTimers === "object") {
+      const cleanTimers: Record<string, AutoDeleteDuration> = {};
+      for (const [k, v] of Object.entries(updates.autoDeleteTimers)) {
+        if (
+          typeof k === "string" &&
+          k.trim().length > 0 &&
+          k.length <= 64 &&
+          (v === "off" || v === "24h" || v === "7d" || v === "30d")
+        ) {
+          cleanTimers[k] = v;
+        }
+      }
+      current.autoDeleteTimers = cleanTimers;
+    }
+
+    if (
+      updates.translationVoiceGender === "male" ||
+      updates.translationVoiceGender === "female"
+    ) {
+      current.translationVoiceGender = updates.translationVoiceGender;
     }
 
     user.preferences = current;
