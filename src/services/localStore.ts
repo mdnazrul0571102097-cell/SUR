@@ -1169,8 +1169,10 @@ class LocalSurStore {
           text: string;
           mood?: string;
           bgStyle?: StatusBgStyle;
+          mediaUrl?: string;
           mediaBase64?: string;
           mediaMimeType?: string;
+          audioUrl?: string;
           audioBase64?: string;
           audioMimeType?: string;
           durationSec?: number;
@@ -1195,8 +1197,10 @@ class LocalSurStore {
       text: body.text.trim().slice(0, 300),
       mood: body.mood,
       bgStyle: body.bgStyle,
+      mediaUrl: body.mediaUrl,
       mediaBase64: body.mediaBase64,
       mediaMimeType: body.mediaMimeType,
+      audioUrl: body.audioUrl,
       audioBase64: body.audioBase64,
       audioMimeType: body.audioMimeType,
       durationSec: body.durationSec,
@@ -1494,20 +1498,12 @@ class LocalSurStore {
   translateVoice(
     _audioBase64: string,
     _mimeType: string,
-    targetLanguage: LanguageCode
+    _targetLanguage: LanguageCode
   ): VoiceTranslationResult {
-    const noteByLang: Record<LanguageCode, string> = {
-      bn: "লাইভ এআই ভয়েস অনুবাদ চালু করতে SUR সার্ভার সংযুক্ত করুন।",
-      en: "Connect a SUR server URL to enable live AI voice translation.",
-      ar: "قم بتوصيل خادم SUR لتفعيل الترجمة الصوتية الفورية.",
-      ur: "لائیو وائس ترجمہ کے لیے SUR سرور منسلک کریں۔",
-      hi: "लाइव वॉइस अनुवाद के लिए SUR सर्वर कनेक्ट करें।",
-      es: "Conecta un servidor SUR para activar la traducción de voz en vivo.",
-    };
     return {
       transcript: "",
       detectedLanguage: "auto",
-      translatedText: noteByLang[targetLanguage] || noteByLang.en,
+      translatedText: "",
     };
   }
 

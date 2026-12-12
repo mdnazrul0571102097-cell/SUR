@@ -87,6 +87,14 @@ import {
   SOFT_WALLPAPERS,
   SOLID_WALLPAPERS,
 } from "../utils/wallpaperPresets";
+import {
+  getRememberedVoiceTranscript,
+  rememberVoiceTranscript,
+  speakTranslatedVoiceLocally,
+  startLiveSpeechCapture,
+  stopLocalSpeechPlayback,
+  type LiveSpeechCapturer,
+} from "../utils/clientTranslator";
 import type {
   AutoDeleteDuration,
   AutoDownloadMode,
@@ -194,10 +202,6 @@ interface TextTranslationState {
   detectedLanguage?: string;
   translatedText?: string;
   targetLanguage?: LanguageCode;
-  voiceGender?: TranslationVoiceGender;
-  audioLoading?: boolean;
-  audioBase64?: string;
-  audioMimeType?: string;
   error?: string;
 }
 
@@ -214,6 +218,7 @@ interface PendingVoiceDraft {
   base64: string;
   mimeType: string;
   durationSec: number;
+  transcript?: string;
 }
 
 interface PendingMediaItem {
@@ -433,13 +438,16 @@ export function ChatRoom({
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [micError, setMicError] = useState("");
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const speechCapturerRef = useRef<LiveSpeechCapturer | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const recordSecondsRef = useRef(0);
   const cancelRecordingRef = useRef(false);
 
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const [messageRenderCount, setMessageRenderCount] = useState(40);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const messageNodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -484,6 +492,13 @@ export function ChatRoom({
     const cutoff = autoDeleteNow - autoDeleteMaxAgeMs;
     return messages.filter((m) => m.createdAt >= cutoff);
   }, [messages, autoDeleteMaxAgeMs, autoDeleteNow]);
+
+  const renderedMessages = useMemo(() => {
+    if (searchOpen || visibleMessages.length <= messageRenderCount) {
+      return visibleMessages;
+    }
+    return visibleMessages.slice(visibleMessages.length - messageRenderCount);
+  }, [visibleMessages, messageRenderCount, searchOpen]);
 
   const syncDraftFromEl = (el: HTMLTextAreaElement, fallbackData?: string) => {
     const val = el.value || fallbackData || "";
@@ -577,8 +592,17 @@ export function ChatRoom({
   }, [autoTranslateIncoming, visibleMessages, peer.id, translateTarget]);
 
   useEffect(() => {
+    setMessageRenderCount(40);
+  }, [peer.id]);
+
+  const lastScrolledPeerRef = useRef<string | null>(null);
+  useEffect(() => {
     if (!searchOpen) {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+      const isPeerSwitch = lastScrolledPeerRef.current !== peer.id;
+      lastScrolledPeerRef.current = peer.id;
+      messagesEndRef.current?.scrollIntoView({
+        behavior: isPeerSwitch ? "auto" : "auto",
+      });
     }
   }, [visibleMessages.length, peer.id, searchOpen]);
 
@@ -765,6 +789,7 @@ export function ChatRoom({
       audioPlayerRef.current.pause();
       audioPlayerRef.current = null;
     }
+    stopLocalSpeechPlayback();
     setPlayingAudioId(null);
   };
 
@@ -792,6 +817,42 @@ export function ChatRoom({
     audio.play().catch(() => {
       setPlayingAudioId(null);
     });
+  };
+
+  const playTranslatedVoiceOutput = (
+    playKey: string,
+    result: VoiceTranslationResult,
+    targetLang: LanguageCode,
+    gender: TranslationVoiceGender
+  ) => {
+    if (result.translatedAudioBase64) {
+      playBase64Audio(
+        playKey,
+        result.translatedAudioBase64,
+        result.translatedAudioMimeType || "audio/wav"
+      );
+      return;
+    }
+    if (playingAudioId === playKey) {
+      stopAudioPlayback();
+      return;
+    }
+    stopAudioPlayback();
+    if (result.translatedText) {
+      const started = speakTranslatedVoiceLocally(
+        result.translatedText,
+        targetLang,
+        gender,
+        {
+          onStart: () => setPlayingAudioId(playKey),
+          onEnd: () => setPlayingAudioId((cur) => (cur === playKey ? null : cur)),
+          onError: () => setPlayingAudioId((cur) => (cur === playKey ? null : cur)),
+        }
+      );
+      if (started) {
+        setPlayingAudioId(playKey);
+      }
+    }
   };
 
   const showToast = (text: string) => {
@@ -1292,6 +1353,9 @@ export function ChatRoom({
         captionText,
         { replyTo: activeReply }
       );
+      if (captionText.trim()) {
+        rememberVoiceTranscript(saved.id, captionText);
+      }
       onMessageSent(saved, tempId);
     } catch {
       // Kept in pendingSync queue
@@ -1311,21 +1375,22 @@ export function ChatRoom({
         pendingVoice.mimeType,
         targetLang,
         true,
-        voiceGender
+        voiceGender,
+        pendingVoice.transcript
       );
-      if (!result.translatedAudioBase64) {
-        throw new Error(
-          result.translatedText && !result.transcript
-            ? result.translatedText
-            : t.chatRoom.translationError
+      if (result.translatedAudioBase64) {
+        await dispatchVoiceMessage(
+          result.translatedAudioBase64,
+          result.translatedAudioMimeType || "audio/wav",
+          pendingVoice.durationSec,
+          result.translatedText || pendingVoice.transcript || ""
         );
+      } else if (result.translatedText && result.translatedText.trim()) {
+        setPendingVoice(null);
+        await dispatchTextMessage(result.translatedText.trim());
+      } else {
+        throw new Error(t.chatRoom.translationError);
       }
-      await dispatchVoiceMessage(
-        result.translatedAudioBase64,
-        result.translatedAudioMimeType || "audio/wav",
-        pendingVoice.durationSec,
-        ""
-      );
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.chatRoom.translationError);
     } finally {
@@ -1813,6 +1878,10 @@ export function ChatRoom({
           clearInterval(recordTimerRef.current);
           recordTimerRef.current = null;
         }
+        const capturedTranscript = cancelRecordingRef.current
+          ? (speechCapturerRef.current?.abort(), "")
+          : speechCapturerRef.current?.stopAndGetTranscript() || "";
+        speechCapturerRef.current = null;
         setRecording(false);
 
         if (cancelRecordingRef.current || recordChunksRef.current.length === 0) {
@@ -1835,15 +1904,17 @@ export function ChatRoom({
               base64,
               mimeType: cleanMime,
               durationSec: duration,
+              transcript: capturedTranscript || undefined,
             });
           } else {
-            await dispatchVoiceMessage(base64, cleanMime, duration, "");
+            await dispatchVoiceMessage(base64, cleanMime, duration, capturedTranscript);
           }
         };
         reader.readAsDataURL(blob);
       };
 
       mediaRecorderRef.current = recorder;
+      speechCapturerRef.current = startLiveSpeechCapture(language);
       recorder.start();
       setRecording(true);
 
@@ -1852,6 +1923,8 @@ export function ChatRoom({
         setRecordSeconds(recordSecondsRef.current);
       }, 1000);
     } catch {
+      speechCapturerRef.current?.abort();
+      speechCapturerRef.current = null;
       setMicError(t.chatRoom.micDenied);
     }
   };
@@ -1966,65 +2039,24 @@ export function ChatRoom({
     }
   };
 
-  const handleListenTranslatedText = async (msgId: string) => {
-    const tr = textTranslations[msgId];
-    if (!tr || !tr.translatedText) return;
-    if (tr.audioBase64 && tr.voiceGender === voiceGender) {
-      playBase64Audio(`tts_${msgId}`, tr.audioBase64, tr.audioMimeType || "audio/wav");
-      return;
-    }
-    setTextTranslations((prev) => ({
-      ...prev,
-      [msgId]: { ...prev[msgId], audioLoading: true, error: undefined },
-    }));
-    try {
-      const targetLang = tr.targetLanguage || translateTarget;
-      const audio = await dbService.speakText(
-        token,
-        tr.translatedText,
-        targetLang,
-        voiceGender
-      );
-      setTextTranslations((prev) => ({
-        ...prev,
-        [msgId]: {
-          ...prev[msgId],
-          audioLoading: false,
-          voiceGender,
-          audioBase64: audio.audioBase64,
-          audioMimeType: audio.mimeType,
-        },
-      }));
-      playBase64Audio(`tts_${msgId}`, audio.audioBase64, audio.mimeType);
-    } catch (err: unknown) {
-      setTextTranslations((prev) => ({
-        ...prev,
-        [msgId]: {
-          ...prev[msgId],
-          audioLoading: false,
-          error: err instanceof Error ? err.message : t.chatRoom.translationError,
-        },
-      }));
-    }
-  };
-
   const handleTranslateVoice = async (msg: Message) => {
     const existing = voiceTranslations[msg.id];
     if (
       existing &&
-      existing.result?.translatedAudioBase64 &&
+      (existing.result?.translatedAudioBase64 || existing.result?.translatedText) &&
       existing.targetLanguage === translateTarget &&
       existing.voiceGender === voiceGender
     ) {
-      playBase64Audio(
+      playTranslatedVoiceOutput(
         `voice_tr_${msg.id}`,
-        existing.result.translatedAudioBase64,
-        existing.result.translatedAudioMimeType || "audio/wav"
+        existing.result,
+        translateTarget,
+        voiceGender
       );
       return;
     }
 
-    if (!msg.audioBase64 && !msg.audioUrl) return;
+    if (!msg.audioBase64 && !msg.audioUrl && !msg.text) return;
 
     setVoiceTranslations((prev) => ({
       ...prev,
@@ -2037,11 +2069,19 @@ export function ChatRoom({
     }));
 
     try {
+      const fallbackTranscript =
+        msg.text?.trim() || getRememberedVoiceTranscript(msg.id) || "";
       let audioBase64 = msg.audioBase64 || "";
       if (!audioBase64 && msg.audioUrl) {
-        audioBase64 = await dbService.fetchVoiceAudioBase64(msg.audioUrl);
+        try {
+          audioBase64 = await dbService.fetchVoiceAudioBase64(msg.audioUrl);
+        } catch {
+          if (!fallbackTranscript) {
+            throw new Error(t.chatRoom.translationError);
+          }
+        }
       }
-      if (!audioBase64) {
+      if (!audioBase64 && !fallbackTranscript) {
         throw new Error(t.chatRoom.translationError);
       }
       const result = await dbService.translateVoice(
@@ -2050,14 +2090,14 @@ export function ChatRoom({
         msg.audioMimeType || "audio/webm",
         translateTarget,
         true,
-        voiceGender
+        voiceGender,
+        fallbackTranscript
       );
-      if (!result.translatedAudioBase64) {
-        throw new Error(
-          result.translatedText && !result.transcript
-            ? result.translatedText
-            : t.chatRoom.translationError
-        );
+      if (!result.translatedAudioBase64 && !result.translatedText?.trim()) {
+        throw new Error(t.chatRoom.translationError);
+      }
+      if (result.transcript) {
+        rememberVoiceTranscript(msg.id, result.transcript);
       }
       setVoiceTranslations((prev) => ({
         ...prev,
@@ -2069,10 +2109,11 @@ export function ChatRoom({
           voiceGender,
         },
       }));
-      playBase64Audio(
+      playTranslatedVoiceOutput(
         `voice_tr_${msg.id}`,
-        result.translatedAudioBase64,
-        result.translatedAudioMimeType || "audio/wav"
+        result,
+        translateTarget,
+        voiceGender
       );
     } catch (err: unknown) {
       setVoiceTranslations((prev) => ({
@@ -2801,8 +2842,17 @@ export function ChatRoom({
       )}
 
       {/* Scrollable Messages Area */}
-      <div className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden sur-scroll px-3 sm:px-5 pt-4 pb-2 space-y-3">
-        {visibleMessages.map((msg) => {
+      <div
+        ref={messagesScrollRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          if (el.scrollTop < 120 && renderedMessages.length < visibleMessages.length) {
+            setMessageRenderCount((prev) => Math.min(visibleMessages.length, prev + 40));
+          }
+        }}
+        className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden sur-scroll px-3 sm:px-5 pt-4 pb-2 space-y-3"
+      >
+        {renderedMessages.map((msg) => {
           const isMine = msg.senderId === currentUser.id;
           const isSearchHighlighted =
             searchOpen &&
@@ -2864,7 +2914,7 @@ export function ChatRoom({
             const isVoicePlaying = playingAudioId === `voice_${msg.id}`;
             const isTranslatedPlaying = playingAudioId === `voice_tr_${msg.id}`;
             const hasReadyTranslatedAudio = Boolean(
-              voiceTr?.result?.translatedAudioBase64 &&
+              (voiceTr?.result?.translatedAudioBase64 || voiceTr?.result?.translatedText) &&
                 voiceTr.targetLanguage === translateTarget &&
                 voiceTr.voiceGender === voiceGender
             );
@@ -3621,29 +3671,6 @@ export function ChatRoom({
                             <p className={`font-medium leading-relaxed ${isPrivacyChat ? "text-white" : "text-slate-900"}`}>
                               {textTr.translatedText}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() => handleListenTranslatedText(msg.id)}
-                              disabled={textTr.audioLoading}
-                              className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
-                                isPrivacyChat
-                                  ? "bg-[#1B212C] hover:bg-[#2C3444] border-slate-700 text-sky-300"
-                                  : "bg-white/90 hover:bg-white border-slate-200/80 text-[#167BE0]"
-                              }`}
-                            >
-                              {textTr.audioLoading ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : playingAudioId === `tts_${msg.id}` ? (
-                                <Pause className="w-3.5 h-3.5" />
-                              ) : (
-                                <Volume2 className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {textTr.audioLoading
-                                  ? t.chatRoom.loadingAudio
-                                  : t.chatRoom.listen}
-                              </span>
-                            </button>
                           </>
                         )}
                       </div>

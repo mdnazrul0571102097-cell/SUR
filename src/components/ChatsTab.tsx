@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bell,
@@ -68,7 +68,7 @@ function formatChatDayOrTime(ts: number, locale: string): string {
   return date.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
-export function ChatsTab({
+export const ChatsTab = memo(function ChatsTab({
   token,
   currentUser,
   contacts,
@@ -858,18 +858,20 @@ export function ChatsTab({
       )}
 
       {/* App Lock / PIN / Pattern Unlock Modal for Hidden Folder */}
-      <HiddenLockModal
-        open={unlockModalOpen}
-        token={token}
-        currentUser={currentUser}
-        language={language}
-        onClose={() => setUnlockModalOpen(false)}
-        onUnlocked={() => {
-          setUnlockModalOpen(false);
-          onHiddenFolderOpenChange(true);
-        }}
-        onUserUpdated={onUserUpdated}
-      />
+      {unlockModalOpen && (
+        <HiddenLockModal
+          open={unlockModalOpen}
+          token={token}
+          currentUser={currentUser}
+          language={language}
+          onClose={() => setUnlockModalOpen(false)}
+          onUnlocked={() => {
+            setUnlockModalOpen(false);
+            onHiddenFolderOpenChange(true);
+          }}
+          onUserUpdated={onUserUpdated}
+        />
+      )}
     </div>
   );
-}
+});

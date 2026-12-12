@@ -4,28 +4,23 @@ import {
   useMemo,
   useRef,
   useState,
-  type PointerEvent as ReactPointerEvent,
-  type TouchEvent as ReactTouchEvent,
+  type ChangeEvent,
 } from "react";
 import {
-  Camera,
   Check,
-  Image as ImageIcon,
-  Languages,
-  Maximize2,
-  Mic,
-  Minimize2,
+  Disc3,
+  Eye,
+  Film,
+  Music,
   Pause,
   Play,
   Plus,
+  Repeat2,
   Search,
   Send,
   Share2,
-  Smile,
-  Square,
   Trash2,
   Type,
-  Video,
   Volume2,
   VolumeX,
   X,
@@ -37,15 +32,32 @@ import { useBackHandler } from "../utils/backNavigation";
 import {
   compressStatusPhoto,
   compressStatusVideo,
-  dataUrlToFile,
   getVideoDurationSec,
 } from "../utils/mediaCompress";
+import {
+  decodeStatusMeta,
+  encodeStatusMood,
+  getFontClassForStatus,
+  getStatusViewers,
+  getStickerById,
+  getThemeConfig,
+  recordStatusViewOrReaction,
+  renderStickerToPngBase64,
+  STATUS_SOLID_BG,
+  STATUS_STICKERS,
+  STATUS_TEXT_THEMES,
+  toFirestoreSafeBgStyle,
+  type StatusStickerItem,
+  type StatusThemeConfig,
+  type StatusThemeId,
+  type StatusViewerRecord,
+} from "../utils/statusEnhancements";
 import type {
   ContactItem,
   LanguageCode,
   Message,
   MessageType,
-  StatusBgStyle,
+  StatusFontStyle,
   StatusPost,
   StatusType,
   User,
@@ -61,42 +73,26 @@ interface StatusTabProps {
   onMessageSent?: (msg: Message) => void;
 }
 
-interface AuthorStoryGroup {
-  userId: string;
-  userName: string;
-  userAvatar: string;
-  isMine: boolean;
-  latestAt: number;
-  items: StatusPost[];
+type StatusHeaderTab = "my_status" | "status";
+
+interface StagedMediaState {
+  mediaType: "image" | "video";
+  base64: string;
+  dataUrl: string;
+  mimeType: string;
+  originalBytes: number;
+  compressedBytes: number;
+  durationSec?: number;
 }
 
-const BG_GRADIENTS: Record<StatusBgStyle, string> = {
-  ocean: "from-[#1268C4] via-[#167BE0] to-[#0A3A7A]",
-  sunset: "from-[#C2410C] via-[#DB2777] to-[#4C1D95]",
-  emerald: "from-[#065F46] via-[#059669] to-[#064E3B]",
-  midnight: "from-[#0F172A] via-[#1E293B] to-[#020617]",
-  violet: "from-[#4338CA] via-[#7C3AED] to-[#312E81]",
-};
-
-const QUICK_REACTIONS = ["❤️", "😂", "😮", "👏", "🔥", "🙏"];
-
-const STICKER_PACK = [
-  "🎉 Congrats!",
-  "❤️ Love this",
-  "👏 Amazing",
-  "🙏 Mashallah",
-  "🔥 Super!",
-  "😊 Nice one!",
-  "💯 100%",
-  "🤝 Always",
-  "🌟 Top!",
-  "💐 Blessings",
-  "😂 Haha!",
-  "👍 Great!",
-];
-
-const TEXT_PHOTO_DURATION_MS = 6500;
-const VOICE_DEFAULT_DURATION_MS = 12000;
+interface AttachedSoundState {
+  sourcePostId: string;
+  sourceUserName: string;
+  audioUrl?: string;
+  audioBase64?: string;
+  audioMimeType?: string;
+  playableSrc: string;
+}
 
 function formatBytesCompact(bytes: number): string {
   if (!bytes || bytes < 1024) return `${bytes || 0} B`;
@@ -125,46 +121,48 @@ function formatExpiryRemaining(
   return `${hrs}${hoursLabel}`;
 }
 
-function pickSupportedAudioMime(): string {
-  if (typeof MediaRecorder === "undefined") return "";
-  const candidates = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"];
-  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+function resolveMediaSrc(st: StatusPost): string {
+  if (st.mediaBase64) {
+    return `data:${
+      st.mediaMimeType || (st.type === "video" ? "video/webm" : "image/jpeg")
+    };base64,${st.mediaBase64}`;
+  }
+  return st.mediaUrl || "";
 }
 
-function pickLiveVideoMime(): string {
-  if (typeof MediaRecorder === "undefined") return "";
-  const candidates = [
-    "video/webm;codecs=vp8,opus",
-    "video/webm;codecs=vp9,opus",
-    "video/webm",
-    "video/mp4",
-  ];
-  return candidates.find((m) => MediaRecorder.isTypeSupported(m)) || "";
+function resolveAttachedSoundSrc(st: StatusPost): string {
+  if (st.audioBase64) {
+    return `data:${st.audioMimeType || "audio/webm"};base64,${st.audioBase64}`;
+  }
+  return st.audioUrl || "";
 }
 
-function blobToBase64Data(blob: Blob, errorMsg = ""): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const res = typeof reader.result === "string" ? reader.result : "";
-      resolve(res.includes(",") ? res.split(",")[1] : res);
+function resolveExtractableSound(st: StatusPost): AttachedSoundState | null {
+  const explicitAudio = resolveAttachedSoundSrc(st);
+  if (explicitAudio) {
+    return {
+      sourcePostId: st.id,
+      sourceUserName: st.userName,
+      audioUrl: st.audioUrl,
+      audioBase64: st.audioBase64,
+      audioMimeType: st.audioMimeType || "audio/mpeg",
+      playableSrc: explicitAudio,
     };
-    reader.onerror = () => reject(new Error(errorMsg));
-    reader.readAsDataURL(blob);
-  });
-}
-
-async function resolveStatusMediaSrc(st: StatusPost): Promise<{
-  mediaSrc: string;
-  audioSrc: string;
-}> {
-  const mediaSrc = st.mediaBase64
-    ? `data:${st.mediaMimeType || (st.type === "video" ? "video/webm" : "image/jpeg")};base64,${st.mediaBase64}`
-    : st.mediaUrl || "";
-  const audioSrc = st.audioBase64
-    ? `data:${st.audioMimeType || "audio/webm"};base64,${st.audioBase64}`
-    : st.audioUrl || "";
-  return { mediaSrc, audioSrc };
+  }
+  if (st.type === "video") {
+    const vidSrc = resolveMediaSrc(st);
+    if (vidSrc) {
+      return {
+        sourcePostId: st.id,
+        sourceUserName: st.userName,
+        audioUrl: st.mediaUrl,
+        audioBase64: st.mediaBase64,
+        audioMimeType: st.mediaMimeType || "video/webm",
+        playableSrc: vidSrc,
+      };
+    }
+  }
+  return null;
 }
 
 async function fetchMediaAsBase64(
@@ -179,7 +177,155 @@ async function fetchMediaAsBase64(
   const res = await fetch(url);
   if (!res.ok) throw new Error(loadErrorMsg);
   const blob = await res.blob();
-  return blobToBase64Data(blob, readErrorMsg);
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      resolve(result.includes(",") ? result.split(",")[1] : result);
+    };
+    reader.onerror = () => reject(new Error(readErrorMsg));
+    reader.readAsDataURL(blob);
+  });
+}
+
+function StickerSvg({
+  sticker,
+  className = "w-10 h-10",
+}: {
+  sticker: StatusStickerItem;
+  className?: string;
+}) {
+  return (
+    <svg
+      viewBox="0 0 120 120"
+      className={className}
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: sticker.svgInner }}
+    />
+  );
+}
+
+/** Delicate flat corner floral/botanical vector accents for the soft text themes */
+function FlatFloralAccents({ theme }: { theme: StatusThemeConfig }) {
+  if (!theme.floralAccent || !theme.floralColor) return null;
+  const col = theme.floralColor;
+
+  if (theme.floralAccent === "blossom") {
+    return (
+      <>
+        <svg
+          viewBox="0 0 120 120"
+          className="pointer-events-none absolute top-14 start-2 w-20 h-20 opacity-25"
+          aria-hidden="true"
+        >
+          <circle cx="34" cy="34" r="10" fill={col} />
+          <circle cx="50" cy="42" r="10" fill={col} />
+          <circle cx="44" cy="58" r="10" fill={col} />
+          <circle cx="28" cy="54" r="10" fill={col} />
+          <circle cx="24" cy="39" r="10" fill={col} />
+          <circle cx="37" cy="46" r="7" fill="#FFFFFF" />
+          <circle cx="72" cy="24" r="5" fill={col} />
+          <circle cx="22" cy="82" r="4" fill={col} />
+        </svg>
+        <svg
+          viewBox="0 0 120 120"
+          className="pointer-events-none absolute bottom-10 end-2 w-24 h-24 opacity-25 rotate-180"
+          aria-hidden="true"
+        >
+          <circle cx="34" cy="34" r="10" fill={col} />
+          <circle cx="50" cy="42" r="10" fill={col} />
+          <circle cx="44" cy="58" r="10" fill={col} />
+          <circle cx="28" cy="54" r="10" fill={col} />
+          <circle cx="24" cy="39" r="10" fill={col} />
+          <circle cx="37" cy="46" r="7" fill="#FFFFFF" />
+          <circle cx="72" cy="24" r="5" fill={col} />
+        </svg>
+      </>
+    );
+  }
+
+  if (theme.floralAccent === "lavender") {
+    return (
+      <>
+        <svg
+          viewBox="0 0 100 160"
+          className="pointer-events-none absolute top-14 end-1 w-16 h-28 opacity-25"
+          aria-hidden="true"
+        >
+          <path
+            d="M52 145 Q50 85 56 20"
+            stroke={col}
+            strokeWidth="3"
+            fill="none"
+            strokeLinecap="round"
+          />
+          <ellipse cx="44" cy="40" rx="8" ry="5" transform="rotate(-30 44 40)" fill={col} />
+          <ellipse cx="64" cy="52" rx="8" ry="5" transform="rotate(28 64 52)" fill={col} />
+          <ellipse cx="42" cy="68" rx="9" ry="5.5" transform="rotate(-28 42 68)" fill={col} />
+          <ellipse cx="63" cy="82" rx="9" ry="5.5" transform="rotate(25 63 82)" fill={col} />
+          <ellipse cx="44" cy="98" rx="8" ry="5" transform="rotate(-24 44 98)" fill={col} />
+          <ellipse cx="56" cy="20" rx="6" ry="9" fill={col} />
+        </svg>
+        <svg
+          viewBox="0 0 100 160"
+          className="pointer-events-none absolute bottom-10 start-1 w-16 h-28 opacity-25 rotate-180"
+          aria-hidden="true"
+        >
+          <path
+            d="M52 145 Q50 85 56 20"
+            stroke={col}
+            strokeWidth="3"
+            fill="none"
+            strokeLinecap="round"
+          />
+          <ellipse cx="44" cy="40" rx="8" ry="5" transform="rotate(-30 44 40)" fill={col} />
+          <ellipse cx="64" cy="52" rx="8" ry="5" transform="rotate(28 64 52)" fill={col} />
+          <ellipse cx="42" cy="68" rx="9" ry="5.5" transform="rotate(-28 42 68)" fill={col} />
+          <ellipse cx="63" cy="82" rx="9" ry="5.5" transform="rotate(25 63 82)" fill={col} />
+          <ellipse cx="56" cy="20" rx="6" ry="9" fill={col} />
+        </svg>
+      </>
+    );
+  }
+
+  // leaf / botanical
+  return (
+    <>
+      <svg
+        viewBox="0 0 120 140"
+        className="pointer-events-none absolute top-14 start-1 w-20 h-24 opacity-25"
+        aria-hidden="true"
+      >
+        <path
+          d="M16 120 Q42 74 86 22"
+          stroke={col}
+          strokeWidth="3"
+          fill="none"
+          strokeLinecap="round"
+        />
+        <path d="M36 92 C20 82 22 62 42 66 C48 76 46 88 36 92 Z" fill={col} />
+        <path d="M56 64 C42 52 46 34 64 40 C68 50 66 60 56 64 Z" fill={col} />
+        <path d="M48 82 C64 88 76 74 66 62 C56 64 50 72 48 82 Z" fill={col} />
+        <path d="M68 52 C84 56 94 42 82 32 C74 34 68 42 68 52 Z" fill={col} />
+      </svg>
+      <svg
+        viewBox="0 0 120 140"
+        className="pointer-events-none absolute bottom-10 end-1 w-20 h-24 opacity-25 rotate-180"
+        aria-hidden="true"
+      >
+        <path
+          d="M16 120 Q42 74 86 22"
+          stroke={col}
+          strokeWidth="3"
+          fill="none"
+          strokeLinecap="round"
+        />
+        <path d="M36 92 C20 82 22 62 42 66 C48 76 46 88 36 92 Z" fill={col} />
+        <path d="M56 64 C42 52 46 34 64 40 C68 50 66 60 56 64 Z" fill={col} />
+        <path d="M48 82 C64 88 76 74 66 62 C56 64 50 72 48 82 Z" fill={col} />
+      </svg>
+    </>
+  );
 }
 
 export function StatusTab({
@@ -194,117 +340,88 @@ export function StatusTab({
   const t = TRANSLATIONS[language];
   const locale = getLocaleForLanguage(language);
 
+  // Header Tab: Default straight into "status" TikTok-style feed
+  const [headerTab, setHeaderTab] = useState<StatusHeaderTab>("status");
+
   const [statuses, setStatuses] = useState<StatusPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [activeIndex, setActiveIndex] = useState(0);
 
-  // 2D Feed navigation: activeAuthorIndex (vertical) + subIndexMap per author (horizontal)
-  const [activeAuthorIndex, setActiveAuthorIndex] = useState(0);
-  const [subIndexByAuthor, setSubIndexByAuthor] = useState<Record<string, number>>({});
-  const [storyProgress, setStoryProgress] = useState(0);
-  const [isHoldingPause, setIsHoldingPause] = useState(false);
-
+  // Playback state
   const [isMuted, setIsMuted] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
+  const [audioPlayingId, setAudioPlayingId] = useState<string | null>(null);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
-  const [videoPausedMap, setVideoPausedMap] = useState<Record<string, boolean>>({});
 
-  // Safe delete confirmation state
-  const [confirmDeletePost, setConfirmDeletePost] = useState<StatusPost | null>(null);
-  const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Big sticker burst animation overlay
+  const [popSticker, setPopSticker] = useState<StatusStickerItem | null>(null);
+  const popTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Translation state per status card
-  const [translations, setTranslations] = useState<
-    Record<
-      string,
-      {
-        text: string;
-        transcript?: string;
-        audioBase64?: string;
-        audioMimeType?: string;
-        showingOriginal?: boolean;
-      }
-    >
-  >({});
-  const [translatingId, setTranslatingId] = useState<string | null>(null);
-
-  // Bottom reply & sticker bar state
+  // Reply state (fixed bottom bar)
   const [replyText, setReplyText] = useState("");
-  const [stickerOpen, setStickerOpen] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
   const [replyConfirmBanner, setReplyConfirmBanner] = useState<{
     peerId: string;
     peerName: string;
   } | null>(null);
 
-  // SUR Friends-Only Share Sheet state (single Share button)
+  // Share sheet (Repost to My Status + Send to Friends — NO phone numbers!)
   const [shareTarget, setShareTarget] = useState<StatusPost | null>(null);
   const [shareSearch, setShareSearch] = useState("");
   const [sendingShareToId, setSendingShareToId] = useState<string | null>(null);
   const [sentShareIds, setSentShareIds] = useState<Record<string, boolean>>({});
+  const [reposting, setReposting] = useState(false);
+  const [repostedDone, setRepostedDone] = useState(false);
 
-  // New Status Composer state (no Public/Friends filter tabs, no Allow Share toggle)
+  // Safe delete modal (My Status)
+  const [confirmDeletePost, setConfirmDeletePost] = useState<StatusPost | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  // My Status Viewers modal ("কে দেখেছে · কি দিছে")
+  const [viewersTargetPost, setViewersTargetPost] = useState<StatusPost | null>(null);
+  const [viewsVersion, setViewsVersion] = useState(0);
+
+  // New Status Composer (ONLY 2 buttons: Text | Video)
   const [composerOpen, setComposerOpen] = useState(false);
-  const [composeType, setComposeType] = useState<StatusType>("text");
+  const [composeMode, setComposeMode] = useState<"text" | "video">("text");
   const [composeText, setComposeText] = useState("");
-  const [composeBg, setComposeBg] = useState<StatusBgStyle>("ocean");
+  const [composeThemeId, setComposeThemeId] = useState<StatusThemeId>("sur_blue");
+  const [composeFont, setComposeFont] = useState<StatusFontStyle>("bold");
   const [composeError, setComposeError] = useState("");
   const [compressing, setCompressing] = useState(false);
   const [compressPct, setCompressPct] = useState(0);
   const [posting, setPosting] = useState(false);
+  const [stagedMedia, setStagedMedia] = useState<StagedMediaState | null>(null);
 
-  const [stagedMedia, setStagedMedia] = useState<{
-    base64: string;
-    dataUrl: string;
-    mimeType: string;
-    originalBytes: number;
-    compressedBytes: number;
-    durationSec?: number;
-  } | null>(null);
+  // Music Disc -> "Use This Sound" -> Direct Gallery -> Sound Preview -> Post
+  const [soundSheetPost, setSoundSheetPost] = useState<StatusPost | null>(null);
+  const [soundSheetPlaying, setSoundSheetPlaying] = useState(false);
+  const [pendingSound, setPendingSound] = useState<AttachedSoundState | null>(null);
+  const [soundPreviewOpen, setSoundPreviewOpen] = useState(false);
+  const [soundPreviewPlaying, setSoundPreviewPlaying] = useState(true);
+  const [soundPreviewCaption, setSoundPreviewCaption] = useState("");
 
-  // Voice recording inside composer
-  const [voiceRecording, setVoiceRecording] = useState(false);
-  const [voiceSec, setVoiceSec] = useState(0);
-  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
-  const voiceChunksRef = useRef<Blob[]>([]);
-  const voiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  // Live 30s Camera video recording inside composer
-  const [camOpen, setCamOpen] = useState(false);
-  const [camRecording, setCamRecording] = useState(false);
-  const [camSec, setCamSec] = useState(0);
-  const camVideoRef = useRef<HTMLVideoElement | null>(null);
-  const camStreamRef = useRef<MediaStream | null>(null);
-  const camRecorderRef = useRef<MediaRecorder | null>(null);
-  const camChunksRef = useRef<Blob[]>([]);
-  const camTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
+  // DOM refs
   const feedRef = useRef<HTMLDivElement | null>(null);
-  const slideRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const slideRefs = useRef<Record<number, HTMLElement | null>>({});
   const videoElsRef = useRef<Record<string, HTMLVideoElement | null>>({});
-  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const feedBgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const soundSheetAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewSoundAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
-  const photoGalleryInputRef = useRef<HTMLInputElement | null>(null);
-  const photoCameraInputRef = useRef<HTMLInputElement | null>(null);
-  const videoGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const unifiedGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const useSoundGalleryInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Pointer/touch gesture tracking for horizontal stack navigation + hold-to-pause
-  const gestureRef = useRef<{
-    x: number;
-    y: number;
-    t: number;
-    pointerDown: boolean;
-  }>({ x: 0, y: 0, t: 0, pointerDown: false });
-  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useBackHandler(isFullscreen, () => setIsFullscreen(false), 30);
   useBackHandler(composerOpen, () => setComposerOpen(false), 40);
-  useBackHandler(camOpen, () => setCamOpen(false), 50);
+  useBackHandler(soundPreviewOpen, () => closeSoundPreview(), 45);
+  useBackHandler(Boolean(soundSheetPost), () => setSoundSheetPost(null), 48);
+  useBackHandler(Boolean(viewersTargetPost), () => setViewersTargetPost(null), 52);
   useBackHandler(Boolean(shareTarget), () => setShareTarget(null), 55);
   useBackHandler(Boolean(confirmDeletePost), () => setConfirmDeletePost(null), 56);
-  useBackHandler(stickerOpen, () => setStickerOpen(false), 57);
 
-  // Direct SUR friends only (exclude groups)
+  // Direct SUR friends only (exclude groups & self)
   const surFriends = useMemo(
     () =>
       contacts.filter(
@@ -318,12 +435,17 @@ export function StatusTab({
     [surFriends]
   );
 
+  const contactLookup = useMemo(
+    () => new Map(surFriends.map((c) => [c.user.id, c.user])),
+    [surFriends]
+  );
+
   const loadStatuses = useCallback(async () => {
     try {
       const list = await dbService.fetchStatuses(token);
       setStatuses(list);
     } catch {
-      // Keep existing list on weak/offline network
+      // Keep existing list on weak network
     } finally {
       setLoading(false);
     }
@@ -333,7 +455,7 @@ export function StatusTab({
     loadStatuses();
   }, [loadStatuses]);
 
-  // Periodically prune 24h expired statuses client-side & trigger backend cleanup
+  // Prune 24h expired statuses automatically
   useEffect(() => {
     const id = setInterval(() => {
       setNowTick(Date.now());
@@ -341,99 +463,123 @@ export function StatusTab({
     return () => clearInterval(id);
   }, []);
 
-  // Build strict contacts-only, non-expired author story stacks
-  const authorGroups = useMemo<AuthorStoryGroup[]>(() => {
-    const visible = statuses.filter((st) => {
-      const exp = st.expiresAt ?? st.createdAt + 24 * 60 * 60 * 1000;
-      if (exp <= nowTick) return false;
-      return st.userId === currentUser.id || friendIdSet.has(st.userId);
-    });
+  // All non-expired statuses partitioned into My Status vs Status (friends feed)
+  const { myStatuses, friendStatuses } = useMemo(() => {
+    const fresh = statuses
+      .filter((st) => {
+        const exp = st.expiresAt ?? st.createdAt + 24 * 60 * 60 * 1000;
+        if (exp <= nowTick) return false;
+        return st.userId === currentUser.id || friendIdSet.has(st.userId);
+      })
+      .map((st) => {
+        if (st.userId === currentUser.id) {
+          return {
+            ...st,
+            userName: currentUser.name,
+            userAvatar: currentUser.avatar,
+          };
+        }
+        const peer = contactLookup.get(st.userId);
+        return peer
+          ? { ...st, userName: peer.name, userAvatar: peer.avatar }
+          : st;
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
 
-    const grouped = new Map<string, StatusPost[]>();
-    for (const st of visible) {
-      const arr = grouped.get(st.userId) || [];
-      arr.push(st);
-      grouped.set(st.userId, arr);
-    }
+    return {
+      myStatuses: fresh.filter((s) => s.userId === currentUser.id),
+      friendStatuses: fresh.filter((s) => s.userId !== currentUser.id),
+    };
+  }, [statuses, nowTick, currentUser.id, currentUser.name, currentUser.avatar, friendIdSet, contactLookup]);
 
-    const contactLookup = new Map(surFriends.map((c) => [c.user.id, c.user]));
-    const groups: AuthorStoryGroup[] = [];
+  // Active vertical feed list for current header tab
+  const feedItems = useMemo(() => {
+    if (headerTab === "my_status") return myStatuses;
+    return friendStatuses.length > 0 ? friendStatuses : myStatuses;
+  }, [headerTab, myStatuses, friendStatuses]);
 
-    for (const [uid, items] of grouped.entries()) {
-      // Sort oldest -> newest within one user's 24h stack (WhatsApp/imo progression)
-      const sortedItems = [...items].sort((a, b) => a.createdAt - b.createdAt);
-      const latest = sortedItems[sortedItems.length - 1];
-      const isMine = uid === currentUser.id;
-      const friendUser = contactLookup.get(uid);
-      groups.push({
-        userId: uid,
-        userName: isMine ? currentUser.name : friendUser?.name || latest.userName,
-        userAvatar: isMine ? currentUser.avatar : friendUser?.avatar || latest.userAvatar,
-        isMine,
-        latestAt: latest.createdAt,
-        items: sortedItems,
-      });
-    }
-
-    // Current user's updates first, then friends sorted by latest activity
-    groups.sort((a, b) => {
-      if (a.isMine !== b.isMine) return a.isMine ? -1 : 1;
-      return b.latestAt - a.latestAt;
-    });
-
-    return groups;
-  }, [statuses, nowTick, currentUser.id, currentUser.name, currentUser.avatar, friendIdSet, surFriends]);
-
-  const myStatusCount = useMemo(() => {
-    const mine = authorGroups.find((g) => g.isMine);
-    return mine ? mine.items.length : 0;
-  }, [authorGroups]);
-
-  // Clamp activeAuthorIndex if groups shrink after delete/expiry
+  // Reset scroll index smoothly when switching header tabs or shrinking list
   useEffect(() => {
-    if (authorGroups.length === 0) {
-      setActiveAuthorIndex(0);
-    } else if (activeAuthorIndex >= authorGroups.length) {
-      setActiveAuthorIndex(authorGroups.length - 1);
-    }
-  }, [authorGroups.length, activeAuthorIndex]);
-
-  const activeGroup = authorGroups[activeAuthorIndex] || null;
-  const activeSubIndex = activeGroup
-    ? Math.min(subIndexByAuthor[activeGroup.userId] || 0, activeGroup.items.length - 1)
-    : 0;
-  const activePost = activeGroup ? activeGroup.items[activeSubIndex] || null : null;
-
-  // Scroll to a specific vertical author slide
-  const scrollToAuthorSlide = useCallback((idx: number) => {
-    const el = slideRefs.current[idx];
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    }
-    setActiveAuthorIndex(idx);
-    setStoryProgress(0);
-    setStickerOpen(false);
+    setActiveIndex(0);
     setReplyConfirmBanner(null);
+    if (feedRef.current) {
+      feedRef.current.scrollTo({ top: 0, behavior: "auto" });
+    }
+  }, [headerTab]);
+
+  useEffect(() => {
+    if (feedItems.length === 0) {
+      setActiveIndex(0);
+    } else if (activeIndex >= feedItems.length) {
+      setActiveIndex(feedItems.length - 1);
+    }
+  }, [feedItems.length, activeIndex]);
+
+  const activePost = feedItems[activeIndex] || null;
+  const activeMeta = useMemo(
+    () => (activePost ? decodeStatusMeta(activePost) : null),
+    [activePost]
+  );
+
+  const anyModalOpen =
+    composerOpen ||
+    soundPreviewOpen ||
+    Boolean(soundSheetPost) ||
+    Boolean(viewersTargetPost) ||
+    Boolean(shareTarget) ||
+    Boolean(confirmDeletePost);
+
+  // Stop helper for all audio elements
+  const stopFeedAudio = useCallback(() => {
+    if (feedBgAudioRef.current) {
+      feedBgAudioRef.current.pause();
+      feedBgAudioRef.current = null;
+    }
+    setAudioPlayingId(null);
+    setPlayingVoiceId(null);
   }, []);
 
-  // Track active vertical slide via IntersectionObserver
+  const stopSoundSheetAudio = useCallback(() => {
+    if (soundSheetAudioRef.current) {
+      soundSheetAudioRef.current.pause();
+      soundSheetAudioRef.current = null;
+    }
+    setSoundSheetPlaying(false);
+  }, []);
+
+  const stopPreviewSoundAudio = useCallback(() => {
+    if (previewSoundAudioRef.current) {
+      previewSoundAudioRef.current.pause();
+      previewSoundAudioRef.current = null;
+    }
+    setSoundPreviewPlaying(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopFeedAudio();
+      stopSoundSheetAudio();
+      stopPreviewSoundAudio();
+      if (popTimerRef.current) clearTimeout(popTimerRef.current);
+    };
+  }, [stopFeedAudio, stopSoundSheetAudio, stopPreviewSoundAudio]);
+
+  // Track active slide via IntersectionObserver (TikTok vertical snap)
   useEffect(() => {
     const root = feedRef.current;
-    if (!root || authorGroups.length === 0) return;
+    if (!root || feedItems.length === 0) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.55) {
-            const idx = Number((entry.target as HTMLElement).dataset.authorIndex || 0);
-            setActiveAuthorIndex(idx);
-            setStoryProgress(0);
-            setStickerOpen(false);
+          if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+            const idx = Number((entry.target as HTMLElement).dataset.feedIndex || 0);
+            setActiveIndex(idx);
             setReplyConfirmBanner(null);
           }
         }
       },
-      { root, threshold: [0.55, 0.8] }
+      { root, threshold: [0.6, 0.85] }
     );
 
     Object.values(slideRefs.current).forEach((el) => {
@@ -441,226 +587,177 @@ export function StatusTab({
     });
 
     return () => observer.disconnect();
-  }, [authorGroups.length]);
+  }, [feedItems.length, headerTab]);
 
-  // Auto-play active video only & pause all others
+  // Record a view automatically when viewing a friend's status
   useEffect(() => {
+    if (!activePost || activePost.userId === currentUser.id) return;
+    recordStatusViewOrReaction(activePost.id, {
+      viewerId: currentUser.id,
+      viewerName: currentUser.name,
+      viewerAvatar: currentUser.avatar,
+    });
+    setViewsVersion((v) => v + 1);
+  }, [activePost?.id, activePost?.userId, currentUser.id, currentUser.name, currentUser.avatar]);
+
+  // Auto-play active video & attached sound, pause everything else
+  useEffect(() => {
+    // 1. Control video elements
     Object.entries(videoElsRef.current).forEach(([id, vid]) => {
       if (!vid) return;
-      if (activePost?.id === id && activePost.type === "video") {
-        vid.muted = isMuted;
-        const pausedByOverlay =
-          composerOpen ||
-          Boolean(shareTarget) ||
-          Boolean(confirmDeletePost) ||
-          stickerOpen ||
-          isHoldingPause ||
-          Boolean(videoPausedMap[id]);
-        if (pausedByOverlay) {
-          vid.pause();
-        } else {
+      const isActive = activePost?.id === id && activePost.type === "video";
+      if (isActive && !anyModalOpen && !pausedMap[id]) {
+        const hasSeparateSound = Boolean(resolveAttachedSoundSrc(activePost));
+        vid.muted = isMuted || hasSeparateSound;
+        vid.play().catch(() => {
+          // If unmuted autoplay blocked by browser, fallback gracefully to muted play
+          vid.muted = true;
           vid.play().catch(() => {});
-        }
+        });
       } else {
         vid.pause();
       }
     });
-  }, [
-    activePost,
-    isMuted,
-    composerOpen,
-    shareTarget,
-    confirmDeletePost,
-    stickerOpen,
-    isHoldingPause,
-    videoPausedMap,
-  ]);
 
-  // Step forward/backward within current author's 24h stack, crossing into adjacent author when at edges
-  const stepStory = useCallback(
-    (delta: 1 | -1) => {
-      if (!activeGroup) return;
-      const currentSub = subIndexByAuthor[activeGroup.userId] || 0;
-      const nextSub = currentSub + delta;
+    // 2. Control attached sound track (photo with music or video with overlaid sound)
+    stopFeedAudio();
+    if (!activePost || anyModalOpen || pausedMap[activePost.id]) return;
+    if (activePost.type === "voice") return; // voice plays on explicit play button
+    const soundSrc = resolveAttachedSoundSrc(activePost);
+    if (!soundSrc) return;
 
-      if (nextSub >= 0 && nextSub < activeGroup.items.length) {
-        setSubIndexByAuthor((prev) => ({
-          ...prev,
-          [activeGroup.userId]: nextSub,
-        }));
-        setStoryProgress(0);
-        return;
-      }
+    const audio = new Audio(soundSrc);
+    audio.loop = true;
+    audio.muted = isMuted;
+    feedBgAudioRef.current = audio;
+    audio.onplay = () => setAudioPlayingId(activePost.id);
+    audio.onpause = () => setAudioPlayingId((cur) => (cur === activePost.id ? null : cur));
+    audio.play().catch(() => {
+      setAudioPlayingId(null);
+    });
 
-      const nextAuthor = activeAuthorIndex + delta;
-      if (nextAuthor >= 0 && nextAuthor < authorGroups.length) {
-        const targetGroup = authorGroups[nextAuthor];
-        setSubIndexByAuthor((prev) => ({
-          ...prev,
-          [targetGroup.userId]: delta === 1 ? 0 : Math.max(0, targetGroup.items.length - 1),
-        }));
-        scrollToAuthorSlide(nextAuthor);
-      }
-    },
-    [activeGroup, activeAuthorIndex, authorGroups, subIndexByAuthor, scrollToAuthorSlide]
-  );
-
-  // Segmented story progress timer (paused on overlays, hold-to-pause, typing reply, or video pause)
-  const isTimerPaused =
-    !activePost ||
-    composerOpen ||
-    Boolean(shareTarget) ||
-    Boolean(confirmDeletePost) ||
-    stickerOpen ||
-    isHoldingPause ||
-    replyText.trim().length > 0 ||
-    (activePost.type === "video" && Boolean(videoPausedMap[activePost.id]));
-
-  useEffect(() => {
-    if (!activePost || isTimerPaused) return;
-
-    // Video progress is synced directly from video element onTimeUpdate / onEnded
-    if (activePost.type === "video") return;
-
-    const totalMs =
-      activePost.type === "voice"
-        ? activePost.durationSec
-          ? Math.max(5000, activePost.durationSec * 1000)
-          : VOICE_DEFAULT_DURATION_MS
-        : TEXT_PHOTO_DURATION_MS;
-
-    const stepMs = 80;
-    const increment = stepMs / totalMs;
-
-    const timer = setInterval(() => {
-      setStoryProgress((prev) => {
-        const next = prev + increment;
-        if (next >= 1) {
-          stepStory(1);
-          return 0;
-        }
-        return next;
-      });
-    }, stepMs);
-
-    return () => clearInterval(timer);
-  }, [activePost, isTimerPaused, stepStory]);
-
-  // Stop audio helper
-  const stopAudio = useCallback(() => {
-    if (audioElRef.current) {
-      audioElRef.current.pause();
-      audioElRef.current = null;
-    }
-    setPlayingVoiceId(null);
-  }, []);
-
-  useEffect(() => {
     return () => {
-      stopAudio();
-      if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
-      if (camTimerRef.current) clearInterval(camTimerRef.current);
-      if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-      if (camStreamRef.current) {
-        camStreamRef.current.getTracks().forEach((tr) => tr.stop());
+      audio.pause();
+      if (feedBgAudioRef.current === audio) {
+        feedBgAudioRef.current = null;
       }
     };
-  }, [stopAudio]);
+  }, [activePost, anyModalOpen, isMuted, pausedMap, stopFeedAudio]);
 
-  // Stop voice playback when switching away from active status
+  // Update mute live on running feed audio
   useEffect(() => {
-    if (playingVoiceId && activePost?.id !== playingVoiceId) {
-      stopAudio();
+    if (feedBgAudioRef.current) {
+      feedBgAudioRef.current.muted = isMuted;
     }
-  }, [activePost?.id, playingVoiceId, stopAudio]);
+  }, [isMuted]);
 
-  const handleToggleVoicePlay = async (post: StatusPost) => {
-    if (playingVoiceId === post.id) {
-      stopAudio();
+  // Sync Sound Sheet preview audio
+  useEffect(() => {
+    stopSoundSheetAudio();
+  }, [soundSheetPost?.id, stopSoundSheetAudio]);
+
+  // Sync Sound Preview modal (photo/video + attached sound before posting)
+  useEffect(() => {
+    if (!soundPreviewOpen || !pendingSound?.playableSrc) {
+      stopPreviewSoundAudio();
       return;
     }
-    const { audioSrc } = await resolveStatusMediaSrc(post);
-    if (!audioSrc) return;
-    stopAudio();
-    const audio = new Audio(audioSrc);
-    audioElRef.current = audio;
+    const audio = new Audio(pendingSound.playableSrc);
+    audio.loop = true;
+    previewSoundAudioRef.current = audio;
+    setSoundPreviewPlaying(true);
+    audio.play().catch(() => {
+      setSoundPreviewPlaying(false);
+    });
+    if (previewVideoRef.current) {
+      previewVideoRef.current.muted = true;
+      previewVideoRef.current.play().catch(() => {});
+    }
+    return () => {
+      audio.pause();
+      if (previewSoundAudioRef.current === audio) {
+        previewSoundAudioRef.current = null;
+      }
+    };
+  }, [soundPreviewOpen, pendingSound?.playableSrc, stopPreviewSoundAudio]);
+
+  const toggleSoundPreviewPlayback = () => {
+    const audio = previewSoundAudioRef.current;
+    const vid = previewVideoRef.current;
+    if (!audio) return;
+    if (soundPreviewPlaying) {
+      audio.pause();
+      vid?.pause();
+      setSoundPreviewPlaying(false);
+    } else {
+      audio.play().catch(() => {});
+      if (vid) {
+        vid.muted = true;
+        vid.play().catch(() => {});
+      }
+      setSoundPreviewPlaying(true);
+    }
+  };
+
+  const toggleSoundSheetPlayback = () => {
+    if (!soundSheetPost) return;
+    const extracted = resolveExtractableSound(soundSheetPost);
+    if (!extracted) return;
+
+    if (soundSheetPlaying && soundSheetAudioRef.current) {
+      soundSheetAudioRef.current.pause();
+      setSoundSheetPlaying(false);
+      return;
+    }
+
+    stopSoundSheetAudio();
+    const audio = new Audio(extracted.playableSrc);
+    audio.loop = true;
+    soundSheetAudioRef.current = audio;
+    audio.onplay = () => setSoundSheetPlaying(true);
+    audio.onpause = () => setSoundSheetPlaying(false);
+    audio.play().catch(() => setSoundSheetPlaying(false));
+  };
+
+  const handleToggleActiveMediaPlayback = (post: StatusPost) => {
+    const hasSeparateSound = Boolean(resolveAttachedSoundSrc(post));
+    if (post.type === "video" || hasSeparateSound) {
+      // If audio was blocked by browser autoplay, first tap unlocks playback cleanly
+      if (hasSeparateSound && !audioPlayingId && !pausedMap[post.id] && feedBgAudioRef.current) {
+        feedBgAudioRef.current.muted = false;
+        setIsMuted(false);
+        feedBgAudioRef.current.play().catch(() => {});
+        return;
+      }
+      setPausedMap((prev) => ({
+        ...prev,
+        [post.id]: !prev[post.id],
+      }));
+    }
+  };
+
+  const handleToggleLegacyVoice = (post: StatusPost) => {
+    if (playingVoiceId === post.id) {
+      stopFeedAudio();
+      return;
+    }
+    const src = resolveAttachedSoundSrc(post);
+    if (!src) return;
+    stopFeedAudio();
+    const audio = new Audio(src);
+    feedBgAudioRef.current = audio;
     setPlayingVoiceId(post.id);
     audio.onended = () => setPlayingVoiceId(null);
     audio.onerror = () => setPlayingVoiceId(null);
     audio.play().catch(() => setPlayingVoiceId(null));
   };
 
-  // Safe delete after confirmation dialog
-  const handleConfirmDelete = async () => {
-    if (!confirmDeletePost) return;
-    const targetId = confirmDeletePost.id;
-    setDeletingId(targetId);
-    try {
-      await dbService.deleteStatus(token, targetId);
-      setStatuses((prev) => prev.filter((s) => s.id !== targetId));
-      setConfirmDeletePost(null);
-    } catch {
-      // ignore transient error
-    } finally {
-      setDeletingId(null);
-    }
-  };
-
-  // Optional 1-tap translation for cross-language friends
-  const handleTranslateStatus = async (post: StatusPost) => {
-    const existing = translations[post.id];
-    if (existing) {
-      setTranslations((prev) => ({
-        ...prev,
-        [post.id]: { ...existing, showingOriginal: !existing.showingOriginal },
-      }));
-      return;
-    }
-
-    setTranslatingId(post.id);
-    try {
-      if (post.type === "voice" && (post.audioBase64 || post.audioUrl)) {
-        const b64 =
-          post.audioBase64 ||
-          (post.audioUrl ? await fetchMediaAsBase64(post.audioUrl) : "");
-        const res = await dbService.translateVoice(
-          token,
-          b64,
-          post.audioMimeType || "audio/webm",
-          language,
-          true,
-          currentUser.preferences?.translationVoiceGender === "male" ? "male" : "female"
-        );
-        setTranslations((prev) => ({
-          ...prev,
-          [post.id]: {
-            text: res.translatedText,
-            transcript: res.transcript,
-            audioBase64: res.translatedAudioBase64,
-            audioMimeType: res.translatedAudioMimeType,
-            showingOriginal: false,
-          },
-        }));
-      } else if (post.text.trim()) {
-        const res = await dbService.translateText(token, post.text, language);
-        setTranslations((prev) => ({
-          ...prev,
-          [post.id]: { text: res.translatedText, showingOriginal: false },
-        }));
-      }
-    } catch {
-      // Keep original text cleanly on offline
-    } finally {
-      setTranslatingId(null);
-    }
-  };
-
-  // Build compact quoted status preview for private chat reply
+  // Build quoted status preview for private chat reply
   const buildReplyPreview = (post: StatusPost) => {
     const labelMap: Record<StatusType, string> = {
       text: post.text.slice(0, 70),
       image: post.text ? `📷 ${post.text.slice(0, 55)}` : `📷 ${t.statusTab.typePhoto}`,
-      video: post.text ? `🎬 ${post.text.slice(0, 55)}` : `🎬 ${t.statusTab.typeVideo}`,
+      video: post.text ? `🎬 ${post.text.slice(0, 55)}` : `🎬 ${t.statusTab.videoShortLabel}`,
       voice: post.text ? `🎤 ${post.text.slice(0, 55)}` : `🎤 ${t.statusTab.voiceStatusLabel}`,
     };
     const msgType: MessageType =
@@ -681,10 +778,10 @@ export function StatusTab({
     };
   };
 
-  // Send text reply or quick sticker directly into the author's private SUR chat
-  const handleSendStatusReply = async (contentOverride?: string) => {
+  // Send text reply into author's private SUR chat + record in views/reactions
+  const handleSendTextReply = async () => {
     if (!activePost || activePost.userId === currentUser.id) return;
-    const body = (contentOverride ?? replyText).trim();
+    const body = replyText.trim();
     if (!body || sendingReply) return;
 
     setSendingReply(true);
@@ -693,27 +790,131 @@ export function StatusTab({
         replyTo: buildReplyPreview(activePost),
       });
       onMessageSent?.(sent);
-      if (!contentOverride) {
-        setReplyText("");
-      }
-      setStickerOpen(false);
+      recordStatusViewOrReaction(activePost.id, {
+        viewerId: currentUser.id,
+        viewerName: currentUser.name,
+        viewerAvatar: currentUser.avatar,
+        reactionText: body,
+      });
+      setViewsVersion((v) => v + 1);
+      setReplyText("");
       setReplyConfirmBanner({
         peerId: activePost.userId,
-        peerName: activeGroup?.userName || activePost.userName,
+        peerName: activePost.userName,
       });
       setTimeout(() => {
         setReplyConfirmBanner((cur) =>
           cur?.peerId === activePost.userId ? null : cur
         );
-      }, 3500);
+      }, 3200);
     } catch {
-      // ignore transient error
+      // ignore transient network error
     } finally {
       setSendingReply(false);
     }
   };
 
-  // SUR-Only Forward / Share inside SUR contacts list
+  // Send LARGE illustrated sticker to author's private chat + pop big visual sticker
+  const handleSendLargeSticker = async (sticker: StatusStickerItem) => {
+    if (!activePost || activePost.userId === currentUser.id || sendingReply) return;
+
+    // Immediate crisp visual burst on the status card
+    setPopSticker(sticker);
+    if (popTimerRef.current) clearTimeout(popTimerRef.current);
+    popTimerRef.current = setTimeout(() => setPopSticker(null), 950);
+
+    setSendingReply(true);
+    try {
+      const { base64, sizeBytes } = await renderStickerToPngBase64(sticker);
+      const sent = await dbService.sendMediaMessage(token, activePost.userId, {
+        type: "image",
+        mediaBase64: base64,
+        mediaMimeType: "image/png",
+        mediaQuality: "normal",
+        fileName: `${sticker.id}.png`,
+        fileSize: sizeBytes,
+        text: sticker.label,
+        replyTo: buildReplyPreview(activePost),
+      });
+      onMessageSent?.(sent);
+      recordStatusViewOrReaction(activePost.id, {
+        viewerId: currentUser.id,
+        viewerName: currentUser.name,
+        viewerAvatar: currentUser.avatar,
+        stickerId: sticker.id,
+        reactionText: sticker.label,
+      });
+      setViewsVersion((v) => v + 1);
+      setReplyConfirmBanner({
+        peerId: activePost.userId,
+        peerName: activePost.userName,
+      });
+      setTimeout(() => {
+        setReplyConfirmBanner((cur) =>
+          cur?.peerId === activePost.userId ? null : cur
+        );
+      }, 3200);
+    } catch {
+      // Fallback to clean text if canvas fails
+      try {
+        const sent = await dbService.sendTextMessage(
+          token,
+          activePost.userId,
+          sticker.label,
+          { replyTo: buildReplyPreview(activePost) }
+        );
+        onMessageSent?.(sent);
+      } catch {
+        // ignore
+      }
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  // Repost another user's status directly to My Status (24h TTL)
+  const handleRepostToMyStatus = async () => {
+    if (!shareTarget || reposting) return;
+    setReposting(true);
+    try {
+      const meta = decodeStatusMeta(shareTarget);
+      const moodStr = encodeStatusMood({
+        themeId: shareTarget.type === "text" ? meta.theme.id : undefined,
+        fontStyle: shareTarget.type === "text" ? meta.fontStyle : undefined,
+        hasSound: meta.hasSound,
+        repostAuthor: shareTarget.userName,
+      });
+
+      const created = await dbService.postStatus(token, {
+        type: shareTarget.type,
+        text: shareTarget.text,
+        mood: moodStr,
+        bgStyle:
+          shareTarget.type === "text"
+            ? toFirestoreSafeBgStyle(meta.theme.id)
+            : undefined,
+        mediaUrl: shareTarget.mediaUrl,
+        mediaBase64: shareTarget.mediaBase64,
+        mediaMimeType: shareTarget.mediaMimeType,
+        audioUrl: shareTarget.audioUrl,
+        audioBase64: shareTarget.audioBase64,
+        audioMimeType: shareTarget.audioMimeType,
+        durationSec: shareTarget.durationSec,
+        sizeBytes: shareTarget.sizeBytes,
+        privacy: "friends",
+        allowShare: true,
+      });
+
+      setStatuses((prev) => [created, ...prev]);
+      setRepostedDone(true);
+    } catch {
+      // ignore transient error
+    } finally {
+      setReposting(false);
+    }
+  };
+
+  // Share to SUR friend (inside Share sheet)
   const handleShareToSurFriend = async (friendId: string) => {
     if (!shareTarget || sendingShareToId) return;
     setSendingShareToId(friendId);
@@ -742,7 +943,7 @@ export function StatusTab({
                 ? `sur_status_${shareTarget.id}.webm`
                 : `sur_status_${shareTarget.id}.jpg`,
             fileSize: shareTarget.sizeBytes || Math.floor((b64.length * 3) / 4),
-            text: shareTarget.text || `${shareTarget.userName}`,
+            text: shareTarget.text || shareTarget.userName,
             forwarded: true,
           });
         } else {
@@ -753,67 +954,102 @@ export function StatusTab({
             { forwarded: true }
           );
         }
-      } else if (shareTarget.type === "voice") {
-        const b64 =
-          shareTarget.audioBase64 ||
-          (shareTarget.audioUrl
-            ? await fetchMediaAsBase64(
-                shareTarget.audioUrl,
-                t.statusTab.loadMediaError,
-                t.statusTab.readMediaError
-              )
-            : "");
-        if (b64) {
-          sent = await dbService.sendVoiceMessage(
-            token,
-            friendId,
-            b64,
-            shareTarget.audioMimeType || "audio/webm",
-            shareTarget.durationSec || 5,
-            shareTarget.text,
-            { forwarded: true }
-          );
-        } else {
-          sent = await dbService.sendTextMessage(
-            token,
-            friendId,
-            shareTarget.text || t.statusTab.voiceStatusLabel,
-            { forwarded: true }
-          );
-        }
       } else {
-        sent = await dbService.sendTextMessage(token, friendId, shareTarget.text, {
-          forwarded: true,
-        });
+        sent = await dbService.sendTextMessage(
+          token,
+          friendId,
+          shareTarget.text || shareTarget.userName,
+          { forwarded: true }
+        );
       }
 
       onMessageSent?.(sent);
       setSentShareIds((prev) => ({ ...prev, [friendId]: true }));
     } catch {
-      // ignore transient error
+      // ignore
     } finally {
       setSendingShareToId(null);
     }
   };
 
-  // --- New Status Composer Handlers ---
+  // Delete own status with confirmation
+  const handleConfirmDelete = async () => {
+    if (!confirmDeletePost) return;
+    const targetId = confirmDeletePost.id;
+    setDeletingId(targetId);
+    try {
+      await dbService.deleteStatus(token, targetId);
+      setStatuses((prev) => prev.filter((s) => s.id !== targetId));
+      setConfirmDeletePost(null);
+    } catch {
+      // ignore
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  // Unified gallery file handler (accepts BOTH Photo & Video, compresses to reduce MB!)
+  const processUnifiedGalleryFile = async (
+    file: File | undefined
+  ): Promise<StagedMediaState | null> => {
+    if (!file) return null;
+    setComposeError("");
+    setCompressing(true);
+    setCompressPct(15);
+    try {
+      const isVideo = file.type.startsWith("video/");
+      if (isVideo) {
+        const dur = await getVideoDurationSec(file);
+        if (dur > 31) {
+          setComposeError(t.statusTab.videoTooLong);
+          return null;
+        }
+        const result = await compressStatusVideo(file, (pct) => setCompressPct(pct));
+        return {
+          mediaType: "video",
+          base64: result.base64,
+          dataUrl: result.dataUrl,
+          mimeType: result.mimeType,
+          originalBytes: file.size,
+          compressedBytes: result.sizeBytes,
+          durationSec: result.durationSec || Math.max(1, Math.round(dur)),
+        };
+      } else {
+        const result = await compressStatusPhoto(file);
+        setCompressPct(100);
+        return {
+          mediaType: "image",
+          base64: result.base64,
+          dataUrl: result.dataUrl,
+          mimeType: result.mimeType,
+          originalBytes: file.size,
+          compressedBytes: result.sizeBytes,
+        };
+      }
+    } catch (err) {
+      setComposeError(
+        err instanceof Error
+          ? err.message
+          : file.type.startsWith("video/")
+          ? t.statusTab.processVideoError
+          : t.statusTab.processPhotoError
+      );
+      return null;
+    } finally {
+      setCompressing(false);
+    }
+  };
+
+  // New Status Composer handlers (ONLY 2 buttons: Text | Video)
   const resetComposer = () => {
-    setComposeType("text");
+    setComposeMode("text");
     setComposeText("");
-    setComposeBg("ocean");
+    setComposeThemeId("sur_blue");
+    setComposeFont("bold");
     setComposeError("");
     setStagedMedia(null);
     setCompressing(false);
     setCompressPct(0);
-    setVoiceRecording(false);
-    setVoiceSec(0);
-    setCamOpen(false);
-    setCamRecording(false);
-    setCamSec(0);
-    if (camStreamRef.current) {
-      camStreamRef.current.getTracks().forEach((tr) => tr.stop());
-      camStreamRef.current = null;
-    }
   };
 
   const openNewStatusComposer = () => {
@@ -821,239 +1057,48 @@ export function StatusTab({
     setComposerOpen(true);
   };
 
-  const handlePhotoFileSelected = async (file: File | undefined) => {
+  const handleComposerGalleryChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    setComposeError("");
-    setCompressing(true);
-    setCompressPct(25);
-    try {
-      const result = await compressStatusPhoto(file);
-      setCompressPct(100);
-      setStagedMedia({
-        base64: result.base64,
-        dataUrl: result.dataUrl,
-        mimeType: result.mimeType,
-        originalBytes: file.size,
-        compressedBytes: result.sizeBytes,
-      });
-    } catch (err) {
-      setComposeError(err instanceof Error ? err.message : t.statusTab.processPhotoError);
-    } finally {
-      setCompressing(false);
+    const processed = await processUnifiedGalleryFile(file);
+    if (processed) {
+      setStagedMedia(processed);
+      setComposeMode("video");
     }
   };
 
-  const handleVideoFileSelected = async (file: File | undefined) => {
-    if (!file) return;
-    setComposeError("");
-    setCompressing(true);
-    setCompressPct(10);
-    try {
-      const dur = await getVideoDurationSec(file);
-      if (dur > 31) {
-        setComposeError(t.statusTab.videoTooLong);
-        setCompressing(false);
-        return;
-      }
-      const result = await compressStatusVideo(file, (pct) => setCompressPct(pct));
-      setStagedMedia({
-        base64: result.base64,
-        dataUrl: result.dataUrl,
-        mimeType: result.mimeType,
-        originalBytes: file.size,
-        compressedBytes: result.sizeBytes,
-        durationSec: result.durationSec || Math.max(1, Math.round(dur)),
-      });
-    } catch (err) {
-      setComposeError(err instanceof Error ? err.message : t.statusTab.processVideoError);
-    } finally {
-      setCompressing(false);
-    }
-  };
-
-  const startLiveVideoCam = async () => {
-    setComposeError("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "user", width: { ideal: 720 }, height: { ideal: 1280 } },
-        audio: true,
-      });
-      camStreamRef.current = stream;
-      setCamOpen(true);
-      setTimeout(() => {
-        if (camVideoRef.current) {
-          camVideoRef.current.srcObject = stream;
-        }
-      }, 60);
-    } catch {
-      setComposeError(t.statusTab.cameraPermissionError);
-    }
-  };
-
-  const closeLiveVideoCam = () => {
-    if (camTimerRef.current) clearInterval(camTimerRef.current);
-    if (camRecorderRef.current && camRecorderRef.current.state !== "inactive") {
-      camRecorderRef.current.stop();
-    }
-    if (camStreamRef.current) {
-      camStreamRef.current.getTracks().forEach((tr) => tr.stop());
-      camStreamRef.current = null;
-    }
-    setCamRecording(false);
-    setCamSec(0);
-    setCamOpen(false);
-  };
-
-  const toggleLiveVideoRecording = () => {
-    if (camRecording) {
-      if (camTimerRef.current) clearInterval(camTimerRef.current);
-      if (camRecorderRef.current && camRecorderRef.current.state !== "inactive") {
-        camRecorderRef.current.stop();
-      }
-      setCamRecording(false);
-      return;
-    }
-
-    const stream = camStreamRef.current;
-    if (!stream) return;
-
-    const mime = pickLiveVideoMime();
-    camChunksRef.current = [];
-    const recorder = new MediaRecorder(
-      stream,
-      mime
-        ? { mimeType: mime, videoBitsPerSecond: 950_000, audioBitsPerSecond: 48_000 }
-        : undefined
-    );
-    camRecorderRef.current = recorder;
-
-    recorder.ondataavailable = (ev) => {
-      if (ev.data.size > 0) camChunksRef.current.push(ev.data);
-    };
-    recorder.onstop = async () => {
-      const cleanMime = (mime || "video/webm").split(";")[0];
-      const blob = new Blob(camChunksRef.current, { type: cleanMime });
-      closeLiveVideoCam();
-      if (blob.size > 0) {
-        const file = dataUrlToFile(
-          await new Promise<string>((resolve) => {
-            const r = new FileReader();
-            r.onloadend = () => resolve(String(r.result || ""));
-            r.readAsDataURL(blob);
-          }),
-          "status_cam.webm",
-          cleanMime
-        );
-        await handleVideoFileSelected(file);
-      }
-    };
-
-    setCamSec(0);
-    setCamRecording(true);
-    recorder.start(250);
-    camTimerRef.current = setInterval(() => {
-      setCamSec((prev) => {
-        if (prev + 1 >= 30) {
-          if (camTimerRef.current) clearInterval(camTimerRef.current);
-          if (camRecorderRef.current && camRecorderRef.current.state !== "inactive") {
-            camRecorderRef.current.stop();
-          }
-          setCamRecording(false);
-          return 30;
-        }
-        return prev + 1;
-      });
-    }, 1000);
-  };
-
-  const toggleVoiceRecording = async () => {
-    if (voiceRecording) {
-      if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
-      if (voiceRecorderRef.current && voiceRecorderRef.current.state !== "inactive") {
-        voiceRecorderRef.current.stop();
-      }
-      setVoiceRecording(false);
-      return;
-    }
-
-    setComposeError("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mime = pickSupportedAudioMime();
-      voiceChunksRef.current = [];
-      const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      voiceRecorderRef.current = rec;
-      const startedAt = Date.now();
-
-      rec.ondataavailable = (ev) => {
-        if (ev.data.size > 0) voiceChunksRef.current.push(ev.data);
-      };
-      rec.onstop = async () => {
-        stream.getTracks().forEach((tr) => tr.stop());
-        const cleanMime = (mime || "audio/webm").split(";")[0];
-        const blob = new Blob(voiceChunksRef.current, { type: cleanMime });
-        if (blob.size > 0) {
-          const base64 = await blobToBase64Data(blob, t.statusTab.readMediaError);
-          const dur = Math.max(1, Math.min(30, Math.round((Date.now() - startedAt) / 1000)));
-          setStagedMedia({
-            base64,
-            dataUrl: `data:${cleanMime};base64,${base64}`,
-            mimeType: cleanMime,
-            originalBytes: blob.size,
-            compressedBytes: blob.size,
-            durationSec: dur,
-          });
-        }
-      };
-
-      setVoiceSec(0);
-      setVoiceRecording(true);
-      rec.start(250);
-      voiceTimerRef.current = setInterval(() => {
-        setVoiceSec((prev) => {
-          if (prev + 1 >= 30) {
-            if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
-            if (voiceRecorderRef.current && voiceRecorderRef.current.state !== "inactive") {
-              voiceRecorderRef.current.stop();
-            }
-            setVoiceRecording(false);
-            return 30;
-          }
-          return prev + 1;
-        });
-      }, 1000);
-    } catch {
-      setComposeError(t.statusTab.micPermissionError);
-    }
-  };
-
-  const canPost = useMemo(() => {
-    if (posting || compressing || voiceRecording) return false;
-    if (composeType === "text") return composeText.trim().length > 0;
+  const canPostComposer = useMemo(() => {
+    if (posting || compressing) return false;
+    if (composeMode === "text") return composeText.trim().length > 0;
     return Boolean(stagedMedia);
-  }, [posting, compressing, voiceRecording, composeType, composeText, stagedMedia]);
+  }, [posting, compressing, composeMode, composeText, stagedMedia]);
 
-  const handlePublishStatus = async () => {
-    if (!canPost) return;
+  const handlePublishFromComposer = async () => {
+    if (!canPostComposer) return;
     setPosting(true);
     setComposeError("");
     try {
+      const isText = composeMode === "text";
+      const postType: StatusType = isText ? "text" : stagedMedia!.mediaType;
+      const moodStr = isText
+        ? encodeStatusMood({
+            themeId: composeThemeId,
+            fontStyle: composeFont,
+          })
+        : postType === "video"
+        ? encodeStatusMood({ hasSound: true })
+        : undefined;
+
       const created = await dbService.postStatus(token, {
-        type: composeType,
+        type: postType,
         text: composeText.trim(),
-        bgStyle: composeType === "text" ? composeBg : undefined,
-        mediaBase64:
-          composeType === "image" || composeType === "video"
-            ? stagedMedia?.base64
-            : undefined,
-        mediaMimeType:
-          composeType === "image" || composeType === "video"
-            ? stagedMedia?.mimeType
-            : undefined,
-        audioBase64: composeType === "voice" ? stagedMedia?.base64 : undefined,
-        audioMimeType: composeType === "voice" ? stagedMedia?.mimeType : undefined,
-        durationSec: stagedMedia?.durationSec,
-        sizeBytes: stagedMedia?.compressedBytes,
+        mood: moodStr,
+        bgStyle: isText ? toFirestoreSafeBgStyle(composeThemeId) : undefined,
+        mediaBase64: !isText ? stagedMedia?.base64 : undefined,
+        mediaMimeType: !isText ? stagedMedia?.mimeType : undefined,
+        durationSec: !isText ? stagedMedia?.durationSec : undefined,
+        sizeBytes: !isText ? stagedMedia?.compressedBytes : undefined,
         privacy: "friends",
         allowShare: true,
       });
@@ -1061,17 +1106,8 @@ export function StatusTab({
       setStatuses((prev) => [created, ...prev]);
       setComposerOpen(false);
       resetComposer();
-
-      // Jump straight to own newly posted status at the end of own stack
-      setSubIndexByAuthor((prev) => ({
-        ...prev,
-        [currentUser.id]: myStatusCount,
-      }));
-      setActiveAuthorIndex(0);
-      setStoryProgress(0);
-      setTimeout(() => {
-        slideRefs.current[0]?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 60);
+      setHeaderTab("my_status");
+      setActiveIndex(0);
     } catch (err) {
       setComposeError(err instanceof Error ? err.message : t.statusTab.postStatusError);
     } finally {
@@ -1079,318 +1115,366 @@ export function StatusTab({
     }
   };
 
-  // Pointer/Touch handlers for story tap & horizontal swipe without breaking vertical snap scroll
-  const handleMediaPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    gestureRef.current = {
-      x: e.clientX,
-      y: e.clientY,
-      t: Date.now(),
-      pointerDown: true,
-    };
-    if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
-    holdTimerRef.current = setTimeout(() => {
-      if (gestureRef.current.pointerDown) {
-        setIsHoldingPause(true);
-      }
-    }, 220);
+  // "Use This Sound" flow: click button -> open phone gallery DIRECTLY (no intermediate page!)
+  const handleClickUseThisSound = () => {
+    if (!soundSheetPost) return;
+    const extracted = resolveExtractableSound(soundSheetPost);
+    if (!extracted) return;
+    stopSoundSheetAudio();
+    setPendingSound(extracted);
+    setSoundSheetPost(null);
+    // Open device gallery immediately accepting both photos and videos
+    useSoundGalleryInputRef.current?.click();
   };
 
-  const handleMediaPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
-    }
-    const wasHolding = isHoldingPause;
-    if (wasHolding) {
-      setIsHoldingPause(false);
-    }
-    if (!gestureRef.current.pointerDown) return;
-    gestureRef.current.pointerDown = false;
-
-    const dx = e.clientX - gestureRef.current.x;
-    const dy = e.clientY - gestureRef.current.y;
-    const elapsed = Date.now() - gestureRef.current.t;
-
-    if (wasHolding) return;
-
-    // Horizontal swipe inside current user's 24h status stack
-    if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-      stepStory(dx < 0 ? 1 : -1);
-      return;
-    }
-
-    // Quick tap left/right zones inside current user's stack
-    if (elapsed < 260 && Math.abs(dx) < 12 && Math.abs(dy) < 12) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const relX = (e.clientX - rect.left) / Math.max(1, rect.width);
-      if (relX < 0.32) {
-        stepStory(-1);
-      } else if (relX > 0.65) {
-        stepStory(1);
-      } else if (activePost?.type === "video") {
-        setVideoPausedMap((prev) => ({
-          ...prev,
-          [activePost.id]: !prev[activePost.id],
-        }));
-      }
+  const handleUseSoundGalleryChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !pendingSound) return;
+    setSoundPreviewCaption("");
+    setSoundPreviewOpen(true);
+    setStagedMedia(null);
+    const processed = await processUnifiedGalleryFile(file);
+    if (processed) {
+      setStagedMedia(processed);
+    } else {
+      setSoundPreviewOpen(false);
+      setPendingSound(null);
     }
   };
 
-  const handleMediaPointerCancel = () => {
-    if (holdTimerRef.current) {
-      clearTimeout(holdTimerRef.current);
-      holdTimerRef.current = null;
+  const closeSoundPreview = () => {
+    stopPreviewSoundAudio();
+    setSoundPreviewOpen(false);
+    setStagedMedia(null);
+    setPendingSound(null);
+    setSoundPreviewCaption("");
+    setComposeError("");
+  };
+
+  const handlePublishWithSound = async () => {
+    if (!stagedMedia || !pendingSound || posting || compressing) return;
+    setPosting(true);
+    setComposeError("");
+    try {
+      const moodStr = encodeStatusMood({ hasSound: true });
+      const created = await dbService.postStatus(token, {
+        type: stagedMedia.mediaType,
+        text: soundPreviewCaption.trim(),
+        mood: moodStr,
+        mediaBase64: stagedMedia.base64,
+        mediaMimeType: stagedMedia.mimeType,
+        audioUrl: pendingSound.audioUrl,
+        audioBase64: pendingSound.audioBase64,
+        audioMimeType: pendingSound.audioMimeType || "audio/mpeg",
+        durationSec: stagedMedia.durationSec,
+        sizeBytes: stagedMedia.compressedBytes,
+        privacy: "friends",
+        allowShare: true,
+      });
+
+      setStatuses((prev) => [created, ...prev]);
+      closeSoundPreview();
+      setHeaderTab("my_status");
+      setActiveIndex(0);
+    } catch (err) {
+      setComposeError(err instanceof Error ? err.message : t.statusTab.postStatusError);
+    } finally {
+      setPosting(false);
     }
-    gestureRef.current.pointerDown = false;
-    setIsHoldingPause(false);
   };
 
-  // Prevent touch scroll hijacking on composer horizontal scroll strips
-  const stopBubble = (e: ReactTouchEvent | ReactPointerEvent) => {
-    e.stopPropagation();
-  };
-
+  // Search SUR friends in Share sheet by NAME ONLY (never phone!)
   const filteredShareFriends = useMemo(() => {
     const q = shareSearch.trim().toLowerCase();
     if (!q) return surFriends;
-    return surFriends.filter(
-      (c) => c.user.name.toLowerCase().includes(q) || c.user.phone.includes(q)
-    );
+    return surFriends.filter((c) => c.user.name.toLowerCase().includes(q));
   }, [surFriends, shareSearch]);
+
+  // Viewers list for the currently selected My Status post
+  const activeMyStatusViewers = useMemo<StatusViewerRecord[]>(() => {
+    void viewsVersion;
+    if (!viewersTargetPost) return [];
+    return getStatusViewers(viewersTargetPost.id);
+  }, [viewersTargetPost, viewsVersion]);
+
+  const activePostViewCount = useMemo(() => {
+    void viewsVersion;
+    if (!activePost || activePost.userId !== currentUser.id) return 0;
+    return getStatusViewers(activePost.id).length;
+  }, [activePost, currentUser.id, viewsVersion]);
+
+  // Does the currently active post have music/sound? -> Controls the tiny disc in the blue header
+  const activePostSound = useMemo(
+    () => (activePost && activeMeta?.hasSound ? resolveExtractableSound(activePost) : null),
+    [activePost, activeMeta]
+  );
+
+  const isDiscSpinning = Boolean(
+    activePost &&
+      activePostSound &&
+      !anyModalOpen &&
+      !pausedMap[activePost.id]
+  );
+
+  const isActiveOwnPost = Boolean(activePost && activePost.userId === currentUser.id);
+  const activeComposerTheme = getThemeConfig(composeThemeId);
 
   return (
     <div
-      className={
-        isFullscreen
-          ? "fixed inset-0 z-50 flex flex-col bg-slate-950"
-          : "flex-1 flex flex-col min-h-0 bg-slate-950 relative overflow-hidden pb-[calc(46px+env(safe-area-inset-bottom,0px))] md:pb-0"
-      }
+      className="flex-1 flex flex-col min-h-0 relative overflow-hidden pb-[calc(46px+env(safe-area-inset-bottom,0px))] md:pb-0"
+      style={{ backgroundColor: STATUS_SOLID_BG }}
     >
-      {/* Top Bar: Compact WhatsApp/imo-style top-left "My Status" button (no large blue header, no All/Friends/Public tabs) */}
-      <div className="pt-safe shrink-0 bg-slate-950 border-b border-white/10 z-20">
-        <div className="px-3.5 py-2 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={openNewStatusComposer}
-            className="flex items-center gap-3 min-h-[44px] pe-3 py-1 rounded-2xl hover:bg-white/5 active:scale-[0.98] transition-all text-start"
-          >
-            <div className="relative shrink-0">
-              <Avatar name={currentUser.name} src={currentUser.avatar} size="md" />
-              <span className="absolute -bottom-0.5 -end-0.5 w-5 h-5 rounded-full bg-[#167BE0] text-white border-2 border-slate-950 flex items-center justify-center shadow-sm">
-                <Plus className="w-3 h-3 stroke-[2.75]" />
-              </span>
-            </div>
-            <div className="min-w-0">
-              <div className="text-[14px] font-bold text-white leading-tight truncate">
-                {t.statusTab.myStatus}
-              </div>
-              <div className="text-[11.5px] text-slate-300 leading-tight mt-0.5 truncate">
-                {myStatusCount > 0
-                  ? `${myStatusCount} · ${t.statusTab.tapToAddStatus}`
-                  : t.statusTab.tapToAddStatus}
-              </div>
-            </div>
-          </button>
+      {/* Hidden unified gallery inputs (Photo + Video) */}
+      <input
+        ref={unifiedGalleryInputRef}
+        type="file"
+        accept="image/*,video/*"
+        className="hidden"
+        onChange={handleComposerGalleryChange}
+      />
+      <input
+        ref={useSoundGalleryInputRef}
+        type="file"
+        accept="image/*,video/*"
+        className="hidden"
+        onChange={handleUseSoundGalleryChange}
+      />
 
-          <button
-            type="button"
-            onClick={() => setIsFullscreen((f) => !f)}
-            className="hidden md:inline-flex items-center justify-center w-11 h-11 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors shrink-0"
-            title={isFullscreen ? t.statusTab.exitFullscreenLabel : t.statusTab.fullscreenLabel}
-            aria-label={isFullscreen ? t.statusTab.exitFullscreenLabel : t.statusTab.fullscreenLabel}
-          >
-            {isFullscreen ? (
-              <Minimize2 className="w-4 h-4" />
-            ) : (
-              <Maximize2 className="w-4 h-4" />
-            )}
-          </button>
-        </div>
+      {/* 1. Blue SUR Header (Same blue as Home, NO SUR text, NO camera/X icons, centered My Status | Status, tiny spinning music disc on right ONLY if sound exists) */}
+      <header className="relative z-20 bg-[#167BE0] shadow-[0_1px_4px_rgba(15,23,42,0.10)] pt-safe shrink-0">
+        <div className="px-3 py-2 grid grid-cols-[44px_1fr_44px] items-center h-[62px]">
+          {/* Left balanced spacer so center tabs never shift */}
+          <div className="w-11 h-11" aria-hidden="true" />
 
-        {/* Lightweight Horizontal Friends Avatar Ring Strip (1-tap jump to any friend) */}
-        {authorGroups.length > 0 && (
-          <div className="flex items-center gap-3 overflow-x-auto no-scrollbar px-3.5 pb-2.5 pt-0.5">
-            {authorGroups.map((grp, idx) => {
-              const isSelected = idx === activeAuthorIndex;
-              return (
-                <button
-                  key={grp.userId}
-                  type="button"
-                  onClick={() => scrollToAuthorSlide(idx)}
-                  className="flex flex-col items-center gap-1 shrink-0 w-[58px] focus:outline-none group"
-                >
-                  <div
-                    className={`p-[2px] rounded-full transition-transform ${
-                      isSelected
-                        ? "bg-[#167BE0] scale-105"
-                        : "bg-slate-600/80 group-hover:bg-slate-400"
-                    }`}
-                  >
-                    <div className="rounded-full p-[1.5px] bg-slate-950">
-                      <Avatar name={grp.userName} src={grp.userAvatar} size="sm" />
-                    </div>
-                  </div>
-                  <span
-                    className={`text-[10.5px] truncate w-full text-center leading-tight ${
-                      isSelected ? "text-white font-semibold" : "text-slate-300"
-                    }`}
-                  >
-                    {grp.isMine ? t.statusTab.myStatus : grp.userName.split(" ")[0]}
-                  </span>
-                </button>
-              );
-            })}
+          {/* Center Tabs: My Status | Status (Active gets clean white rounded outline) */}
+          <div
+            role="tablist"
+            className="flex items-center justify-center gap-2 min-w-0"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={headerTab === "my_status"}
+              onClick={() => setHeaderTab("my_status")}
+              className={`min-h-[34px] text-[13.5px] leading-none whitespace-nowrap shrink-0 transition-all ${
+                headerTab === "my_status"
+                  ? "px-3.5 py-1.5 rounded-full border-[1.5px] border-white bg-white/12 text-white font-bold"
+                  : "px-2.5 py-1.5 rounded-full border-[1.5px] border-transparent text-white/80 hover:text-white font-medium"
+              }`}
+            >
+              {t.statusTab.myStatus}
+            </button>
+
+            <span className="text-white/45 text-sm select-none" aria-hidden="true">
+              |
+            </span>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={headerTab === "status"}
+              onClick={() => setHeaderTab("status")}
+              className={`min-h-[34px] text-[13.5px] leading-none whitespace-nowrap shrink-0 transition-all ${
+                headerTab === "status"
+                  ? "px-3.5 py-1.5 rounded-full border-[1.5px] border-white bg-white/12 text-white font-bold"
+                  : "px-2.5 py-1.5 rounded-full border-[1.5px] border-transparent text-white/80 hover:text-white font-medium"
+              }`}
+            >
+              {t.statusTab.title}
+            </button>
           </div>
-        )}
-      </div>
 
-      {/* Main Feed: Vertical Swipe Between Users, Horizontal Tap/Swipe Within a User's 24h Stack */}
+          {/* Right Corner: Tiny Circular Music Disc (ONLY visible when active status has sound/music) */}
+          <div className="flex items-center justify-end w-11 h-11">
+            {activePost && activePostSound && (
+              <button
+                type="button"
+                onClick={() => setSoundSheetPost(activePost)}
+                aria-label={t.statusTab.musicDiscAria}
+                className="w-10 h-10 flex items-center justify-center rounded-full focus:outline-none active:scale-90 transition-transform"
+              >
+                <span
+                  className={`w-7 h-7 rounded-full bg-slate-900 border-[1.5px] border-white/90 flex items-center justify-center relative overflow-hidden ${
+                    isDiscSpinning ? "animate-[spin_5s_linear_infinite]" : ""
+                  }`}
+                >
+                  {/* Subtle vinyl groove ring */}
+                  <span className="absolute inset-[3px] rounded-full border border-white/20" />
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#167BE0] border border-white flex items-center justify-center">
+                    <span className="w-1 h-1 rounded-full bg-white" />
+                  </span>
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* 2. Main TikTok-Style Vertical Feed (Strictly 9:16 cards on uniform solid background #EEF2F6) */}
       <div
         ref={feedRef}
         className="flex-1 min-h-0 overflow-y-auto snap-y snap-mandatory no-scrollbar relative"
+        style={{ backgroundColor: STATUS_SOLID_BG }}
       >
-        {loading && authorGroups.length === 0 ? (
+        {loading && feedItems.length === 0 ? (
           <div className="h-full flex items-center justify-center px-6">
             <div className="w-8 h-8 rounded-full border-2 border-[#167BE0] border-t-transparent animate-spin" />
           </div>
-        ) : authorGroups.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center p-8 text-center">
-            <div className="w-16 h-16 rounded-2xl bg-[#167BE0]/15 border border-[#167BE0]/30 flex items-center justify-center text-[#167BE0] mb-4">
-              <Camera className="w-7 h-7" />
+        ) : feedItems.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center p-6 text-center">
+            <div className="w-14 h-14 rounded-2xl bg-[#167BE0]/10 flex items-center justify-center text-[#167BE0] mb-3.5">
+              <Film className="w-7 h-7" />
             </div>
-            <p className="text-[15px] font-semibold text-white mb-1.5">
-              {t.statusTab.empty}
+            <p className="text-[15px] font-bold text-slate-900 mb-1">
+              {headerTab === "my_status"
+                ? t.statusTab.noMyStatusYet
+                : t.statusTab.noFriendStatusYet}
             </p>
-            <p className="text-xs text-slate-400 mb-5 max-w-xs leading-relaxed">
+            <p className="text-xs text-slate-500 mb-5 max-w-xs leading-relaxed">
               {t.statusTab.autoDeleteNote}
             </p>
             <button
               type="button"
               onClick={openNewStatusComposer}
-              className="px-5 min-h-[44px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-sm font-semibold flex items-center gap-2 shadow-lg shadow-[#167BE0]/25 active:scale-[0.98] transition-all"
+              className="px-5 min-h-[44px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-sm font-semibold inline-flex items-center gap-2 active:scale-[0.98] transition-all"
             >
               <Plus className="w-4 h-4" />
               {t.statusTab.createStatus}
             </button>
           </div>
         ) : (
-          authorGroups.map((grp, authorIdx) => {
-            const subIdx = Math.min(
-              subIndexByAuthor[grp.userId] || 0,
-              grp.items.length - 1
-            );
-            const post = grp.items[subIdx];
-            if (!post) return null;
-
-            const isCurrentSlide = authorIdx === activeAuthorIndex;
-            const tr = translations[post.id];
-            const showTranslated = Boolean(tr && !tr.showingOriginal);
-            const displayText = showTranslated ? tr.text : post.text;
-            const bgGrad = BG_GRADIENTS[post.bgStyle || "ocean"];
-            const mediaSrc = post.mediaBase64
-              ? `data:${post.mediaMimeType || (post.type === "video" ? "video/webm" : "image/jpeg")};base64,${post.mediaBase64}`
-              : post.mediaUrl || "";
-            const audioAvailable = Boolean(post.audioBase64 || post.audioUrl);
+          feedItems.map((post, idx) => {
+            const isCurrent = idx === activeIndex;
+            const meta = decodeStatusMeta(post);
+            const mediaSrc = resolveMediaSrc(post);
+            const hasAttachedSound = Boolean(resolveAttachedSoundSrc(post));
+            const isMine = post.userId === currentUser.id;
+            const isPaused = Boolean(pausedMap[post.id]);
             const isVoicePlaying = playingVoiceId === post.id;
-            const isVideoPaused = Boolean(videoPausedMap[post.id]);
+            const postViewCount = isMine
+              ? getStatusViewers(post.id).length
+              : 0;
+            void viewsVersion;
 
             return (
               <section
-                key={grp.userId}
-                data-author-index={authorIdx}
+                key={post.id}
+                data-feed-index={idx}
                 ref={(el) => {
-                  slideRefs.current[authorIdx] = el as HTMLDivElement | null;
+                  slideRefs.current[idx] = el;
                 }}
-                className="h-full w-full snap-start snap-always flex flex-col justify-between px-3 py-2.5 bg-slate-950 relative select-none"
+                className="h-full w-full snap-start snap-always flex items-center justify-center px-3 py-2 select-none"
+                style={{ backgroundColor: STATUS_SOLID_BG }}
               >
-                {/* Segmented Progress Indicator + Author Header (Clean, zero metadata pills) */}
-                <div className="shrink-0 space-y-2 z-10">
-                  {/* Segmented 24h Stack Progress Bars */}
-                  <div className="flex items-center gap-1">
-                    {grp.items.map((item, sIdx) => {
-                      const fillPct =
-                        sIdx < subIdx
-                          ? 100
-                          : sIdx === subIdx && isCurrentSlide
-                          ? Math.min(100, Math.round(storyProgress * 100))
-                          : 0;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          aria-label={`${t.statusTab.statusLabel} ${sIdx + 1}`}
-                          onClick={() => {
-                            setSubIndexByAuthor((prev) => ({
-                              ...prev,
-                              [grp.userId]: sIdx,
-                            }));
-                            setStoryProgress(0);
-                          }}
-                          className="flex-1 h-1 rounded-full bg-white/25 overflow-hidden"
-                        >
+                {/* STRICT 9:16 FRAME — Identical dimensions for Text, Photo, and Video */}
+                <div
+                  className="h-full max-h-full aspect-[9/16] max-w-full rounded-2xl overflow-hidden relative flex items-center justify-center"
+                  style={{
+                    backgroundColor:
+                      post.type === "text" ? meta.theme.bgHex : STATUS_SOLID_BG,
+                    border:
+                      post.type === "text" && meta.theme.borderHex
+                        ? `1px solid ${meta.theme.borderHex}`
+                        : post.type !== "text"
+                        ? "1px solid rgba(15,23,42,0.08)"
+                        : undefined,
+                  }}
+                  onClick={() => handleToggleActiveMediaPlayback(post)}
+                >
+                  {/* Top Bar Inside 9:16 Card: Author info OR My Status View Count + Delete */}
+                  <div
+                    className="absolute inset-x-0 top-0 z-20 px-3 pt-2.5 pb-4 flex items-center justify-between gap-2 pointer-events-none"
+                    style={
+                      post.type !== "text"
+                        ? {
+                            background:
+                              "linear-gradient(to bottom, rgba(15,23,42,0.48), transparent)",
+                          }
+                        : undefined
+                    }
+                  >
+                    {isMine ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setViewersTargetPost(post);
+                        }}
+                        className={`pointer-events-auto min-h-[34px] px-2.5 py-1 rounded-full inline-flex items-center gap-1.5 text-xs font-semibold transition-colors ${
+                          post.type === "text" &&
+                          (meta.theme.id === "white" ||
+                            meta.theme.id === "soft_peach" ||
+                            meta.theme.id === "soft_lavender" ||
+                            meta.theme.id === "soft_mint")
+                            ? "bg-slate-900/10 text-slate-900 hover:bg-slate-900/15"
+                            : "bg-black/35 text-white hover:bg-black/50"
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span className="tabular-nums">
+                          {postViewCount} {t.statusTab.viewsCountLabel}
+                        </span>
+                      </button>
+                    ) : (
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Avatar
+                          name={post.userName}
+                          src={post.userAvatar}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
                           <div
-                            className="h-full bg-white transition-[width] duration-75 ease-linear"
-                            style={{ width: `${fillPct}%` }}
-                          />
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Author Row */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Avatar name={grp.userName} src={grp.userAvatar} size="sm" />
-                      <div className="min-w-0">
-                        <div className="text-[13.5px] font-bold text-white truncate leading-tight">
-                          {grp.isMine ? t.statusTab.myStatus : grp.userName}
-                        </div>
-                        <div className="text-[11px] text-slate-300 tabular-nums leading-tight mt-0.5 truncate">
-                          {formatRelativeTime(post.createdAt, locale)} ·{" "}
-                          {formatExpiryRemaining(
-                            post.expiresAt,
-                            t.statusTab.hoursLeft,
-                            t.statusTab.minsLeft
-                          )}
-                          {isCurrentSlide && isHoldingPause
-                            ? ` · ${t.statusTab.holdPaused}`
-                            : ""}
+                            className="text-[13px] font-bold truncate leading-tight"
+                            style={{
+                              color:
+                                post.type === "text"
+                                  ? meta.theme.textColor
+                                  : "#FFFFFF",
+                              textShadow:
+                                post.type === "text"
+                                  ? meta.theme.textShadow
+                                  : "0 1px 3px rgba(0,0,0,0.45)",
+                            }}
+                          >
+                            {post.userName}
+                          </div>
+                          <div
+                            className="text-[10.5px] tabular-nums leading-tight mt-0.5 truncate opacity-85"
+                            style={{
+                              color:
+                                post.type === "text"
+                                  ? meta.theme.textColor
+                                  : "#F1F5F9",
+                            }}
+                          >
+                            {formatRelativeTime(post.createdAt, locale)} ·{" "}
+                            {formatExpiryRemaining(
+                              post.expiresAt,
+                              t.statusTab.hoursLeft,
+                              t.statusTab.minsLeft
+                            )}
+                            {meta.isRepost && meta.repostAuthor
+                              ? ` · ${t.statusTab.repostedBadge}`
+                              : ""}
+                          </div>
                         </div>
                       </div>
-                    </div>
+                    )}
 
+                    {/* Right minimal controls inside card: Mute (if sound) + Delete (if own status) */}
                     <div
-                      className="flex items-center gap-1 shrink-0"
-                      onPointerDown={stopBubble}
-                      onTouchStart={stopBubble}
+                      className="flex items-center gap-1.5 shrink-0 pointer-events-auto"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      {/* Discreet 1-tap Translate when status has text or voice */}
-                      {(post.text.trim() || post.type === "voice") && (
-                        <button
-                          type="button"
-                          onClick={() => handleTranslateStatus(post)}
-                          disabled={translatingId === post.id}
-                          className="min-w-[44px] h-10 px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-medium inline-flex items-center justify-center gap-1 transition-colors"
-                        >
-                          <Languages className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">
-                            {translatingId === post.id
-                              ? t.statusTab.translating
-                              : tr
-                              ? tr.showingOriginal
-                                ? t.statusTab.translate
-                                : t.statusTab.original
-                              : t.statusTab.translate}
-                          </span>
-                        </button>
-                      )}
-
-                      {post.type === "video" && (
+                      {(post.type === "video" || hasAttachedSound) && (
                         <button
                           type="button"
                           onClick={() => setIsMuted((m) => !m)}
-                          aria-label={isMuted ? t.statusTab.unmuteLabel : t.statusTab.muteLabel}
-                          className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center transition-colors"
+                          aria-label={
+                            isMuted ? t.statusTab.unmuteLabel : t.statusTab.muteLabel
+                          }
+                          className="w-8 h-8 rounded-full bg-black/35 hover:bg-black/50 text-white flex items-center justify-center transition-colors"
                         >
                           {isMuted ? (
                             <VolumeX className="w-4 h-4" />
@@ -1400,30 +1484,22 @@ export function StatusTab({
                         </button>
                       )}
 
-                      {/* Safe Delete button on own status with confirmation dialog */}
-                      {grp.isMine && (
+                      {isMine && (
                         <button
                           type="button"
                           onClick={() => setConfirmDeletePost(post)}
                           aria-label={t.statusTab.deleteStatus}
-                          className="w-10 h-10 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 inline-flex items-center justify-center transition-colors"
+                          className="w-8 h-8 rounded-full bg-rose-600/85 hover:bg-rose-700 text-white flex items-center justify-center transition-colors"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
                   </div>
-                </div>
 
-                {/* Center Media Stage: Strict 1:1 for Photo/Text/Voice, Strict 9:16 for Video */}
-                <div
-                  className="flex-1 min-h-0 flex flex-col items-center justify-center py-2 relative touch-pan-y"
-                  onPointerDown={handleMediaPointerDown}
-                  onPointerUp={handleMediaPointerUp}
-                  onPointerCancel={handleMediaPointerCancel}
-                >
+                  {/* Card Content by Type — ALL Strictly 9:16 */}
                   {post.type === "video" ? (
-                    <div className="h-full max-h-full aspect-[9/16] max-w-full rounded-2xl overflow-hidden bg-black relative shadow-2xl border border-white/10 flex items-center justify-center">
+                    <>
                       {mediaSrc ? (
                         <video
                           ref={(el) => {
@@ -1431,263 +1507,144 @@ export function StatusTab({
                           }}
                           src={mediaSrc}
                           playsInline
+                          loop
                           preload={
-                            isCurrentSlide
+                            isCurrent
                               ? lowDataMode
                                 ? "metadata"
                                 : "auto"
-                              : lowDataMode
-                              ? "none"
-                              : "metadata"
+                              : "none"
                           }
-                          muted={isMuted}
-                          onTimeUpdate={(e) => {
-                            if (!isCurrentSlide) return;
-                            const v = e.currentTarget;
-                            if (v.duration && Number.isFinite(v.duration)) {
-                              setStoryProgress(Math.min(1, v.currentTime / v.duration));
-                            }
-                          }}
-                          onEnded={() => {
-                            if (isCurrentSlide) {
-                              stepStory(1);
-                            }
-                          }}
-                          className="w-full h-full object-cover"
+                          muted={isMuted || hasAttachedSound}
+                          className="w-full h-full object-contain"
                         />
                       ) : (
-                        <div className="text-slate-400 text-xs">{t.statusTab.videoUnavailable}</div>
+                        <div className="text-slate-500 text-xs">
+                          {t.statusTab.videoUnavailable}
+                        </div>
                       )}
 
-                      {isVideoPaused && (
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/30 pointer-events-none">
-                          <div className="w-14 h-14 rounded-full bg-black/65 text-white flex items-center justify-center">
+                      {isPaused && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/20 pointer-events-none">
+                          <div className="w-13 h-13 rounded-full bg-black/60 text-white flex items-center justify-center">
                             <Play className="w-6 h-6 ms-0.5" />
                           </div>
                         </div>
                       )}
 
-                      {displayText && (
-                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pt-8 pb-3.5 text-center pointer-events-none">
-                          <p className="text-white text-sm font-medium leading-snug break-words">
-                            {displayText}
+                      {post.text.trim() && (
+                        <div className="absolute inset-x-3 bottom-3 z-10 pointer-events-none flex justify-center">
+                          <p className="px-3 py-1.5 rounded-xl bg-black/60 text-white text-xs sm:text-[13px] font-medium leading-snug text-center break-words max-w-full">
+                            {post.text}
                           </p>
                         </div>
                       )}
-                    </div>
+                    </>
                   ) : post.type === "image" ? (
-                    <div className="w-full max-w-[min(100%,410px)] max-h-full aspect-square rounded-2xl overflow-hidden bg-slate-900 relative shadow-2xl border border-white/10 flex items-center justify-center">
+                    <>
                       {mediaSrc ? (
                         <img
                           src={mediaSrc}
                           alt={post.userName}
-                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          loading={isCurrent ? "eager" : "lazy"}
                           decoding="async"
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       ) : (
-                        <div className="text-slate-400 text-xs">{t.statusTab.photoUnavailable}</div>
+                        <div className="text-slate-500 text-xs">
+                          {t.statusTab.photoUnavailable}
+                        </div>
                       )}
 
-                      {displayText && (
-                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pt-8 pb-3.5 text-center pointer-events-none">
-                          <p className="text-white text-sm font-medium leading-snug break-words">
-                            {displayText}
+                      {hasAttachedSound && isPaused && (
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/15 pointer-events-none">
+                          <div className="w-12 h-12 rounded-full bg-black/55 text-white flex items-center justify-center">
+                            <Play className="w-5 h-5 ms-0.5" />
+                          </div>
+                        </div>
+                      )}
+
+                      {post.text.trim() && (
+                        <div className="absolute inset-x-3 bottom-3 z-10 pointer-events-none flex justify-center">
+                          <p className="px-3 py-1.5 rounded-xl bg-black/60 text-white text-xs sm:text-[13px] font-medium leading-snug text-center break-words max-w-full">
+                            {post.text}
                           </p>
                         </div>
                       )}
-                    </div>
+                    </>
                   ) : post.type === "voice" ? (
+                    /* Legacy voice status fallback inside identical 9:16 flat SUR blue frame */
                     <div
-                      className={`w-full max-w-[min(100%,410px)] max-h-full aspect-square rounded-2xl bg-gradient-to-br ${bgGrad} p-6 flex flex-col items-center justify-center text-center shadow-2xl border border-white/15`}
+                      className="w-full h-full flex flex-col items-center justify-center text-center px-6 relative"
+                      style={{
+                        backgroundColor: "#167BE0",
+                        backgroundImage:
+                          "radial-gradient(rgba(255,255,255,0.16) 1.35px, transparent 1.35px)",
+                        backgroundSize: "20px 20px",
+                      }}
                     >
                       <button
                         type="button"
-                        onPointerDown={stopBubble}
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleToggleVoicePlay(post);
+                          handleToggleLegacyVoice(post);
                         }}
-                        disabled={!audioAvailable}
-                        className="w-20 h-20 rounded-full bg-white text-[#167BE0] flex items-center justify-center shadow-xl active:scale-95 transition-transform mb-4"
-                        aria-label={isVoicePlaying ? t.statusTab.pauseLabel : t.statusTab.playLabel}
+                        className="w-16 h-16 rounded-full bg-white text-[#167BE0] flex items-center justify-center active:scale-95 transition-transform mb-4"
+                        aria-label={
+                          isVoicePlaying
+                            ? t.statusTab.pauseLabel
+                            : t.statusTab.playLabel
+                        }
                       >
                         {isVoicePlaying ? (
-                          <Pause className="w-8 h-8" />
+                          <Pause className="w-7 h-7" />
                         ) : (
-                          <Play className="w-8 h-8 ms-1" />
+                          <Play className="w-7 h-7 ms-0.5" />
                         )}
                       </button>
-
-                      <div className="flex items-center gap-1 h-7 mb-3">
-                        {[16, 26, 18, 30, 22, 28, 16, 24, 20].map((h, bIdx) => (
-                          <span
-                            key={bIdx}
-                            className={`w-1.5 rounded-full bg-white/85 transition-all ${
-                              isVoicePlaying ? "animate-pulse" : "opacity-75"
-                            }`}
-                            style={{ height: `${h}px` }}
-                          />
-                        ))}
-                      </div>
-
-                      <div className="text-xs font-semibold text-white/90 tabular-nums">
-                        {post.durationSec ? `0:${String(post.durationSec).padStart(2, "0")}` : t.statusTab.typeVoice}
-                      </div>
-
-                      {(displayText || tr?.transcript) && (
-                        <p className="mt-3 text-white text-sm font-medium leading-snug max-w-xs break-words">
-                          {displayText || tr?.transcript}
+                      {post.text.trim() && (
+                        <p
+                          className="text-white text-base font-bold leading-snug max-w-xs break-words"
+                          style={{ textShadow: "0 1px 3px rgba(0,0,0,0.28)" }}
+                        >
+                          {post.text}
                         </p>
                       )}
                     </div>
                   ) : (
-                    /* Text Status: Strict 1:1 square card */
+                    /* TEXT CARD: Full 9:16 Flat Color, NO Gradient/Glass/Shadow, Subtle Dot Pattern, Centered Text with Soft Text Shadow */
                     <div
-                      className={`w-full max-w-[min(100%,410px)] max-h-full aspect-square rounded-2xl bg-gradient-to-br ${bgGrad} p-7 flex flex-col items-center justify-center text-center shadow-2xl border border-white/15`}
+                      className="w-full h-full relative flex items-center justify-center text-center px-7 py-16"
+                      style={{
+                        backgroundColor: meta.theme.bgHex,
+                        backgroundImage: `radial-gradient(${meta.theme.dotColor} 1.35px, transparent 1.35px)`,
+                        backgroundSize: "20px 20px",
+                      }}
                     >
-                      <p className="text-white font-display font-bold text-xl sm:text-2xl leading-relaxed break-words max-w-sm">
-                        {displayText}
+                      <FlatFloralAccents theme={meta.theme} />
+                      <p
+                        className={`relative z-10 text-xl sm:text-2xl leading-relaxed break-words max-w-[92%] ${getFontClassForStatus(
+                          meta.fontStyle
+                        )}`}
+                        style={{
+                          color: meta.theme.textColor,
+                          textShadow: meta.theme.textShadow,
+                        }}
+                      >
+                        {post.text}
                       </p>
                     </div>
                   )}
-                </div>
 
-                {/* Bottom Action Area: Reply + Stickers (on friend's status) + Single Bottom-Right Share Button */}
-                <div
-                  className="shrink-0 z-20 space-y-2 relative"
-                  onPointerDown={stopBubble}
-                  onTouchStart={stopBubble}
-                >
-                  {/* Sent-to-chat feedback toast */}
-                  {isCurrentSlide &&
-                    replyConfirmBanner &&
-                    replyConfirmBanner.peerId === post.userId && (
-                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-600/95 text-white text-xs font-semibold shadow-lg">
-                        <span className="flex items-center gap-1.5">
-                          <Check className="w-3.5 h-3.5" />
-                          {t.statusTab.sentToChat}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => onSelectUserChat(replyConfirmBanner.peerId)}
-                          className="underline font-bold"
-                        >
-                          {t.statusTab.viewInChat}
-                        </button>
-                      </div>
-                    )}
-
-                  {/* Quick Sticker Tray (toggled by Smile button) */}
-                  {isCurrentSlide && stickerOpen && !grp.isMine && (
-                    <div className="rounded-2xl bg-slate-900 border border-white/15 p-2.5 shadow-2xl">
-                      <div className="flex items-center justify-between mb-2 px-1">
-                        <span className="text-[11px] font-semibold text-slate-300">
-                          {t.statusTab.stickersTitle}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setStickerOpen(false)}
-                          className="text-slate-400 hover:text-white p-1"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {STICKER_PACK.map((stk) => (
-                          <button
-                            key={stk}
-                            type="button"
-                            onClick={() => handleSendStatusReply(stk)}
-                            disabled={sendingReply}
-                            className="px-2 py-2 rounded-xl bg-white/10 hover:bg-[#167BE0] text-white text-xs font-semibold transition-colors active:scale-95 truncate"
-                          >
-                            {stk}
-                          </button>
-                        ))}
+                  {/* Big Illustrated Sticker Pop Overlay when user sends a sticker */}
+                  {isCurrent && popSticker && (
+                    <div className="absolute inset-0 z-30 flex items-center justify-center pointer-events-none">
+                      <div className="animate-bounce">
+                        <StickerSvg sticker={popSticker} className="w-32 h-32" />
                       </div>
                     </div>
                   )}
-
-                  {/* Quick Emoji/Sticker Shortcuts (Friend's status only) */}
-                  {!grp.isMine && (
-                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-                      {QUICK_REACTIONS.map((emoji) => (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={() => handleSendStatusReply(emoji)}
-                          disabled={sendingReply}
-                          className="w-10 h-9 rounded-full bg-white/10 hover:bg-white/20 active:scale-90 text-base flex items-center justify-center shrink-0 transition-transform"
-                        >
-                          {emoji}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Bottom Control Row: Reply box (friend's status) + Single SUR Share button at bottom-right */}
-                  <div className="flex items-center gap-2">
-                    {!grp.isMine ? (
-                      <div className="flex-1 flex items-center gap-1.5 bg-white/10 border border-white/15 rounded-full ps-2 pe-1.5 py-1 min-w-0">
-                        <button
-                          type="button"
-                          onClick={() => setStickerOpen((o) => !o)}
-                          aria-label={t.statusTab.stickersTitle}
-                          className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                            stickerOpen
-                              ? "bg-[#167BE0] text-white"
-                              : "text-slate-200 hover:bg-white/10"
-                          }`}
-                        >
-                          <Smile className="w-4 h-4" />
-                        </button>
-                        <input
-                          type="text"
-                          value={isCurrentSlide ? replyText : ""}
-                          onChange={(e) => setReplyText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              handleSendStatusReply();
-                            }
-                          }}
-                          placeholder={t.statusTab.replyPlaceholder}
-                          className="flex-1 min-w-0 bg-transparent text-white placeholder:text-slate-400 text-[13px] focus:outline-none"
-                        />
-                        {replyText.trim().length > 0 && isCurrentSlide && (
-                          <button
-                            type="button"
-                            onClick={() => handleSendStatusReply()}
-                            disabled={sendingReply}
-                            aria-label={t.statusTab.sendAria}
-                            className="w-9 h-9 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors"
-                          >
-                            <Send className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <div className="flex-1 text-xs text-slate-400 truncate ps-1">
-                        {authorGroups.length > 1 ? t.statusTab.swipeHint : ""}
-                      </div>
-                    )}
-
-                    {/* SINGLE Bottom-Right Share Button (SUR Contacts Only) */}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShareTarget(post);
-                        setShareSearch("");
-                        setSentShareIds({});
-                      }}
-                      className="h-11 px-3.5 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-lg shadow-[#167BE0]/30 active:scale-95 transition-all shrink-0"
-                      aria-label={t.statusTab.share}
-                    >
-                      <Share2 className="w-4 h-4" />
-                      <span>{t.statusTab.share}</span>
-                    </button>
-                  </div>
                 </div>
               </section>
             );
@@ -1695,75 +1652,445 @@ export function StatusTab({
         )}
       </div>
 
-      {/* Safe Delete Confirmation Modal (Prevents accidental deletion) */}
-      {confirmDeletePost && (
+      {/* 3. Fixed Bottom Action Dock (Never shifts regardless of card content: Swipeable Big Stickers + Reply + Share) */}
+      <div
+        className="shrink-0 z-20 px-3 pt-1.5 pb-2 border-t border-slate-200/80 space-y-1.5"
+        style={{ backgroundColor: STATUS_SOLID_BG }}
+      >
+        {/* Reply / Sticker sent feedback toast */}
+        {replyConfirmBanner && activePost && replyConfirmBanner.peerId === activePost.userId && (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">
+            <span className="flex items-center gap-1.5">
+              <Check className="w-3.5 h-3.5" />
+              {t.statusTab.sentToChat}
+            </span>
+            <button
+              type="button"
+              onClick={() => onSelectUserChat(replyConfirmBanner.peerId)}
+              className="underline font-bold"
+            >
+              {t.statusTab.viewInChat}
+            </button>
+          </div>
+        )}
+
+        {/* Horizontally Swipeable LARGE Illustrated Stickers Strip (replaces the old 6 small emojis!) */}
+        {activePost && !isActiveOwnPost && (
+          <div
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar touch-pan-x py-0.5"
+            aria-label={t.statusTab.stickersTitle}
+          >
+            {STATUS_STICKERS.map((sticker) => (
+              <button
+                key={sticker.id}
+                type="button"
+                disabled={sendingReply}
+                onClick={() => handleSendLargeSticker(sticker)}
+                title={sticker.label}
+                aria-label={sticker.label}
+                className="w-11 h-11 rounded-2xl bg-white border border-slate-200/90 flex items-center justify-center shrink-0 active:scale-90 hover:border-[#167BE0]/50 transition-transform"
+              >
+                <StickerSvg sticker={sticker} className="w-9 h-9" />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Steady Bottom Row: Reply Box (or + New Status on My Status) + Bottom-Right Share Button */}
+        <div className="flex items-center gap-2">
+          {headerTab === "my_status" ? (
+            <button
+              type="button"
+              onClick={openNewStatusComposer}
+              className="flex-1 h-11 px-4 rounded-full bg-white border border-slate-200 hover:border-[#167BE0] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+            >
+              <Plus className="w-4 h-4 text-[#167BE0]" />
+              <span>{t.statusTab.createStatus}</span>
+              {activePost && activePost.userId === currentUser.id && (
+                <span className="text-slate-400 font-normal tabular-nums">
+                  · {activePostViewCount} {t.statusTab.viewsCountLabel}
+                </span>
+              )}
+            </button>
+          ) : activePost && !isActiveOwnPost ? (
+            <div className="flex-1 flex items-center gap-1.5 bg-white border border-slate-200 rounded-full ps-3.5 pe-1.5 h-11 min-w-0">
+              <input
+                type="text"
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleSendTextReply();
+                  }
+                }}
+                placeholder={t.statusTab.replyPlaceholder}
+                className="flex-1 min-w-0 bg-transparent text-slate-900 placeholder:text-slate-400 text-[13px] focus:outline-none"
+              />
+              {replyText.trim().length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSendTextReply}
+                  disabled={sendingReply}
+                  aria-label={t.statusTab.sendAria}
+                  className="w-8 h-8 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={openNewStatusComposer}
+              className="flex-1 h-11 px-4 rounded-full bg-white border border-slate-200 hover:border-[#167BE0] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+            >
+              <Plus className="w-4 h-4 text-[#167BE0]" />
+              <span>{t.statusTab.createStatus}</span>
+            </button>
+          )}
+
+          {/* Fixed Bottom-Right Share Button */}
+          <button
+            type="button"
+            disabled={!activePost}
+            onClick={() => {
+              if (!activePost) return;
+              setShareTarget(activePost);
+              setShareSearch("");
+              setSentShareIds({});
+              setRepostedDone(false);
+            }}
+            className="h-11 px-4 rounded-full bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-all shrink-0"
+            aria-label={t.statusTab.share}
+          >
+            <Share2 className="w-4 h-4" />
+            <span>{t.statusTab.share}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 4. Sound Disc Sheet -> "Use This Sound" (Click opens gallery DIRECTLY) */}
+      {soundSheetPost && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-5"
-          onClick={() => !deletingId && setConfirmDeletePost(null)}
+          className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setSoundSheetPost(null)}
         >
           <div
-            className="w-full max-w-xs rounded-2xl bg-white p-5 shadow-2xl space-y-4"
+            className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden flex flex-col p-5 space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="space-y-1.5">
-              <h3 className="text-base font-bold text-slate-900">
-                {t.statusTab.confirmDeleteTitle}
-              </h3>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                {t.statusTab.confirmDeleteDesc}
-              </p>
-            </div>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-12 h-12 rounded-full bg-slate-900 border-2 border-[#167BE0] flex items-center justify-center text-white shrink-0 ${
+                    soundSheetPlaying ? "animate-[spin_4s_linear_infinite]" : ""
+                  }`}
+                >
+                  <Disc3 className="w-6 h-6" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-[15px] font-bold text-slate-900 truncate">
+                    {t.statusTab.originalSound}
+                  </h3>
+                  <p className="text-xs text-slate-500 truncate">
+                    {soundSheetPost.userName}
+                  </p>
+                </div>
+              </div>
+
               <button
                 type="button"
-                disabled={Boolean(deletingId)}
-                onClick={() => setConfirmDeletePost(null)}
-                className="min-h-[44px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors"
+                onClick={toggleSoundSheetPlayback}
+                aria-label={
+                  soundSheetPlaying ? t.statusTab.pauseLabel : t.statusTab.playLabel
+                }
+                className="w-11 h-11 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-800 flex items-center justify-center shrink-0 transition-colors"
               >
-                {t.statusTab.cancel}
+                {soundSheetPlaying ? (
+                  <Pause className="w-5 h-5" />
+                ) : (
+                  <Play className="w-5 h-5 ms-0.5" />
+                )}
               </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleClickUseThisSound}
+              className="w-full min-h-[48px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-sm font-bold flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+            >
+              <Music className="w-4 h-4" />
+              <span>{t.statusTab.useThisSound}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Compact Preview Modal after picking Photo/Video via "Use This Sound" */}
+      {soundPreviewOpen && pendingSound && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={closeSoundPreview}
+        >
+          <div
+            className="w-full sm:max-w-sm bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden flex flex-col max-h-[92vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 truncate">
+                  {t.statusTab.soundPreviewTitle}
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {t.statusTab.tapToListen}
+                </p>
+              </div>
               <button
                 type="button"
-                disabled={Boolean(deletingId)}
-                onClick={handleConfirmDelete}
-                className="min-h-[44px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+                onClick={closeSoundPreview}
+                className="w-9 h-9 rounded-full hover:bg-slate-100 text-slate-500 flex items-center justify-center shrink-0"
               >
-                {deletingId ? t.statusTab.deleting : t.statusTab.deleteStatus}
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto">
+              {compressing ? (
+                <div className="w-full max-w-[200px] mx-auto aspect-[9/16] rounded-2xl bg-[#EEF2F6] flex flex-col items-center justify-center gap-2 text-xs font-semibold text-[#167BE0] tabular-nums">
+                  <div className="w-7 h-7 rounded-full border-2 border-[#167BE0] border-t-transparent animate-spin" />
+                  <span>
+                    {t.statusTab.compressing} {compressPct}%
+                  </span>
+                </div>
+              ) : stagedMedia ? (
+                <div
+                  className="w-full max-w-[210px] mx-auto aspect-[9/16] rounded-2xl overflow-hidden relative flex items-center justify-center border border-slate-200"
+                  style={{ backgroundColor: STATUS_SOLID_BG }}
+                  onClick={toggleSoundPreviewPlayback}
+                >
+                  {stagedMedia.mediaType === "video" ? (
+                    <video
+                      ref={previewVideoRef}
+                      src={stagedMedia.dataUrl}
+                      autoPlay
+                      loop
+                      muted
+                      playsInline
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <img
+                      src={stagedMedia.dataUrl}
+                      alt={t.statusTab.previewLabel}
+                      className="w-full h-full object-contain"
+                    />
+                  )}
+
+                  {/* Sound playback control pill */}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSoundPreviewPlayback();
+                    }}
+                    className="absolute bottom-2.5 inset-x-2.5 px-2.5 py-1.5 rounded-xl bg-black/65 text-white text-[11px] font-semibold flex items-center justify-between gap-2"
+                  >
+                    <span className="flex items-center gap-1.5 truncate">
+                      <Music className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">
+                        {t.statusTab.soundAttached} · {pendingSound.sourceUserName}
+                      </span>
+                    </span>
+                    {soundPreviewPlaying ? (
+                      <Pause className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                  </button>
+
+                  <div className="absolute top-2 start-2 px-2 py-0.5 rounded bg-black/60 text-white text-[10px] tabular-nums">
+                    {formatBytesCompact(stagedMedia.compressedBytes)}
+                  </div>
+                </div>
+              ) : null}
+
+              <input
+                type="text"
+                value={soundPreviewCaption}
+                onChange={(e) => setSoundPreviewCaption(e.target.value.slice(0, 200))}
+                placeholder={t.statusTab.captionPlaceholder}
+                className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#167BE0]"
+              />
+
+              {composeError && (
+                <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-medium text-rose-600">
+                  {composeError}
+                </div>
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-100 bg-white">
+              <button
+                type="button"
+                disabled={!stagedMedia || posting || compressing}
+                onClick={handlePublishWithSound}
+                className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 transition-all"
+              >
+                <Send className="w-4 h-4" />
+                {posting ? t.statusTab.posting : t.statusTab.postButton}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* SUR-Only Friends Share Bottom Sheet (No WhatsApp / IMO / Copy Link / External Share) */}
-      {shareTarget && (
+      {/* 6. My Status Viewers Bottom Sheet ("কে দেখেছে · কি দিছে", NO phone numbers) */}
+      {viewersTargetPost && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShareTarget(null)}
+          className="fixed inset-0 z-50 bg-black/60 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setViewersTargetPost(null)}
         >
           <div
-            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden flex flex-col max-h-[75vh]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
-                  {t.statusTab.shareSheetTitle}
+              <div className="flex items-center gap-2">
+                <Eye className="w-4 h-4 text-[#167BE0]" />
+                <h3 className="text-[15px] font-bold text-slate-900 tabular-nums">
+                  {t.statusTab.viewedByTitle} ({activeMyStatusViewers.length})
                 </h3>
-                <p className="text-[11.5px] text-slate-500">
-                  {t.statusTab.shareFriendsOnlyHint}
-                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setShareTarget(null)}
-                className="w-10 h-10 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+                onClick={() => setViewersTargetPost(null)}
+                className="w-9 h-9 rounded-full hover:bg-slate-100 text-slate-500 flex items-center justify-center"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="px-4 py-2.5 border-b border-slate-100">
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 px-3 py-1">
+              {activeMyStatusViewers.length === 0 ? (
+                <div className="py-12 text-center text-sm text-slate-500">
+                  {t.statusTab.noViewsYet}
+                </div>
+              ) : (
+                activeMyStatusViewers.map((viewer) => {
+                  const matchedSticker = getStickerById(viewer.stickerId);
+                  return (
+                    <div
+                      key={viewer.viewerId}
+                      className="flex items-center justify-between gap-3 px-2 py-2.5"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <Avatar
+                          name={viewer.viewerName}
+                          src={viewer.viewerAvatar}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold text-slate-900 truncate">
+                            {viewer.viewerName}
+                          </div>
+                          <div className="text-[11.5px] text-slate-500 truncate">
+                            {formatRelativeTime(viewer.viewedAt, locale)}
+                            {matchedSticker
+                              ? ` · ${t.statusTab.sentStickerLabel}`
+                              : viewer.reactionText
+                              ? ` · ${t.statusTab.repliedLabel}: ${viewer.reactionText}`
+                              : ` · ${t.statusTab.seenOnly}`}
+                          </div>
+                        </div>
+                      </div>
+
+                      {matchedSticker && (
+                        <StickerSvg
+                          sticker={matchedSticker}
+                          className="w-10 h-10 shrink-0"
+                        />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 7. Share Status Sheet: (1) Repost to My Status + (2) Send to SUR Friends (ONLY Avatar + Name — Phone Number HIDDEN) */}
+      {shareTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setShareTarget(null)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden flex flex-col max-h-[82vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">
+                {t.statusTab.shareSheetTitle}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShareTarget(null)}
+                className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Option 1: Share / Repost directly to My Status */}
+            <div className="px-4 pt-3 pb-2 border-b border-slate-100">
+              <button
+                type="button"
+                disabled={reposting || repostedDone}
+                onClick={handleRepostToMyStatus}
+                className={`w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-3 transition-colors ${
+                  repostedDone
+                    ? "bg-emerald-50 text-emerald-700"
+                    : "bg-[#167BE0]/10 hover:bg-[#167BE0]/15 text-[#167BE0]"
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0 text-start">
+                  <div
+                    className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 ${
+                      repostedDone
+                        ? "bg-emerald-600 text-white"
+                        : "bg-[#167BE0] text-white"
+                    }`}
+                  >
+                    {repostedDone ? (
+                      <Check className="w-4 h-4" />
+                    ) : (
+                      <Repeat2 className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold truncate">
+                      {repostedDone
+                        ? t.statusTab.repostedSuccess
+                        : t.statusTab.repostToMyStatus}
+                    </div>
+                    <div className="text-[11px] opacity-80 truncate">
+                      {t.statusTab.repostSub}
+                    </div>
+                  </div>
+                </div>
+                {reposting && (
+                  <div className="w-4 h-4 rounded-full border-2 border-[#167BE0] border-t-transparent animate-spin shrink-0" />
+                )}
+              </button>
+            </div>
+
+            {/* Option 2: Send to SUR Friends (ONLY Avatar + Name, ZERO Phone Numbers) */}
+            <div className="px-4 pt-2.5 pb-2 border-b border-slate-100 space-y-2">
+              <div className="text-xs font-semibold text-slate-500">
+                {t.statusTab.sendToFriendsTitle}
+              </div>
               <div className="flex items-center gap-2 bg-slate-100 rounded-xl px-3 h-10">
                 <Search className="w-4 h-4 text-slate-400 shrink-0" />
                 <input
@@ -1791,17 +2118,13 @@ export function StatusTab({
                       className="flex items-center justify-between gap-3 px-3 py-2.5"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <Avatar name={c.user.name} src={c.user.avatar} size="sm" />
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-slate-900 truncate">
-                            {c.user.name}
-                          </div>
-                          <div
-                            dir="ltr"
-                            className="text-[11.5px] text-slate-500 truncate tabular-nums ltr-isolate"
-                          >
-                            {c.user.phone}
-                          </div>
+                        <Avatar
+                          name={c.user.name}
+                          src={c.user.avatar}
+                          size="sm"
+                        />
+                        <div className="text-sm font-semibold text-slate-900 truncate">
+                          {c.user.name}
                         </div>
                       </div>
 
@@ -1809,7 +2132,7 @@ export function StatusTab({
                         type="button"
                         disabled={isSent || isSending}
                         onClick={() => handleShareToSurFriend(c.user.id)}
-                        className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 ${
+                        className={`min-h-[38px] px-4 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 ${
                           isSent
                             ? "bg-emerald-50 text-emerald-700"
                             : "bg-[#167BE0] hover:bg-[#1268C4] text-white"
@@ -1838,194 +2161,238 @@ export function StatusTab({
         </div>
       )}
 
-      {/* New Status Upload Screen (Direct from "My Status": Text, Photo 1:1, Video 9:16, Voice 1:1 — Zero privacy/share clutter) */}
+      {/* 8. Safe Delete Confirmation Modal */}
+      {confirmDeletePost && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-5"
+          onClick={() => !deletingId && setConfirmDeletePost(null)}
+        >
+          <div
+            className="w-full max-w-xs rounded-2xl bg-white p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-slate-900">
+                {t.statusTab.confirmDeleteTitle}
+              </h3>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                {t.statusTab.confirmDeleteDesc}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={Boolean(deletingId)}
+                onClick={() => setConfirmDeletePost(null)}
+                className="min-h-[42px] px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold transition-colors"
+              >
+                {t.statusTab.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(deletingId)}
+                onClick={handleConfirmDelete}
+                className="min-h-[42px] px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors disabled:opacity-60"
+              >
+                {deletingId ? t.statusTab.deleting : t.statusTab.deleteStatus}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 9. New Status Composer: ONLY 2 Buttons (Text | Video), 3 Fonts, 8 Flat Colors, Unified Gallery for Photo & Video */}
       {composerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setComposerOpen(false)}
         >
           <div
-            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl overflow-hidden flex flex-col max-h-[92vh]"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Header */}
+            {/* Modal Header */}
             <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
                   {t.statusTab.createStatus}
                 </h3>
-                <p className="text-[11.5px] text-slate-500">
+                <p className="text-[11px] text-slate-500">
                   {t.statusTab.autoDeleteNote}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setComposerOpen(false)}
-                className="w-10 h-10 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+                className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {/* 4 Clean Status Modes: Text, Photo, Video, Voice */}
-              <div className="grid grid-cols-4 gap-2">
-                {(
-                  [
-                    { id: "text", label: t.statusTab.typeText, Icon: Type },
-                    { id: "image", label: t.statusTab.typePhoto, Icon: ImageIcon },
-                    { id: "video", label: t.statusTab.typeVideo.split(" ")[0], Icon: Video },
-                    { id: "voice", label: t.statusTab.typeVoice, Icon: Mic },
-                  ] as const
-                ).map(({ id, label, Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      setComposeType(id);
-                      setComposeError("");
-                      setStagedMedia(null);
-                    }}
-                    className={`min-h-[44px] py-2 rounded-xl flex flex-col items-center justify-center gap-1 text-xs font-semibold border transition-all ${
-                      composeType === id
-                        ? "bg-[#167BE0] text-white border-[#167BE0] shadow-sm"
-                        : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span>{label}</span>
-                  </button>
-                ))}
+              {/* ONLY 2 Buttons: Text & Video (Video opens gallery for BOTH Photo & Video) */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComposeMode("text");
+                    setComposeError("");
+                  }}
+                  className={`min-h-[44px] py-2 rounded-xl flex items-center justify-center gap-2 text-sm font-semibold border transition-colors ${
+                    composeMode === "text"
+                      ? "bg-[#167BE0] text-white border-[#167BE0]"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <Type className="w-4 h-4" />
+                  <span>{t.statusTab.typeText}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setComposeMode("video");
+                    setComposeError("");
+                    if (!stagedMedia) {
+                      unifiedGalleryInputRef.current?.click();
+                    }
+                  }}
+                  className={`min-h-[44px] py-2 rounded-xl flex items-center justify-center gap-2 text-sm font-semibold border transition-colors ${
+                    composeMode === "video"
+                      ? "bg-[#167BE0] text-white border-[#167BE0]"
+                      : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <Film className="w-4 h-4" />
+                  <span>{t.statusTab.videoShortLabel}</span>
+                </button>
               </div>
 
-              {/* Hidden file inputs */}
-              <input
-                ref={photoGalleryInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  handlePhotoFileSelected(e.target.files?.[0]);
-                  e.target.value = "";
-                }}
-              />
-              <input
-                ref={photoCameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="hidden"
-                onChange={(e) => {
-                  handlePhotoFileSelected(e.target.files?.[0]);
-                  e.target.value = "";
-                }}
-              />
-              <input
-                ref={videoGalleryInputRef}
-                type="file"
-                accept="video/*"
-                className="hidden"
-                onChange={(e) => {
-                  handleVideoFileSelected(e.target.files?.[0]);
-                  e.target.value = "";
-                }}
-              />
-
-              {/* Mode-Specific Composer Body */}
-              {composeType === "text" && (
-                <div className="space-y-3">
+              {/* TEXT COMPOSER: 9:16 Flat Card Preview + 3 Fonts + 8 Colors */}
+              {composeMode === "text" ? (
+                <div className="space-y-3.5">
                   <div
-                    className={`w-full max-w-[300px] mx-auto aspect-square rounded-2xl bg-gradient-to-br ${BG_GRADIENTS[composeBg]} p-5 flex items-center justify-center shadow-inner`}
+                    className="w-full max-w-[210px] mx-auto aspect-[9/16] rounded-2xl relative flex items-center justify-center px-5 py-8 overflow-hidden"
+                    style={{
+                      backgroundColor: activeComposerTheme.bgHex,
+                      backgroundImage: `radial-gradient(${activeComposerTheme.dotColor} 1.35px, transparent 1.35px)`,
+                      backgroundSize: "20px 20px",
+                      border: activeComposerTheme.borderHex
+                        ? `1px solid ${activeComposerTheme.borderHex}`
+                        : undefined,
+                    }}
                   >
+                    <FlatFloralAccents theme={activeComposerTheme} />
                     <textarea
                       value={composeText}
                       onChange={(e) => setComposeText(e.target.value.slice(0, 300))}
                       placeholder={t.statusTab.shareStatusPlaceholder}
-                      rows={4}
-                      className="w-full bg-transparent text-white placeholder:text-white/65 text-center font-display font-bold text-lg resize-none focus:outline-none"
+                      rows={5}
+                      className={`relative z-10 w-full bg-transparent text-center text-lg leading-relaxed resize-none focus:outline-none ${getFontClassForStatus(
+                        composeFont
+                      )}`}
+                      style={{
+                        color: activeComposerTheme.textColor,
+                        textShadow: activeComposerTheme.textShadow,
+                      }}
                     />
                   </div>
 
-                  {/* Background gradient dots */}
-                  <div className="flex items-center justify-center gap-2.5">
-                    {(Object.keys(BG_GRADIENTS) as StatusBgStyle[]).map((style) => (
+                  {/* 3 Font Buttons: Bold, Thin, Handwriting */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          id: "bold" as StatusFontStyle,
+                          label: t.statusTab.fontBold,
+                          cls: "font-display font-extrabold",
+                        },
+                        {
+                          id: "thin" as StatusFontStyle,
+                          label: t.statusTab.fontThin,
+                          cls: "font-light tracking-wide",
+                        },
+                        {
+                          id: "handwriting" as StatusFontStyle,
+                          label: t.statusTab.fontHandwriting,
+                          cls: "font-['Kalam',cursive] font-normal",
+                        },
+                      ]
+                    ).map((f) => (
                       <button
-                        key={style}
+                        key={f.id}
                         type="button"
-                        aria-label={style}
-                        onClick={() => setComposeBg(style)}
-                        className={`w-8 h-8 rounded-full bg-gradient-to-br ${BG_GRADIENTS[style]} transition-transform ${
-                          composeBg === style
-                            ? "ring-2 ring-offset-2 ring-[#167BE0] scale-110"
-                            : "opacity-80"
+                        onClick={() => setComposeFont(f.id)}
+                        className={`min-h-[40px] px-2 rounded-xl border text-xs transition-colors ${
+                          f.cls
+                        } ${
+                          composeFont === f.id
+                            ? "bg-[#167BE0] text-white border-[#167BE0]"
+                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
                         }`}
-                      />
+                      >
+                        {f.label}
+                      </button>
                     ))}
                   </div>
-                </div>
-              )}
 
-              {composeType === "image" && (
+                  {/* 8 Flat Color Swatches (SUR Blue, White, Black, Colorful, Soft + Floral) */}
+                  <div className="flex items-center justify-center flex-wrap gap-2.5 pt-0.5">
+                    {STATUS_TEXT_THEMES.map((theme) => {
+                      const active = composeThemeId === theme.id;
+                      return (
+                        <button
+                          key={theme.id}
+                          type="button"
+                          aria-label={theme.swatchLabel}
+                          title={theme.swatchLabel}
+                          onClick={() => setComposeThemeId(theme.id)}
+                          className={`w-8 h-8 rounded-full relative flex items-center justify-center transition-transform ${
+                            active
+                              ? "ring-2 ring-offset-2 ring-[#167BE0] scale-110"
+                              : "opacity-90 hover:scale-105"
+                          }`}
+                          style={{
+                            backgroundColor: theme.bgHex,
+                            border: theme.borderHex
+                              ? `1.5px solid ${theme.borderHex}`
+                              : "1px solid rgba(15,23,42,0.12)",
+                          }}
+                        >
+                          {theme.floralAccent && (
+                            <span
+                              className="w-2.5 h-2.5 rounded-full"
+                              style={{ backgroundColor: theme.floralColor }}
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
+                /* VIDEO / PHOTO UNIFIED GALLERY COMPOSER (9:16 Solid Frame, object-contain) */
                 <div className="space-y-3">
                   {stagedMedia ? (
-                    <div className="w-full max-w-[280px] mx-auto aspect-square rounded-2xl overflow-hidden bg-slate-900 relative shadow-md">
-                      <img
-                        src={stagedMedia.dataUrl}
-                        alt={t.statusTab.previewLabel}
-                        className="w-full h-full object-cover"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setStagedMedia(null)}
-                        className="absolute top-2 end-2 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                      <div className="absolute bottom-2 start-2 px-2 py-0.5 rounded bg-black/65 text-white text-[10px] tabular-nums">
-                        {formatBytesCompact(stagedMedia.compressedBytes)}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => photoGalleryInputRef.current?.click()}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
-                      >
-                        <ImageIcon className="w-5 h-5 text-[#167BE0]" />
-                        {t.statusTab.pickFromGallery}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => photoCameraInputRef.current?.click()}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
-                      >
-                        <Camera className="w-5 h-5 text-[#167BE0]" />
-                        {t.statusTab.captureCamera}
-                      </button>
-                    </div>
-                  )}
-
-                  <input
-                    type="text"
-                    value={composeText}
-                    onChange={(e) => setComposeText(e.target.value.slice(0, 200))}
-                    placeholder={t.statusTab.captionPlaceholder}
-                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#167BE0]"
-                  />
-                </div>
-              )}
-
-              {composeType === "video" && (
-                <div className="space-y-3">
-                  {stagedMedia ? (
-                    <div className="w-full max-w-[210px] mx-auto aspect-[9/16] rounded-2xl overflow-hidden bg-black relative shadow-md">
-                      <video
-                        src={stagedMedia.dataUrl}
-                        controls
-                        playsInline
-                        className="w-full h-full object-cover"
-                      />
+                    <div
+                      className="w-full max-w-[210px] mx-auto aspect-[9/16] rounded-2xl overflow-hidden relative flex items-center justify-center border border-slate-200"
+                      style={{ backgroundColor: STATUS_SOLID_BG }}
+                    >
+                      {stagedMedia.mediaType === "video" ? (
+                        <video
+                          src={stagedMedia.dataUrl}
+                          controls
+                          playsInline
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <img
+                          src={stagedMedia.dataUrl}
+                          alt={t.statusTab.previewLabel}
+                          className="w-full h-full object-contain"
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={() => setStagedMedia(null)}
@@ -2038,79 +2405,15 @@ export function StatusTab({
                       </div>
                     </div>
                   ) : (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => videoGalleryInputRef.current?.click()}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
-                      >
-                        <Video className="w-5 h-5 text-[#167BE0]" />
-                        {t.statusTab.pickFromGallery}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={startLiveVideoCam}
-                        className="min-h-[84px] rounded-2xl border-2 border-dashed border-slate-200 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-1.5 text-slate-700 text-xs font-semibold"
-                      >
-                        <Camera className="w-5 h-5 text-[#167BE0]" />
-                        {t.statusTab.recordVideoBtn}
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => unifiedGalleryInputRef.current?.click()}
+                      className="w-full min-h-[120px] rounded-2xl border-2 border-dashed border-slate-300 hover:border-[#167BE0] bg-slate-50 flex flex-col items-center justify-center gap-2 text-slate-700 text-xs font-semibold px-4 text-center transition-colors"
+                    >
+                      <Film className="w-6 h-6 text-[#167BE0]" />
+                      <span>{t.statusTab.pickPhotoOrVideo}</span>
+                    </button>
                   )}
-
-                  <input
-                    type="text"
-                    value={composeText}
-                    onChange={(e) => setComposeText(e.target.value.slice(0, 200))}
-                    placeholder={t.statusTab.captionPlaceholder}
-                    className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#167BE0]"
-                  />
-                </div>
-              )}
-
-              {composeType === "voice" && (
-                <div className="space-y-3">
-                  <div className="w-full max-w-[260px] mx-auto aspect-square rounded-2xl bg-gradient-to-br from-[#1268C4] via-[#167BE0] to-[#0A3A7A] p-5 flex flex-col items-center justify-center text-center text-white">
-                    {stagedMedia ? (
-                      <>
-                        <audio
-                          src={stagedMedia.dataUrl}
-                          controls
-                          className="w-full max-w-[210px] mb-3"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setStagedMedia(null)}
-                          className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold"
-                        >
-                          {t.statusTab.deleteStatus}
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={toggleVoiceRecording}
-                          className={`w-16 h-16 rounded-full flex items-center justify-center shadow-xl transition-all mb-3 ${
-                            voiceRecording
-                              ? "bg-rose-500 text-white animate-pulse"
-                              : "bg-white text-[#167BE0]"
-                          }`}
-                        >
-                          {voiceRecording ? (
-                            <Square className="w-6 h-6 fill-current" />
-                          ) : (
-                            <Mic className="w-7 h-7" />
-                          )}
-                        </button>
-                        <div className="text-xs font-semibold">
-                          {voiceRecording
-                            ? `${t.statusTab.stopRecording} · 0:${String(voiceSec).padStart(2, "0")}`
-                            : t.statusTab.recordVoiceBtn}
-                        </div>
-                      </>
-                    )}
-                  </div>
 
                   <input
                     type="text"
@@ -2140,55 +2443,14 @@ export function StatusTab({
             <div className="px-4 py-3 border-t border-slate-100 bg-white">
               <button
                 type="button"
-                disabled={!canPost}
-                onClick={handlePublishStatus}
-                className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-md shadow-[#167BE0]/25 transition-all"
+                disabled={!canPostComposer}
+                onClick={handlePublishFromComposer}
+                className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-45 text-white text-sm font-bold flex items-center justify-center gap-2 transition-all"
               >
                 <Send className="w-4 h-4" />
                 {posting ? t.statusTab.posting : t.statusTab.postButton}
               </button>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* Live 9:16 Video Camera Modal */}
-      {camOpen && (
-        <div className="fixed inset-0 z-[60] bg-black flex flex-col items-center justify-between p-4">
-          <div className="w-full flex items-center justify-between pt-safe">
-            <span className="text-white text-sm font-semibold tabular-nums">
-              {camRecording ? `0:${String(camSec).padStart(2, "0")} / 0:30` : "9:16"}
-            </span>
-            <button
-              type="button"
-              onClick={closeLiveVideoCam}
-              className="w-10 h-10 rounded-full bg-white/15 text-white flex items-center justify-center"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-
-          <div className="flex-1 min-h-0 w-full flex items-center justify-center py-3">
-            <video
-              ref={camVideoRef}
-              autoPlay
-              muted
-              playsInline
-              className="h-full max-h-full aspect-[9/16] rounded-2xl object-cover bg-slate-900"
-            />
-          </div>
-
-          <div className="pb-safe">
-            <button
-              type="button"
-              onClick={toggleLiveVideoRecording}
-              className={`w-16 h-16 rounded-full border-4 border-white flex items-center justify-center transition-all ${
-                camRecording ? "bg-rose-600 scale-105" : "bg-rose-500"
-              }`}
-              aria-label={camRecording ? t.statusTab.stopRecording : t.statusTab.recordVideoBtn}
-            >
-              {camRecording && <Square className="w-6 h-6 text-white fill-current" />}
-            </button>
           </div>
         </div>
       )}

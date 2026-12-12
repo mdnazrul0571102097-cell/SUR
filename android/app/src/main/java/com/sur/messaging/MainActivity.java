@@ -1,14 +1,25 @@
 package com.sur.messaging;
 
+import android.graphics.Color;
 import android.os.Bundle;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private static final int SUR_BLUE = Color.parseColor("#167BE0");
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(SurBackPlugin.class);
         super.onCreate(savedInstanceState);
+
+        // Paint native window, status bar, and WebView SUR blue immediately so no white flash ever appears
+        getWindow().getDecorView().setBackgroundColor(SUR_BLUE);
+        getWindow().setStatusBarColor(SUR_BLUE);
+        getWindow().setNavigationBarColor(SUR_BLUE);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().setBackgroundColor(SUR_BLUE);
+        }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override

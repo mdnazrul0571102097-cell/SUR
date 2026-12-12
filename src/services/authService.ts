@@ -218,37 +218,33 @@ function waitForFirebaseAuthReady(): Promise<FirebaseUser | null> {
 
 async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
   const userPath = `users/${uid}`;
-  let userSnap;
-  try {
-    userSnap = await getDoc(doc(firebaseDb, "users", uid));
-  } catch (err) {
-    if (isNetworkFailure(err)) {
+  const [userRes, settingsRes] = await Promise.allSettled([
+    getDoc(doc(firebaseDb, "users", uid)),
+    getDoc(doc(firebaseDb, "users", uid, "private", "settings")),
+  ]);
+
+  if (userRes.status === "rejected") {
+    if (isNetworkFailure(userRes.reason)) {
       const cached = getCachedUser();
       if (cached && cached.id === uid) return cached;
       return null;
     }
-    handleFirestoreError(err, OperationType.GET, userPath);
+    handleFirestoreError(userRes.reason, OperationType.GET, userPath);
   }
+
+  const userSnap = userRes.status === "fulfilled" ? userRes.value : null;
   if (!userSnap || !userSnap.exists()) return null;
 
   const base = userSnap.data() as Omit<User, "preferences">;
   let prefs: UserPreferences = { ...DEFAULT_PREFERENCES };
-  const settingsPath = `users/${uid}/private/settings`;
-  try {
-    const settingsSnap = await getDoc(
-      doc(firebaseDb, "users", uid, "private", "settings")
-    );
-    if (settingsSnap.exists()) {
-      const settingsData = settingsSnap.data() as {
-        preferences?: Partial<UserPreferences>;
-      };
-      prefs = {
-        ...DEFAULT_PREFERENCES,
-        ...(settingsData.preferences || {}),
-      };
-    }
-  } catch {
-    // Retain default preferences if settings doc is missing yet
+  if (settingsRes.status === "fulfilled" && settingsRes.value.exists()) {
+    const settingsData = settingsRes.value.data() as {
+      preferences?: Partial<UserPreferences>;
+    };
+    prefs = {
+      ...DEFAULT_PREFERENCES,
+      ...(settingsData.preferences || {}),
+    };
   }
 
   return {
@@ -299,6 +295,27 @@ export interface AuthProvider {
 }
 
 class SurAuthService implements AuthProvider {
+  getInstantCachedSession(): AuthSession | null {
+    const savedToken = getStoredToken();
+    if (!savedToken) return null;
+    if (savedToken.startsWith("local_tok_")) {
+      return localStore.restoreSession(savedToken);
+    }
+    const cachedUser = getCachedUser();
+    if (!cachedUser || !cachedUser.id) return null;
+    return {
+      user: {
+        ...cachedUser,
+        preferences: {
+          ...DEFAULT_PREFERENCES,
+          ...(cachedUser.preferences || {}),
+        },
+      },
+      token: savedToken,
+      isNew: false,
+    };
+  }
+
   async restoreSession(): Promise<AuthSession | null> {
     testFirestoreConnection().catch(() => {});
     const savedToken = getStoredToken();

@@ -51,6 +51,10 @@ import {
   getDemoUsers,
 } from "./demoContacts";
 import { localStore } from "./localStore";
+import {
+  translateTextDirect,
+  translateVoiceFromTranscriptDirect,
+} from "../utils/clientTranslator";
 
 const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 const STATUS_EXPIRY_MS = 24 * 60 * 60 * 1000;
@@ -1197,8 +1201,10 @@ class SurDatabaseService {
           text: string;
           mood?: string;
           bgStyle?: StatusBgStyle;
+          mediaUrl?: string;
           mediaBase64?: string;
           mediaMimeType?: string;
+          audioUrl?: string;
           audioBase64?: string;
           audioMimeType?: string;
           durationSec?: number;
@@ -1225,9 +1231,9 @@ class SurDatabaseService {
 
     const statusId = makeId("st");
     const now = Date.now();
-    let mediaUrl: string | undefined;
+    let mediaUrl: string | undefined = body.mediaUrl;
     let mediaStoragePath: string | undefined;
-    let audioUrl: string | undefined;
+    let audioUrl: string | undefined = body.audioUrl;
 
     if (body.mediaBase64) {
       const ext = body.type === "video" ? "webm" : "jpg";
@@ -1239,13 +1245,30 @@ class SurDatabaseService {
       );
     }
     if (body.audioBase64) {
-      mediaStoragePath = `status_media/${uid}/${statusId}_voice.webm`;
+      const audioPath = `status_media/${uid}/${statusId}_sound.webm`;
+      if (!mediaStoragePath) mediaStoragePath = audioPath;
       audioUrl = await uploadBase64ToStorage(
-        mediaStoragePath,
+        audioPath,
         body.audioBase64,
         body.audioMimeType || "audio/webm"
       );
     }
+
+    const allowedBgSet = new Set(["ocean", "sunset", "emerald", "midnight", "violet"]);
+    const safeBgStyle =
+      body.bgStyle && allowedBgSet.has(body.bgStyle)
+        ? body.bgStyle
+        : body.bgStyle === "black"
+        ? "midnight"
+        : body.bgStyle === "coral" || body.bgStyle === "soft_peach"
+        ? "sunset"
+        : body.bgStyle === "soft_mint"
+        ? "emerald"
+        : body.bgStyle === "soft_lavender"
+        ? "violet"
+        : body.bgStyle
+        ? "ocean"
+        : undefined;
 
     const record: Record<string, unknown> = {
       id: statusId,
@@ -1260,7 +1283,7 @@ class SurDatabaseService {
       expiresAt: now + STATUS_EXPIRY_MS,
     };
     if (body.mood) record.mood = body.mood.slice(0, 40);
-    if (body.bgStyle) record.bgStyle = body.bgStyle;
+    if (safeBgStyle) record.bgStyle = safeBgStyle;
     if (mediaUrl) record.mediaUrl = mediaUrl;
     if (mediaStoragePath) record.mediaStoragePath = mediaStoragePath;
     if (body.mediaMimeType) record.mediaMimeType = body.mediaMimeType;
@@ -1279,6 +1302,7 @@ class SurDatabaseService {
 
     return {
       ...(record as unknown as StatusPost),
+      bgStyle: body.bgStyle || (safeBgStyle as StatusBgStyle | undefined),
       mediaUrl,
       audioUrl,
       mediaBase64: body.mediaBase64,
@@ -2050,17 +2074,31 @@ class SurDatabaseService {
     text: string,
     targetLanguage: LanguageCode
   ): Promise<TextTranslationResult> {
-    if (isStandaloneNative() || token.startsWith("local_tok_")) {
-      return localStore.translateText(text, targetLanguage);
+    if (!isStandaloneNative() && !token.startsWith("local_tok_")) {
+      try {
+        const headers = await this.getFreshAuthHeaders(token);
+        const res = await fetch(apiUrl("/api/translate/text"), {
+          method: "POST",
+          credentials: "include",
+          headers,
+          body: JSON.stringify({ text, targetLanguage }),
+        });
+        if (res.ok) {
+          return await parseJsonResponse<TextTranslationResult>(res, "Translation failed.");
+        }
+      } catch {
+        // Fall through to direct HTTPS translation fallback
+      }
     }
-    const headers = await this.getFreshAuthHeaders(token);
-    const res = await fetch(apiUrl("/api/translate/text"), {
-      method: "POST",
-      credentials: "include",
-      headers,
-      body: JSON.stringify({ text, targetLanguage }),
-    });
-    return parseJsonResponse<TextTranslationResult>(res, "Translation failed.");
+    try {
+      return await translateTextDirect(text, targetLanguage);
+    } catch {
+      const localRes = localStore.translateText(text, targetLanguage);
+      if (localRes.translatedText && localRes.translatedText !== text.trim()) {
+        return localRes;
+      }
+      throw new Error("Unable to translate right now. Please check your internet connection.");
+    }
   }
 
   async fetchVoiceAudioBase64(audioUrl: string): Promise<string> {
@@ -2073,28 +2111,40 @@ class SurDatabaseService {
     mimeType: string,
     targetLanguage: LanguageCode,
     includeAudio = true,
-    voiceGender: TranslationVoiceGender = "female"
+    voiceGender: TranslationVoiceGender = "female",
+    fallbackTranscript?: string
   ): Promise<VoiceTranslationResult> {
-    if (isStandaloneNative() || token.startsWith("local_tok_")) {
-      return localStore.translateVoice(audioBase64, mimeType, targetLanguage);
+    if (!isStandaloneNative() && !token.startsWith("local_tok_")) {
+      try {
+        const headers = await this.getFreshAuthHeaders(token);
+        const res = await fetch(apiUrl("/api/translate/voice"), {
+          method: "POST",
+          credentials: "include",
+          headers,
+          body: JSON.stringify({
+            audioBase64,
+            mimeType,
+            targetLanguage,
+            includeAudio,
+            voiceGender,
+          }),
+        });
+        if (res.ok) {
+          return await parseJsonResponse<VoiceTranslationResult>(
+            res,
+            "Voice translation failed."
+          );
+        }
+      } catch {
+        // Fall through to direct transcript translation fallback
+      }
     }
-    const headers = await this.getFreshAuthHeaders(token);
-    const res = await fetch(apiUrl("/api/translate/voice"), {
-      method: "POST",
-      credentials: "include",
-      headers,
-      body: JSON.stringify({
-        audioBase64,
-        mimeType,
-        targetLanguage,
-        includeAudio,
-        voiceGender,
-      }),
-    });
-    return parseJsonResponse<VoiceTranslationResult>(
-      res,
-      "Voice translation failed."
-    );
+
+    if (fallbackTranscript && fallbackTranscript.trim()) {
+      return translateVoiceFromTranscriptDirect(fallbackTranscript, targetLanguage);
+    }
+
+    throw new Error("Could not detect clear speech in this voice message.");
   }
 
   async speakText(
@@ -2103,9 +2153,6 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     voiceGender: TranslationVoiceGender = "female"
   ): Promise<{ audioBase64: string; mimeType: string }> {
-    if (isStandaloneNative() || token.startsWith("local_tok_")) {
-      throw new Error("Connect a SUR server URL to enable AI speech playback.");
-    }
     const headers = await this.getFreshAuthHeaders(token);
     const res = await fetch(apiUrl("/api/tts"), {
       method: "POST",

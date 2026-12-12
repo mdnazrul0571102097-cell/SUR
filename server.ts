@@ -180,6 +180,7 @@ async function startServer() {
       origin === "https://localhost" ||
       origin === "http://localhost" ||
       origin === "capacitor://localhost" ||
+      (origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) ||
       (process.env.APP_URL && origin === process.env.APP_URL);
     if (origin && isCapacitorOrLocal) {
       res.setHeader("Access-Control-Allow-Origin", origin);

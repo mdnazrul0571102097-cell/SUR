@@ -1,16 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthScreen } from "./components/AuthScreen";
 import { SurHeaderLogo } from "./components/SurHeaderLogo";
 import { Avatar } from "./components/Avatar";
 import { ChatsTab } from "./components/ChatsTab";
-import { StatusTab } from "./components/StatusTab";
-import { SearchContactsTab } from "./components/SearchContactsTab";
-import { ChatRoom } from "./components/ChatRoom";
 import { BottomNav } from "./components/BottomNav";
-import { PlusActionSheet } from "./components/PlusActionSheet";
-import { VoiceCallModal } from "./components/VoiceCallModal";
-import { ProfileModal } from "./components/ProfileModal";
-import { AppLockScreen } from "./components/AppLockScreen";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { authService, DEFAULT_PREFERENCES } from "./services/authService";
 import { dbService } from "./services/dbService";
@@ -41,10 +34,70 @@ import type {
 import surIconAsset from "./assets/images/sur_user_icon.png";
 import surSplashLogoAsset from "./assets/images/sur_splash_logo.png";
 
+const loadStatusTab = () =>
+  import("./components/StatusTab").then((m) => ({ default: m.StatusTab }));
+const loadSearchContactsTab = () =>
+  import("./components/SearchContactsTab").then((m) => ({
+    default: m.SearchContactsTab,
+  }));
+const loadChatRoom = () =>
+  import("./components/ChatRoom").then((m) => ({ default: m.ChatRoom }));
+const loadPlusActionSheet = () =>
+  import("./components/PlusActionSheet").then((m) => ({
+    default: m.PlusActionSheet,
+  }));
+const loadVoiceCallModal = () =>
+  import("./components/VoiceCallModal").then((m) => ({
+    default: m.VoiceCallModal,
+  }));
+const loadProfileModal = () =>
+  import("./components/ProfileModal").then((m) => ({ default: m.ProfileModal }));
+const loadAppLockScreen = () =>
+  import("./components/AppLockScreen").then((m) => ({
+    default: m.AppLockScreen,
+  }));
+
+const StatusTab = lazy(loadStatusTab);
+const SearchContactsTab = lazy(loadSearchContactsTab);
+const ChatRoom = lazy(loadChatRoom);
+const PlusActionSheet = lazy(loadPlusActionSheet);
+const VoiceCallModal = lazy(loadVoiceCallModal);
+const ProfileModal = lazy(loadProfileModal);
+const AppLockScreen = lazy(loadAppLockScreen);
+
 const SUR_ICON_SRC = surIconAsset;
+const CONTACTS_CACHE_PREFIX = "sur_contacts_cache_v1_";
+const MAX_SPLASH_WAIT_MS = 1200;
+
+function readCachedContacts(userId: string): ContactItem[] {
+  try {
+    const raw = localStorage.getItem(`${CONTACTS_CACHE_PREFIX}${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as ContactItem[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedContacts(userId: string, list: ContactItem[]): void {
+  try {
+    localStorage.setItem(
+      `${CONTACTS_CACHE_PREFIX}${userId}`,
+      JSON.stringify(list.slice(0, 80))
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 export default function App() {
+  const initialCachedSession = useMemo(() => authService.getInstantCachedSession(), []);
+
   const [language, setLanguage] = useState<LanguageCode>(() => {
+    if (initialCachedSession?.user.preferredLanguage) {
+      return initialCachedSession.user.preferredLanguage;
+    }
     try {
       const saved = localStorage.getItem(APP_LANGUAGE_STORAGE_KEY) as LanguageCode | null;
       return saved && ["en", "bn", "ar", "ur", "hi", "es"].includes(saved) ? saved : "en";
@@ -52,10 +105,12 @@ export default function App() {
       return "en";
     }
   });
-  const [session, setSession] = useState<AuthSession | null>(null);
-  const [restoringSession, setRestoringSession] = useState(true);
+  const [session, setSession] = useState<AuthSession | null>(initialCachedSession);
+  const [restoringSession, setRestoringSession] = useState(!initialCachedSession);
   const [activeTab, setActiveTab] = useState<TabKey>("chats");
-  const [contacts, setContacts] = useState<ContactItem[]>([]);
+  const [contacts, setContacts] = useState<ContactItem[]>(() =>
+    initialCachedSession ? readCachedContacts(initialCachedSession.user.id) : []
+  );
   const [activePeerId, setActivePeerId] = useState<string | null>(null);
   const [messagesByPeer, setMessagesByPeer] = useState<Record<string, Message[]>>({});
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -65,7 +120,13 @@ export default function App() {
     callType: "audio" | "video";
   } | null>(null);
   const [showExitToast, setShowExitToast] = useState(false);
-  const [isAppLocked, setIsAppLocked] = useState(false);
+  const [isAppLocked, setIsAppLocked] = useState(() => {
+    const u = initialCachedSession?.user;
+    if (!u) return false;
+    const prefs = u.preferences;
+    if (!prefs?.appLockEnabled) return false;
+    return Boolean(prefs.appLockDigest || readLocalAppLock(u.id)?.digest);
+  });
   const [hiddenBarRevealed, setHiddenBarRevealed] = useState(false);
   const [hiddenFolderOpen, setHiddenFolderOpen] = useState(false);
   const lowDataMode = session?.user.preferences?.weakNetworkMode ?? true;
@@ -75,6 +136,8 @@ export default function App() {
   prefsRef.current = session?.user.preferences;
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const activePeerIdRef = useRef(activePeerId);
+  activePeerIdRef.current = activePeerId;
   const hiddenAtRef = useRef<number | null>(null);
   const viewingHiddenChatRef = useRef(false);
 
@@ -141,13 +204,39 @@ export default function App() {
   }, [language]);
 
   useEffect(() => {
-    void preloadCustomTones();
-    void preloadCustomWallpaper();
     let active = true;
+    const hadCached = Boolean(initialCachedSession);
+
+    // Defer non-critical background preloads & lazy chunk warmups until after first paint
+    const idleTimer = setTimeout(() => {
+      void preloadCustomTones();
+      void preloadCustomWallpaper();
+      void loadChatRoom();
+      void loadStatusTab();
+      void loadSearchContactsTab();
+      void loadProfileModal();
+      void loadPlusActionSheet();
+    }, 300);
+
+    // Never keep splash visible longer than MAX_SPLASH_WAIT_MS
+    const splashCapTimer = !hadCached
+      ? setTimeout(() => {
+          if (active) setRestoringSession(false);
+        }, MAX_SPLASH_WAIT_MS)
+      : null;
+
     authService
       .restoreSession()
       .then((restored) => {
-        if (!active || !restored) return;
+        if (!active) return;
+        if (!restored) {
+          // If cached session existed but Firebase confirmed sign-out/revocation, return to AuthScreen
+          if (hadCached) {
+            setSession(null);
+            setIsAppLocked(false);
+          }
+          return;
+        }
         setSession(restored);
         if (restored.user.preferredLanguage) {
           setLanguage(restored.user.preferredLanguage);
@@ -173,12 +262,16 @@ export default function App() {
         }
       })
       .finally(() => {
+        if (splashCapTimer) clearTimeout(splashCapTimer);
         if (active) setRestoringSession(false);
       });
+
     return () => {
       active = false;
+      clearTimeout(idleTimer);
+      if (splashCapTimer) clearTimeout(splashCapTimer);
     };
-  }, []);
+  }, [initialCachedSession]);
 
   // Re-lock SUR when returning from background (app resume)
   useEffect(() => {
@@ -274,6 +367,8 @@ export default function App() {
     try {
       const list = await dbService.fetchContacts(token);
       setContacts(list);
+      const uid = sessionRef.current?.user.id;
+      if (uid) writeCachedContacts(uid, list);
     } catch {
       // Retain cached list on weak network
     }
@@ -288,11 +383,8 @@ export default function App() {
           return { ...prev, [peerId]: [...msgs, ...pendingForPeer] };
         });
         if (prefsRef.current?.readReceiptsEnabled !== false) {
-          await dbService.markSeen(token, peerId);
+          dbService.markSeen(token, peerId).catch(() => {});
         }
-        setContacts((prev) =>
-          prev.map((c) => (c.user.id === peerId ? { ...c, unreadCount: 0 } : c))
-        );
       } catch {
         // Retain cached messages when offline/2G
       }
@@ -334,9 +426,13 @@ export default function App() {
     }
   }, []);
 
+  const sessionUserId = session?.user.id || null;
+  const sessionToken = session?.token || null;
+
   useEffect(() => {
-    if (!session) return;
-    const { token, user } = session;
+    if (!sessionUserId || !sessionToken) return;
+    const token = sessionToken;
+    const uid = sessionUserId;
 
     loadContacts(token);
 
@@ -354,7 +450,7 @@ export default function App() {
       onNewMessage: (msg) => {
         const peerId = msg.isGroup
           ? msg.receiverId
-          : msg.senderId === user.id
+          : msg.senderId === uid
             ? msg.receiverId
             : msg.senderId;
 
@@ -363,6 +459,8 @@ export default function App() {
           if (existing.some((m) => m.id === msg.id)) return prev;
           return { ...prev, [peerId]: [...existing, msg] };
         });
+
+        const currentOpenPeer = activePeerIdRef.current;
 
         setContacts((prev) => {
           const found = prev.some((c) => c.user.id === peerId);
@@ -373,7 +471,7 @@ export default function App() {
           const updated = prev.map((c) => {
             if (c.user.id !== peerId) return c;
             const shouldIncrementUnread =
-              msg.senderId !== user.id && activePeerId !== peerId;
+              msg.senderId !== uid && currentOpenPeer !== peerId;
             return {
               ...c,
               lastMessage: {
@@ -394,7 +492,7 @@ export default function App() {
             };
           });
           const pinnedList = prefsRef.current?.pinnedConversationIds || [];
-          return [...updated].sort((a, b) => {
+          const sorted = [...updated].sort((a, b) => {
             const pa = pinnedList.includes(a.user.id) ? 0 : 1;
             const pb = pinnedList.includes(b.user.id) ? 0 : 1;
             if (pa !== pb) return pa - pb;
@@ -402,12 +500,14 @@ export default function App() {
             const tb = b.lastMessage ? b.lastMessage.createdAt : b.user.createdAt;
             return tb - ta;
           });
+          writeCachedContacts(uid, sorted);
+          return sorted;
         });
 
-        if (msg.senderId !== user.id) {
+        if (msg.senderId !== uid) {
           triggerMessageAlert(peerId);
           if (
-            activePeerId === peerId &&
+            currentOpenPeer === peerId &&
             prefsRef.current?.readReceiptsEnabled !== false
           ) {
             dbService.markSeen(token, peerId).catch(() => {});
@@ -417,7 +517,7 @@ export default function App() {
       onMessageDeleted: ({ messageId, senderId, receiverId, isGroup }) => {
         const peerId = isGroup
           ? receiverId
-          : senderId === user.id
+          : senderId === uid
             ? receiverId
             : senderId;
         setMessagesByPeer((prev) => {
@@ -468,10 +568,11 @@ export default function App() {
       window.removeEventListener("online", handleOnline);
       disconnect();
     };
-  }, [session, activePeerId, loadContacts, flushPendingMessages, triggerMessageAlert]);
+  }, [sessionUserId, sessionToken, loadContacts, flushPendingMessages, triggerMessageAlert]);
 
   const handleAuthenticated = (authSession: AuthSession) => {
     setSession(authSession);
+    setContacts(readCachedContacts(authSession.user.id));
     setLanguage(authSession.user.preferredLanguage || language);
     setActiveTab("chats");
     setActivePeerId(null);
@@ -486,13 +587,23 @@ export default function App() {
     setIsAppLocked(false);
   };
 
-  const handleOpenChat = (peerId: string) => {
-    setActivePeerId(peerId);
-    setActiveTab("chats");
-    if (session) {
-      loadMessagesForPeer(session.token, peerId);
-    }
-  };
+  const handleOpenChat = useCallback(
+    (peerId: string) => {
+      // Navigate and clear unread optimistically on frame 0 for instant response
+      setActivePeerId(peerId);
+      setActiveTab("chats");
+      setContacts((prev) =>
+        prev.map((c) => (c.user.id === peerId && c.unreadCount > 0 ? { ...c, unreadCount: 0 } : c))
+      );
+      const currentToken = sessionRef.current?.token;
+      if (currentToken) {
+        queueMicrotask(() => {
+          void loadMessagesForPeer(currentToken, peerId);
+        });
+      }
+    },
+    [loadMessagesForPeer]
+  );
 
   const handleQueueMessage = (pending: Message) => {
     pendingQueueRef.current.push(pending);
@@ -725,9 +836,9 @@ export default function App() {
           </header>
         )}
 
-        {/* Body Content */}
+        {/* Body Content (Keep ChatsTab mounted for 0ms instant tab return) */}
         <div className="flex-1 flex flex-col min-h-0 bg-white overflow-hidden">
-          {activeTab === "chats" && (
+          <div className={activeTab === "chats" ? "flex-1 flex flex-col min-h-0" : "hidden"}>
             <ChatsTab
               token={session.token}
               currentUser={session.user}
@@ -747,31 +858,35 @@ export default function App() {
               onUserUpdated={handleUserUpdated}
               onDeleteChat={handleDeleteChatFromList}
             />
-          )}
+          </div>
 
           {activeTab === "status" && (
-            <StatusTab
-              token={session.token}
-              currentUser={session.user}
-              contacts={contacts}
-              language={language}
-              lowDataMode={lowDataMode}
-              onSelectUserChat={handleOpenChat}
-              onMessageSent={(msg) => handleMessageSent(msg)}
-            />
+            <Suspense fallback={<div className="flex-1 bg-[#EEF2F6]" />}>
+              <StatusTab
+                token={session.token}
+                currentUser={session.user}
+                contacts={contacts}
+                language={language}
+                lowDataMode={lowDataMode}
+                onSelectUserChat={handleOpenChat}
+                onMessageSent={(msg) => handleMessageSent(msg)}
+              />
+            </Suspense>
           )}
 
           {activeTab === "search" && (
-            <SearchContactsTab
-              token={session.token}
-              contacts={visibleContacts}
-              hiddenIds={session.user.preferences?.hiddenConversationIds}
-              language={language}
-              onSelectChat={handleOpenChat}
-              onStartCall={(peer) => setCallState({ peer, callType: "audio" })}
-              onRefreshContacts={() => loadContacts(session.token)}
-              onBackToChats={() => setActiveTab("chats")}
-            />
+            <Suspense fallback={<div className="flex-1 bg-white" />}>
+              <SearchContactsTab
+                token={session.token}
+                contacts={visibleContacts}
+                hiddenIds={session.user.preferences?.hiddenConversationIds}
+                language={language}
+                onSelectChat={handleOpenChat}
+                onStartCall={(peer) => setCallState({ peer, callType: "audio" })}
+                onRefreshContacts={() => loadContacts(session.token)}
+                onBackToChats={() => setActiveTab("chats")}
+              />
+            </Suspense>
           )}
 
           {/* Desktop Inline Bottom 3-Tab Bar (Chats | Status | Search) */}
@@ -804,92 +919,94 @@ export default function App() {
         } flex-1 flex-col min-w-0 h-full bg-[#F5F7FB]`}
       >
         {activeContact ? (
-          <ChatRoom
-            token={session.token}
-            currentUser={session.user}
-            peer={activeContact.user}
-            isGroup={activeContact.isGroup}
-            messages={messagesByPeer[activeContact.user.id] || []}
-            contacts={contacts}
-            language={language}
-            lowDataMode={lowDataMode}
-            autoDownloadMedia={session.user.preferences?.autoDownloadMedia}
-            chatBackground={session.user.preferences?.chatBackground}
-            chatFontSize={session.user.preferences?.chatFontSize}
-            translationLanguage={session.user.preferences?.translationLanguage}
-            autoTranslateIncoming={session.user.preferences?.autoTranslateIncoming}
-            onBack={() => setActivePeerId(null)}
-            onStartCall={(peer, callType = "audio") =>
-              setCallState({ peer, callType })
-            }
-            onQueueMessage={handleQueueMessage}
-            onMessageSent={handleMessageSent}
-            onDeleteMessage={(peerId, messageId) => {
-              setMessagesByPeer((prev) => {
-                const existing = prev[peerId] || [];
-                return {
-                  ...prev,
-                  [peerId]: existing.filter((m) => m.id !== messageId),
-                };
-              });
-              loadContacts(session.token);
-            }}
-            onUserUpdated={handleUserUpdated}
-            onClearMessages={(peerId) => {
-              setMessagesByPeer((prev) => ({ ...prev, [peerId]: [] }));
-              setContacts((prev) =>
-                prev.map((c) =>
-                  c.user.id === peerId ? { ...c, lastMessage: null, unreadCount: 0 } : c
-                )
-              );
-            }}
-            onOpenPeerChat={(peerId) => {
-              loadContacts(session.token);
-              handleOpenChat(peerId);
-            }}
-            onContactDeleted={(peerId) => {
-              setSession((prev) => {
-                if (!prev) return null;
-                const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
-                const nextTimers = { ...(prefs.autoDeleteTimers || {}) };
-                delete nextTimers[peerId];
-                const nextDeleted = Array.from(
-                  new Set([...(prefs.deletedContactIds || []), peerId])
+          <Suspense fallback={<div className="flex-1 bg-[#F5F7FB]" />}>
+            <ChatRoom
+              token={session.token}
+              currentUser={session.user}
+              peer={activeContact.user}
+              isGroup={activeContact.isGroup}
+              messages={messagesByPeer[activeContact.user.id] || []}
+              contacts={contacts}
+              language={language}
+              lowDataMode={lowDataMode}
+              autoDownloadMedia={session.user.preferences?.autoDownloadMedia}
+              chatBackground={session.user.preferences?.chatBackground}
+              chatFontSize={session.user.preferences?.chatFontSize}
+              translationLanguage={session.user.preferences?.translationLanguage}
+              autoTranslateIncoming={session.user.preferences?.autoTranslateIncoming}
+              onBack={() => setActivePeerId(null)}
+              onStartCall={(peer, callType = "audio") =>
+                setCallState({ peer, callType })
+              }
+              onQueueMessage={handleQueueMessage}
+              onMessageSent={handleMessageSent}
+              onDeleteMessage={(peerId, messageId) => {
+                setMessagesByPeer((prev) => {
+                  const existing = prev[peerId] || [];
+                  return {
+                    ...prev,
+                    [peerId]: existing.filter((m) => m.id !== messageId),
+                  };
+                });
+                loadContacts(session.token);
+              }}
+              onUserUpdated={handleUserUpdated}
+              onClearMessages={(peerId) => {
+                setMessagesByPeer((prev) => ({ ...prev, [peerId]: [] }));
+                setContacts((prev) =>
+                  prev.map((c) =>
+                    c.user.id === peerId ? { ...c, lastMessage: null, unreadCount: 0 } : c
+                  )
                 );
-                return {
-                  ...prev,
-                  user: {
-                    ...prev.user,
-                    preferences: {
-                      ...prefs,
-                      deletedContactIds: nextDeleted,
-                      pinnedConversationIds: (prefs.pinnedConversationIds || []).filter(
-                        (id) => id !== peerId
-                      ),
-                      mutedConversationIds: (prefs.mutedConversationIds || []).filter(
-                        (id) => id !== peerId
-                      ),
-                      privacyConversationIds: (prefs.privacyConversationIds || []).filter(
-                        (id) => id !== peerId
-                      ),
-                      hiddenConversationIds: (prefs.hiddenConversationIds || []).filter(
-                        (id) => id !== peerId
-                      ),
-                      autoDeleteTimers: nextTimers,
+              }}
+              onOpenPeerChat={(peerId) => {
+                loadContacts(session.token);
+                handleOpenChat(peerId);
+              }}
+              onContactDeleted={(peerId) => {
+                setSession((prev) => {
+                  if (!prev) return null;
+                  const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
+                  const nextTimers = { ...(prefs.autoDeleteTimers || {}) };
+                  delete nextTimers[peerId];
+                  const nextDeleted = Array.from(
+                    new Set([...(prefs.deletedContactIds || []), peerId])
+                  );
+                  return {
+                    ...prev,
+                    user: {
+                      ...prev.user,
+                      preferences: {
+                        ...prefs,
+                        deletedContactIds: nextDeleted,
+                        pinnedConversationIds: (prefs.pinnedConversationIds || []).filter(
+                          (id) => id !== peerId
+                        ),
+                        mutedConversationIds: (prefs.mutedConversationIds || []).filter(
+                          (id) => id !== peerId
+                        ),
+                        privacyConversationIds: (prefs.privacyConversationIds || []).filter(
+                          (id) => id !== peerId
+                        ),
+                        hiddenConversationIds: (prefs.hiddenConversationIds || []).filter(
+                          (id) => id !== peerId
+                        ),
+                        autoDeleteTimers: nextTimers,
+                      },
                     },
-                  },
-                };
-              });
-              setContacts((prev) => prev.filter((c) => c.user.id !== peerId));
-              setMessagesByPeer((prev) => {
-                const next = { ...prev };
-                delete next[peerId];
-                return next;
-              });
-              setActivePeerId((cur) => (cur === peerId ? null : cur));
-              loadContacts(session.token);
-            }}
-          />
+                  };
+                });
+                setContacts((prev) => prev.filter((c) => c.user.id !== peerId));
+                setMessagesByPeer((prev) => {
+                  const next = { ...prev };
+                  delete next[peerId];
+                  return next;
+                });
+                setActivePeerId((cur) => (cur === peerId ? null : cur));
+                loadContacts(session.token);
+              }}
+            />
+          </Suspense>
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center space-y-4">
             <div className="w-20 h-20 rounded-[20px] overflow-hidden">
@@ -911,133 +1028,147 @@ export default function App() {
         )}
       </main>
 
-      {/* Floating + Action Sheet: New Contact, New Group, Scan Barcode, Full Contact List */}
-      <PlusActionSheet
-        open={plusMenuOpen}
-        token={session.token}
-        currentUser={session.user}
-        contacts={contacts}
-        language={language}
-        onClose={() => setPlusMenuOpen(false)}
-        onRefreshContacts={() => loadContacts(session.token)}
-        onSelectChat={handleOpenChat}
-      />
+      {/* Floating + Action Sheet (mounted only when open) */}
+      {plusMenuOpen && (
+        <Suspense fallback={null}>
+          <PlusActionSheet
+            open={plusMenuOpen}
+            token={session.token}
+            currentUser={session.user}
+            contacts={contacts}
+            language={language}
+            onClose={() => setPlusMenuOpen(false)}
+            onRefreshContacts={() => loadContacts(session.token)}
+            onSelectChat={handleOpenChat}
+          />
+        </Suspense>
+      )}
 
-      {/* Audio & Video Call Overlay */}
-      <VoiceCallModal
-        peer={callState?.peer || null}
-        callType={callState?.callType || "audio"}
-        language={language}
-        lowDataMode={lowDataMode}
-        callSoundEnabled={
-          (session.user.preferences?.callSoundEnabled ?? true) &&
-          !isQuietHoursActive(session.user.preferences) &&
-          !(callState?.peer.id && hiddenSet.has(callState.peer.id))
-        }
-        callRingtone={session.user.preferences?.callRingtone ?? "sur_chime"}
-        vibrationEnabled={
-          (session.user.preferences?.vibrationEnabled ?? true) &&
-          !isQuietHoursActive(session.user.preferences) &&
-          !(callState?.peer.id && hiddenSet.has(callState.peer.id))
-        }
-        onClose={async (endedAsMissed) => {
-          const currentCall = callState;
-          setCallState(null);
-          if (endedAsMissed && currentCall && !currentCall.peer.id.startsWith("grp_")) {
-            try {
-              const saved = await dbService.sendMissedCallMessage(
-                session.token,
-                currentCall.peer.id,
-                currentCall.callType
-              );
-              handleMessageSent(saved);
-            } catch {
-              // Ignore if network offline
+      {/* Audio & Video Call Overlay (mounted only during active call) */}
+      {callState && (
+        <Suspense fallback={null}>
+          <VoiceCallModal
+            peer={callState.peer}
+            callType={callState.callType}
+            language={language}
+            lowDataMode={lowDataMode}
+            callSoundEnabled={
+              (session.user.preferences?.callSoundEnabled ?? true) &&
+              !isQuietHoursActive(session.user.preferences) &&
+              !(callState.peer.id && hiddenSet.has(callState.peer.id))
             }
-          }
-        }}
-      />
+            callRingtone={session.user.preferences?.callRingtone ?? "sur_chime"}
+            vibrationEnabled={
+              (session.user.preferences?.vibrationEnabled ?? true) &&
+              !isQuietHoursActive(session.user.preferences) &&
+              !(callState.peer.id && hiddenSet.has(callState.peer.id))
+            }
+            onClose={async (endedAsMissed) => {
+              const currentCall = callState;
+              setCallState(null);
+              if (endedAsMissed && currentCall && !currentCall.peer.id.startsWith("grp_")) {
+                try {
+                  const saved = await dbService.sendMissedCallMessage(
+                    session.token,
+                    currentCall.peer.id,
+                    currentCall.callType
+                  );
+                  handleMessageSent(saved);
+                } catch {
+                  // Ignore if network offline
+                }
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* Full Profile Page opened from top-right header avatar */}
-      <ProfileModal
-        open={profileOpen}
-        user={session.user}
-        token={session.token}
-        language={language}
-        contacts={contacts}
-        onClose={() => setProfileOpen(false)}
-        onOpenChats={() => {
-          setActivePeerId(null);
-          setActiveTab("chats");
-        }}
-        onChangeLanguage={setLanguage}
-        onUserUpdated={handleUserUpdated}
-        onSessionSwitched={({ user: nextUser, token: nextToken }) => {
-          pendingQueueRef.current = [];
-          setMessagesByPeer({});
-          setActivePeerId(null);
-          setContacts([]);
-          setIsAppLocked(false);
-          setHiddenFolderOpen(false);
-          setHiddenBarRevealed(false);
-          setSession({ user: nextUser, token: nextToken, isNew: false });
-          setLanguage(nextUser.preferredLanguage || language);
-        }}
-        onLogout={async () => {
-          setIsAppLocked(false);
-          setHiddenFolderOpen(false);
-          setHiddenBarRevealed(false);
-          clearLocalAppLock(session.user.id);
-          await authService.signOut(session.token);
-          pendingQueueRef.current = [];
-          setMessagesByPeer({});
-          setContacts([]);
-          setActivePeerId(null);
-          setSession(null);
-        }}
-        onClearStorageCache={async () => {
-          await clearSurCache();
-          setMessagesByPeer({});
-          if (activePeerId) {
-            loadMessagesForPeer(session.token, activePeerId);
-          }
-        }}
-      />
+      {/* Full Profile Page (mounted only when open) */}
+      {profileOpen && (
+        <Suspense fallback={null}>
+          <ProfileModal
+            open={profileOpen}
+            user={session.user}
+            token={session.token}
+            language={language}
+            contacts={contacts}
+            onClose={() => setProfileOpen(false)}
+            onOpenChats={() => {
+              setActivePeerId(null);
+              setActiveTab("chats");
+            }}
+            onChangeLanguage={setLanguage}
+            onUserUpdated={handleUserUpdated}
+            onSessionSwitched={({ user: nextUser, token: nextToken }) => {
+              pendingQueueRef.current = [];
+              setMessagesByPeer({});
+              setActivePeerId(null);
+              setContacts(readCachedContacts(nextUser.id));
+              setIsAppLocked(false);
+              setHiddenFolderOpen(false);
+              setHiddenBarRevealed(false);
+              setSession({ user: nextUser, token: nextToken, isNew: false });
+              setLanguage(nextUser.preferredLanguage || language);
+            }}
+            onLogout={async () => {
+              setIsAppLocked(false);
+              setHiddenFolderOpen(false);
+              setHiddenBarRevealed(false);
+              clearLocalAppLock(session.user.id);
+              await authService.signOut(session.token);
+              pendingQueueRef.current = [];
+              setMessagesByPeer({});
+              setContacts([]);
+              setActivePeerId(null);
+              setSession(null);
+            }}
+            onClearStorageCache={async () => {
+              await clearSurCache();
+              setMessagesByPeer({});
+              if (activePeerId) {
+                loadMessagesForPeer(session.token, activePeerId);
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       {isAppLocked && (
-        <AppLockScreen
-          user={session.user}
-          method={
-            session.user.preferences?.appLockMethod ||
-            readLocalAppLock(session.user.id)?.method ||
-            "pin"
-          }
-          expectedDigest={
-            session.user.preferences?.appLockDigest ||
-            readLocalAppLock(session.user.id)?.digest
-          }
-          t={t}
-          onUnlock={() => setIsAppLocked(false)}
-          onForgotLogout={async () => {
-            try {
-              await authService.updatePreferences(session.token, {
-                appLockEnabled: false,
-              });
-            } catch {
-              // Proceed with local sign-out even offline
+        <Suspense fallback={null}>
+          <AppLockScreen
+            user={session.user}
+            method={
+              session.user.preferences?.appLockMethod ||
+              readLocalAppLock(session.user.id)?.method ||
+              "pin"
             }
-            setIsAppLocked(false);
-            setHiddenFolderOpen(false);
-            setHiddenBarRevealed(false);
-            clearLocalAppLock(session.user.id);
-            await authService.signOut(session.token);
-            pendingQueueRef.current = [];
-            setMessagesByPeer({});
-            setContacts([]);
-            setActivePeerId(null);
-            setSession(null);
-          }}
-        />
+            expectedDigest={
+              session.user.preferences?.appLockDigest ||
+              readLocalAppLock(session.user.id)?.digest
+            }
+            t={t}
+            onUnlock={() => setIsAppLocked(false)}
+            onForgotLogout={async () => {
+              try {
+                await authService.updatePreferences(session.token, {
+                  appLockEnabled: false,
+                });
+              } catch {
+                // Proceed with local sign-out even offline
+              }
+              setIsAppLocked(false);
+              setHiddenFolderOpen(false);
+              setHiddenBarRevealed(false);
+              clearLocalAppLock(session.user.id);
+              await authService.signOut(session.token);
+              pendingQueueRef.current = [];
+              setMessagesByPeer({});
+              setContacts([]);
+              setActivePeerId(null);
+              setSession(null);
+            }}
+          />
+        </Suspense>
       )}
 
       {exitToastNode}

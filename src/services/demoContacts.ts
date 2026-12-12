@@ -2,6 +2,9 @@ import avatarKhalid from "../assets/images/avatar_khalid_sa_1796391254766.jpg";
 import avatarOmar from "../assets/images/avatar_omar_ae_1796391254838.jpg";
 import avatarPriya from "../assets/images/avatar_priya_in_1796391254959.jpg";
 import avatarTariq from "../assets/images/avatar_tariq_bd_1796391255501.jpg";
+import demoFloralPhoto from "../assets/images/floral_blossom_bg_1796906072221.jpg";
+import demoBotanicalPhoto from "../assets/images/floral_botanical_bg_1796906071837.jpg";
+import demoMusicUrl from "../assets/audio/sur_default_ringtone.mp3";
 import type { Message, StatusPost, User } from "../types/chat";
 
 const STATUS_EXPIRY_MS = 24 * 60 * 60 * 1000;
@@ -136,14 +139,17 @@ export function getDemoStatuses(): StatusPost[] {
       userId: "user_tariq_bd",
       userName: "Tariq Rahman",
       userAvatar: avatarTariq,
-      type: "text",
-      text: "গ্রামের দুর্বল নেটেও SUR দারুণ ফাস্ট চলছে!",
-      mood: "Happy",
-      bgStyle: "ocean",
+      type: "image",
+      text: "সকালের শান্ত বাতাস আর সুরের ছোঁয়া",
+      mood: "m:1",
+      mediaUrl: demoFloralPhoto,
+      mediaMimeType: "image/jpeg",
+      audioUrl: demoMusicUrl,
+      audioMimeType: "audio/mpeg",
       privacy: "public",
       allowShare: true,
-      createdAt: now - 1000 * 60 * 25,
-      expiresAt: now - 1000 * 60 * 25 + STATUS_EXPIRY_MS,
+      createdAt: now - 1000 * 60 * 18,
+      expiresAt: now - 1000 * 60 * 18 + STATUS_EXPIRY_MS,
     },
     {
       id: "st_2",
@@ -152,26 +158,40 @@ export function getDemoStatuses(): StatusPost[] {
       userAvatar: avatarKhalid,
       type: "text",
       text: "مساء الخير للجميع من الرياض ☀️",
-      mood: "Grateful",
-      bgStyle: "sunset",
+      mood: "s:sp|f:h",
+      bgStyle: "soft_peach",
       privacy: "public",
       allowShare: true,
-      createdAt: now - 1000 * 60 * 90,
-      expiresAt: now - 1000 * 60 * 90 + STATUS_EXPIRY_MS,
+      createdAt: now - 1000 * 60 * 65,
+      expiresAt: now - 1000 * 60 * 65 + STATUS_EXPIRY_MS,
     },
     {
       id: "st_3",
       userId: "user_priya_in",
       userName: "Priya Sharma",
       userAvatar: avatarPriya,
-      type: "text",
-      text: "Good evening! Happy to connect across borders on SUR.",
-      mood: "Travel",
-      bgStyle: "emerald",
+      type: "image",
+      text: "Quiet afternoon light in the garden.",
+      mediaUrl: demoBotanicalPhoto,
+      mediaMimeType: "image/jpeg",
       privacy: "friends",
       allowShare: true,
-      createdAt: now - 1000 * 60 * 180,
-      expiresAt: now - 1000 * 60 * 180 + STATUS_EXPIRY_MS,
+      createdAt: now - 1000 * 60 * 130,
+      expiresAt: now - 1000 * 60 * 130 + STATUS_EXPIRY_MS,
+    },
+    {
+      id: "st_4",
+      userId: "user_omar_ae",
+      userName: "Omar Al-Hassan",
+      userAvatar: avatarOmar,
+      type: "text",
+      text: "One World, One SUR — fast and clear everywhere.",
+      mood: "s:sb|f:b",
+      bgStyle: "sur_blue",
+      privacy: "friends",
+      allowShare: true,
+      createdAt: now - 1000 * 60 * 210,
+      expiresAt: now - 1000 * 60 * 210 + STATUS_EXPIRY_MS,
     },
   ];
 }

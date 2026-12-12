@@ -186,6 +186,30 @@ export interface TranslationStrings {
     pauseLabel: string;
     previewLabel: string;
     sendAria: string;
+    fontBold: string;
+    fontThin: string;
+    fontHandwriting: string;
+    videoShortLabel: string;
+    pickPhotoOrVideo: string;
+    viewsCountLabel: string;
+    viewedByTitle: string;
+    noViewsYet: string;
+    seenOnly: string;
+    sentStickerLabel: string;
+    repliedLabel: string;
+    useThisSound: string;
+    originalSound: string;
+    soundPreviewTitle: string;
+    soundAttached: string;
+    tapToListen: string;
+    repostToMyStatus: string;
+    repostSub: string;
+    repostedSuccess: string;
+    repostedBadge: string;
+    sendToFriendsTitle: string;
+    noMyStatusYet: string;
+    noFriendStatusYet: string;
+    musicDiscAria: string;
   };
   callModal: {
     calling: string;
@@ -835,6 +859,30 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       pauseLabel: "Pause",
       previewLabel: "Preview",
       sendAria: "Send",
+      fontBold: "Bold",
+      fontThin: "Thin",
+      fontHandwriting: "Handwriting",
+      videoShortLabel: "Video",
+      pickPhotoOrVideo: "Choose Photo or Video from Gallery",
+      viewsCountLabel: "views",
+      viewedByTitle: "Viewed by",
+      noViewsYet: "No views yet",
+      seenOnly: "Viewed",
+      sentStickerLabel: "Sent sticker",
+      repliedLabel: "Replied",
+      useThisSound: "Use This Sound",
+      originalSound: "Original Sound",
+      soundPreviewTitle: "Preview with Sound",
+      soundAttached: "Sound added",
+      tapToListen: "Tap to listen & verify before posting",
+      repostToMyStatus: "Share to My Status",
+      repostSub: "Repost directly to your 24h status",
+      repostedSuccess: "Shared to My Status!",
+      repostedBadge: "Reposted",
+      sendToFriendsTitle: "Send to Friends",
+      noMyStatusYet: "You have no active status yet.",
+      noFriendStatusYet: "No friend statuses right now.",
+      musicDiscAria: "Sound details",
     },
     callModal: {
       calling: "Calling on SUR...",
@@ -1448,6 +1496,30 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       pauseLabel: "থামান",
       previewLabel: "প্রিভিউ",
       sendAria: "পাঠান",
+      fontBold: "মোটা",
+      fontThin: "চিকন",
+      fontHandwriting: "হাতের লেখা",
+      videoShortLabel: "ভিডিও",
+      pickPhotoOrVideo: "গ্যালারি থেকে ফটো বা ভিডিও বাছুন",
+      viewsCountLabel: "জন দেখেছে",
+      viewedByTitle: "যারা দেখেছে",
+      noViewsYet: "এখনো কেউ দেখেনি",
+      seenOnly: "দেখেছে",
+      sentStickerLabel: "স্টিকার দিয়েছে",
+      repliedLabel: "রিপ্লাই দিয়েছে",
+      useThisSound: "Use This Sound",
+      originalSound: "অরিজিনাল সাউন্ড",
+      soundPreviewTitle: "গানসহ প্রিভিউ",
+      soundAttached: "গান যুক্ত হয়েছে",
+      tapToListen: "পোস্ট করার আগে গান ঠিক আছে কিনা শুনে নিন",
+      repostToMyStatus: "আমার স্ট্যাটাসে শেয়ার করুন",
+      repostSub: "সরাসরি আপনার ২৪ ঘণ্টার স্ট্যাটাসে দিন",
+      repostedSuccess: "আমার স্ট্যাটাসে শেয়ার হয়েছে!",
+      repostedBadge: "রিপোস্ট",
+      sendToFriendsTitle: "বন্ধুদের পাঠান",
+      noMyStatusYet: "আপনার এখনো কোনো স্ট্যাটাস নেই।",
+      noFriendStatusYet: "এখন কোনো বন্ধুর স্ট্যাটাস নেই।",
+      musicDiscAria: "গানের তথ্য",
     },
     callModal: {
       calling: "SUR কল চলছে...",
@@ -2060,6 +2132,30 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       pauseLabel: "إيقاف مؤقت",
       previewLabel: "معاينة",
       sendAria: "إرسال",
+      fontBold: "عريض",
+      fontThin: "رفيع",
+      fontHandwriting: "خط يدوي",
+      videoShortLabel: "فيديو",
+      pickPhotoOrVideo: "اختر صورة أو فيديو من المعرض",
+      viewsCountLabel: "مشاهدة",
+      viewedByTitle: "المشاهدون",
+      noViewsYet: "لا توجد مشاهدات بعد",
+      seenOnly: "شاهدها",
+      sentStickerLabel: "أرسل ملصقاً",
+      repliedLabel: "ردّ",
+      useThisSound: "Use This Sound",
+      originalSound: "الصوت الأصلي",
+      soundPreviewTitle: "معاينة مع الصوت",
+      soundAttached: "تمت إضافة الصوت",
+      tapToListen: "استمع وتحقق من الصوت قبل النشر",
+      repostToMyStatus: "مشاركة في حالتي",
+      repostSub: "إعادة النشر مباشرة إلى حالتك لمدة 24 ساعة",
+      repostedSuccess: "تمت المشاركة في حالتي!",
+      repostedBadge: "معاد نشره",
+      sendToFriendsTitle: "إرسال للأصدقاء",
+      noMyStatusYet: "ليس لديك حالة نشطة بعد.",
+      noFriendStatusYet: "لا توجد حالات للأصدقاء حالياً.",
+      musicDiscAria: "تفاصيل الصوت",
     },
     callModal: {
       calling: "جارٍ الاتصال عبر SUR...",
@@ -2672,6 +2768,30 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       pauseLabel: "روکیں",
       previewLabel: "پریویو",
       sendAria: "بھیجیں",
+      fontBold: "موٹا",
+      fontThin: "باریک",
+      fontHandwriting: "ہاتھ کی لکھائی",
+      videoShortLabel: "ویڈیو",
+      pickPhotoOrVideo: "گیلری سے فوٹو یا ویڈیو چنیں",
+      viewsCountLabel: "نے دیکھا",
+      viewedByTitle: "دیکھنے والے",
+      noViewsYet: "ابھی کسی نے نہیں دیکھا",
+      seenOnly: "دیکھا",
+      sentStickerLabel: "اسٹیکر بھیجا",
+      repliedLabel: "جواب دیا",
+      useThisSound: "Use This Sound",
+      originalSound: "اصل آواز",
+      soundPreviewTitle: "آواز کے ساتھ پریویو",
+      soundAttached: "آواز شامل ہو گئی",
+      tapToListen: "پوسٹ کرنے سے پہلے آواز سن کر تصدیق کریں",
+      repostToMyStatus: "میرے اسٹیٹس میں شیئر کریں",
+      repostSub: "براہ راست اپنے 24 گھنٹے کے اسٹیٹس پر لگائیں",
+      repostedSuccess: "میرے اسٹیٹس میں شیئر ہو گیا!",
+      repostedBadge: "ری پوسٹ",
+      sendToFriendsTitle: "دوستوں کو بھیجیں",
+      noMyStatusYet: "آپ کا ابھی کوئی اسٹیٹس نہیں ہے۔",
+      noFriendStatusYet: "ابھی دوستوں کا کوئی اسٹیٹس نہیں ہے۔",
+      musicDiscAria: "آواز کی تفصیل",
     },
     callModal: {
       calling: "SUR کال جاری ہے...",
@@ -3284,6 +3404,30 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       pauseLabel: "रोकें",
       previewLabel: "पूर्वावलोकन",
       sendAria: "भेजें",
+      fontBold: "मोटा",
+      fontThin: "पतला",
+      fontHandwriting: "हैंडराइटिंग",
+      videoShortLabel: "वीडियो",
+      pickPhotoOrVideo: "गैलरी से फ़ोटो या वीडियो चुनें",
+      viewsCountLabel: "व्यूज़",
+      viewedByTitle: "किसने देखा",
+      noViewsYet: "अभी किसी ने नहीं देखा",
+      seenOnly: "देखा",
+      sentStickerLabel: "स्टिकर भेजा",
+      repliedLabel: "जवाब दिया",
+      useThisSound: "Use This Sound",
+      originalSound: "ओरिजिनल साउंड",
+      soundPreviewTitle: "साउंड के साथ प्रीव्यू",
+      soundAttached: "साउंड जुड़ गया",
+      tapToListen: "पोस्ट करने से पहले साउंड सुनकर जांच लें",
+      repostToMyStatus: "मेरे स्टेटस में शेयर करें",
+      repostSub: "सीधे अपने 24 घंटे के स्टेटस पर रीपोस्ट करें",
+      repostedSuccess: "मेरे स्टेटस में शेयर हो गया!",
+      repostedBadge: "रीपोस्ट",
+      sendToFriendsTitle: "दोस्तों को भेजें",
+      noMyStatusYet: "आपका अभी कोई स्टेटस नहीं है।",
+      noFriendStatusYet: "अभी दोस्तों का कोई स्टेटस नहीं है।",
+      musicDiscAria: "साउंड विवरण",
     },
     callModal: {
       calling: "SUR कॉल जारी है...",
@@ -3899,6 +4043,30 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       pauseLabel: "Pausar",
       previewLabel: "Vista previa",
       sendAria: "Enviar",
+      fontBold: "Negrita",
+      fontThin: "Fina",
+      fontHandwriting: "Manuscrita",
+      videoShortLabel: "Vídeo",
+      pickPhotoOrVideo: "Elegir foto o vídeo de la galería",
+      viewsCountLabel: "vistas",
+      viewedByTitle: "Visto por",
+      noViewsYet: "Aún sin vistas",
+      seenOnly: "Visto",
+      sentStickerLabel: "Envió sticker",
+      repliedLabel: "Respondió",
+      useThisSound: "Use This Sound",
+      originalSound: "Sonido original",
+      soundPreviewTitle: "Vista previa con sonido",
+      soundAttached: "Sonido añadido",
+      tapToListen: "Escucha el sonido antes de publicar",
+      repostToMyStatus: "Compartir en Mi estado",
+      repostSub: "Republicar directamente en tu estado de 24h",
+      repostedSuccess: "¡Compartido en Mi estado!",
+      repostedBadge: "Republicado",
+      sendToFriendsTitle: "Enviar a amigos",
+      noMyStatusYet: "Aún no tienes un estado activo.",
+      noFriendStatusYet: "No hay estados de amigos ahora.",
+      musicDiscAria: "Detalles del sonido",
     },
     callModal: {
       calling: "Llamando en SUR...",

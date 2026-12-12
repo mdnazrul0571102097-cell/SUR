@@ -207,7 +207,20 @@ export interface ContactItem {
 
 export type StatusType = "text" | "image" | "video" | "voice";
 export type StatusPrivacy = "friends" | "public";
-export type StatusBgStyle = "ocean" | "sunset" | "emerald" | "midnight" | "violet";
+export type StatusFontStyle = "bold" | "thin" | "handwriting";
+export type StatusBgStyle =
+  | "ocean"
+  | "sunset"
+  | "emerald"
+  | "midnight"
+  | "violet"
+  | "sur_blue"
+  | "white"
+  | "black"
+  | "coral"
+  | "soft_peach"
+  | "soft_lavender"
+  | "soft_mint";
 
 export interface StatusPost {
   id: string;
@@ -218,12 +231,14 @@ export interface StatusPost {
   text: string;
   mood?: string;
   bgStyle?: StatusBgStyle;
+  fontStyle?: StatusFontStyle;
   mediaUrl?: string;
   mediaBase64?: string;
   mediaMimeType?: string;
   audioUrl?: string;
   audioBase64?: string;
   audioMimeType?: string;
+  repostedFrom?: string;
   durationSec?: number;
   sizeBytes?: number;
   privacy: StatusPrivacy;

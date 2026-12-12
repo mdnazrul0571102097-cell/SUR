@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { MessageSquare, Camera, Search } from "lucide-react";
 import type { LanguageCode, TabKey } from "../types/chat";
 import { TRANSLATIONS } from "../i18n/translations";
@@ -10,7 +11,7 @@ interface BottomNavProps {
   desktopInline?: boolean;
 }
 
-export function BottomNav({
+export const BottomNav = memo(function BottomNav({
   activeTab,
   unreadTotal,
   language,
@@ -71,4 +72,4 @@ export function BottomNav({
       })}
     </nav>
   );
-}
+});
