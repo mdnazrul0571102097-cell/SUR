@@ -8,6 +8,18 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 @CapacitorPlugin(name = "SurBack")
 public class SurBackPlugin extends Plugin {
+    private static volatile boolean callActive = false;
+
+    public static boolean isCallActive() {
+        return callActive;
+    }
+
+    @PluginMethod
+    public void setCallActive(PluginCall call) {
+        callActive = Boolean.TRUE.equals(call.getBoolean("active", false));
+        call.resolve();
+    }
+
     @PluginMethod
     public void exitApp(PluginCall call) {
         if (getActivity() != null) {

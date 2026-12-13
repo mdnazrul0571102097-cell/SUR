@@ -15,6 +15,7 @@ import {
 import { playMessageSound, triggerVibration } from "./utils/sound";
 import { preloadCustomTones } from "./utils/customToneStore";
 import { preloadCustomWallpaper } from "./utils/customWallpaperStore";
+import { GROUP_PHOTO_CHANGED_EVENT } from "./utils/groupPhotoStore";
 import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import { isQuietHoursActive } from "./utils/quietHours";
 import {
@@ -118,6 +119,7 @@ export default function App() {
   const [callState, setCallState] = useState<{
     peer: User;
     callType: "audio" | "video";
+    direction?: "outgoing" | "incoming";
   } | null>(null);
   const [showExitToast, setShowExitToast] = useState(false);
   const [isAppLocked, setIsAppLocked] = useState(() => {
@@ -140,6 +142,77 @@ export default function App() {
   activePeerIdRef.current = activePeerId;
   const hiddenAtRef = useRef<number | null>(null);
   const viewingHiddenChatRef = useRef(false);
+  const callStateRef = useRef(callState);
+  callStateRef.current = callState;
+  const isAppLockedRef = useRef(isAppLocked);
+  isAppLockedRef.current = isAppLocked;
+
+  const startOutgoingCall = useCallback((peer: User, callType: "audio" | "video" = "audio") => {
+    setCallState({ peer, callType, direction: "outgoing" });
+    if (typeof BroadcastChannel !== "undefined" && sessionRef.current?.user) {
+      try {
+        const ch = new BroadcastChannel("sur_call_signal_v1");
+        ch.postMessage({
+          type: "call:start",
+          caller: sessionRef.current.user,
+          calleeId: peer.id,
+          callType,
+        });
+        ch.close();
+      } catch {
+        // Ignore BroadcastChannel errors in restricted webviews
+      }
+    }
+  }, []);
+
+  // Listen for incoming SUR Audio/Video calls (BroadcastChannel across tabs + CustomEvent hook)
+  useEffect(() => {
+    const triggerIncomingCall = (caller: User | undefined, callType: "audio" | "video") => {
+      const currentSession = sessionRef.current;
+      if (!currentSession || !caller?.id || caller.id === currentSession.user.id) return;
+      if (isAppLockedRef.current || callStateRef.current) return;
+      const hiddenIds = new Set(prefsRef.current?.hiddenConversationIds || []);
+      if (hiddenIds.has(caller.id)) return;
+      setCallState({ peer: caller, callType, direction: "incoming" });
+    };
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel("sur_call_signal_v1");
+        channel.onmessage = (ev) => {
+          const data = ev.data as {
+            type?: string;
+            caller?: User;
+            calleeId?: string;
+            callType?: "audio" | "video";
+          } | null;
+          if (!data || data.type !== "call:start" || !data.caller) return;
+          const myId = sessionRef.current?.user.id;
+          if (data.calleeId && myId && data.calleeId !== myId) return;
+          triggerIncomingCall(data.caller, data.callType === "video" ? "video" : "audio");
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    const handleIncomingEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ peer?: User; callType?: "audio" | "video" }>).detail;
+      if (!detail?.peer) return;
+      triggerIncomingCall(detail.peer, detail.callType === "video" ? "video" : "audio");
+    };
+    window.addEventListener("sur:incoming-call", handleIncomingEvent);
+
+    return () => {
+      window.removeEventListener("sur:incoming-call", handleIncomingEvent);
+      try {
+        channel?.close();
+      } catch {
+        // Ignore
+      }
+    };
+  }, []);
 
   useEffect(() => {
     ensureGlobalBackListener();
@@ -373,6 +446,18 @@ export default function App() {
       // Retain cached list on weak network
     }
   }, []);
+
+  useEffect(() => {
+    const handleGroupPhotoChanged = () => {
+      const tok = sessionRef.current?.token;
+      if (tok) {
+        void loadContacts(tok);
+      }
+    };
+    window.addEventListener(GROUP_PHOTO_CHANGED_EVENT, handleGroupPhotoChanged);
+    return () =>
+      window.removeEventListener(GROUP_PHOTO_CHANGED_EVENT, handleGroupPhotoChanged);
+  }, [loadContacts]);
 
   const loadMessagesForPeer = useCallback(
     async (token: string, peerId: string) => {
@@ -853,7 +938,7 @@ export default function App() {
               onHiddenFolderOpenChange={handleHiddenFolderOpenChange}
               language={language}
               onSelectChat={handleOpenChat}
-              onStartCall={(peer) => setCallState({ peer, callType: "audio" })}
+              onStartCall={(peer) => startOutgoingCall(peer, "audio")}
               onOpenPlusMenu={() => setPlusMenuOpen(true)}
               onUserUpdated={handleUserUpdated}
               onDeleteChat={handleDeleteChatFromList}
@@ -882,7 +967,7 @@ export default function App() {
                 hiddenIds={session.user.preferences?.hiddenConversationIds}
                 language={language}
                 onSelectChat={handleOpenChat}
-                onStartCall={(peer) => setCallState({ peer, callType: "audio" })}
+                onStartCall={(peer) => startOutgoingCall(peer, "audio")}
                 onRefreshContacts={() => loadContacts(session.token)}
                 onBackToChats={() => setActiveTab("chats")}
               />
@@ -936,7 +1021,7 @@ export default function App() {
               autoTranslateIncoming={session.user.preferences?.autoTranslateIncoming}
               onBack={() => setActivePeerId(null)}
               onStartCall={(peer, callType = "audio") =>
-                setCallState({ peer, callType })
+                startOutgoingCall(peer, callType)
               }
               onQueueMessage={handleQueueMessage}
               onMessageSent={handleMessageSent}
@@ -1050,6 +1135,7 @@ export default function App() {
           <VoiceCallModal
             peer={callState.peer}
             callType={callState.callType}
+            direction={callState.direction ?? "outgoing"}
             language={language}
             lowDataMode={lowDataMode}
             callSoundEnabled={
@@ -1063,6 +1149,27 @@ export default function App() {
               !isQuietHoursActive(session.user.preferences) &&
               !(callState.peer.id && hiddenSet.has(callState.peer.id))
             }
+            onDeclineWithMessage={async (text) => {
+              const currentCall = callState;
+              if (!currentCall || !text.trim() || currentCall.peer.id.startsWith("grp_")) {
+                return;
+              }
+              try {
+                const saved = await dbService.sendTextMessage(
+                  session.token,
+                  currentCall.peer.id,
+                  text.trim()
+                );
+                handleMessageSent(saved);
+              } catch {
+                // Ignore if network offline
+              }
+            }}
+            onOpenPeerChat={() => {
+              if (callState?.peer?.id) {
+                handleOpenChat(callState.peer.id);
+              }
+            }}
             onClose={async (endedAsMissed) => {
               const currentCall = callState;
               setCallState(null);

@@ -1,224 +1,1973 @@
-import { useEffect, useRef, useState } from "react";
-import { Mic, MicOff, PhoneOff, Video, VideoOff, Volume2, Wifi } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Bluetooth,
+  Maximize2,
+  MessageCircle,
+  Mic,
+  MicOff,
+  Minimize2,
+  Phone,
+  PhoneOff,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Smartphone,
+  Video,
+  VideoOff,
+  Volume2,
+  X,
+} from "lucide-react";
 import { Avatar } from "./Avatar";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useBackHandler } from "../utils/backNavigation";
 import { CALL_RING_TIMEOUT_SEC, startCallRingback } from "../utils/sound";
+import {
+  buildAdaptiveVideoConstraints,
+  buildCleanAudioConstraints,
+  enhanceVoiceStreamClarity,
+  isWeakNetworkConnection,
+  subscribeNetworkQuality,
+} from "../utils/audioClarity";
 import type { CallRingtoneId, LanguageCode, User } from "../types/chat";
+
+export type CallDirection = "outgoing" | "incoming";
+export type CallPhase = "incoming" | "outgoing" | "active";
+export type BeautyFilterId = "natural" | "bright" | "smooth" | "warm_glow";
+export type AudioOutputMode = "earpiece" | "speaker" | "bluetooth";
+
+interface AudioDeviceOption {
+  deviceId: string;
+  label: string;
+  isBluetooth: boolean;
+}
 
 interface VoiceCallModalProps {
   peer: User | null;
   callType?: "audio" | "video";
+  direction?: CallDirection;
   language: LanguageCode;
   lowDataMode: boolean;
   callSoundEnabled?: boolean;
   callRingtone?: CallRingtoneId;
   vibrationEnabled?: boolean;
   onClose: (endedAsMissed?: boolean) => void;
+  onDeclineWithMessage?: (text: string) => void | Promise<void>;
+  onOpenPeerChat?: () => void;
+}
+
+const DEMO_AUTO_ANSWER_IDS = new Set([
+  "user_tariq_bd",
+  "user_khalid_sa",
+  "user_priya_in",
+  "user_omar_ae",
+  "user_fatima_pk",
+]);
+
+const FILTER_STYLES: Record<
+  BeautyFilterId,
+  { cssFilter: string; overlayClass: string; swatchClass: string }
+> = {
+  natural: {
+    cssFilter: "none",
+    overlayClass: "",
+    swatchClass: "bg-gradient-to-br from-slate-200 to-slate-400",
+  },
+  bright: {
+    cssFilter: "brightness(1.16) contrast(1.03) saturate(1.05)",
+    overlayClass: "bg-white/10 mix-blend-soft-light",
+    swatchClass: "bg-gradient-to-br from-white via-sky-100 to-blue-200",
+  },
+  smooth: {
+    cssFilter: "brightness(1.08) contrast(0.94) saturate(1.04) blur(0.45px)",
+    overlayClass: "bg-rose-50/12 mix-blend-soft-light",
+    swatchClass: "bg-gradient-to-br from-rose-100 via-pink-100 to-amber-100",
+  },
+  warm_glow: {
+    cssFilter: "brightness(1.10) contrast(1.02) saturate(1.15) sepia(0.14)",
+    overlayClass: "bg-amber-200/14 mix-blend-soft-light",
+    swatchClass: "bg-gradient-to-br from-amber-200 via-orange-200 to-rose-200",
+  },
+};
+
+function notifyNativeCallActive(active: boolean): void {
+  try {
+    const cap = (
+      window as unknown as {
+        Capacitor?: {
+          Plugins?: {
+            SurBack?: {
+              setCallActive?: (opts: { active: boolean }) => Promise<void> | void;
+            };
+          };
+        };
+      }
+    ).Capacitor;
+    cap?.Plugins?.SurBack?.setCallActive?.({ active });
+  } catch {
+    // Ignore outside Android Capacitor
+  }
+}
+
+function formatCallDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins < 10 ? "0" : ""}${mins}:${secs < 10 ? "0" : ""}${secs}`;
 }
 
 export function VoiceCallModal({
   peer,
   callType = "audio",
+  direction = "outgoing",
   language,
   lowDataMode,
   callSoundEnabled = true,
   callRingtone = "sur_chime",
   vibrationEnabled = true,
   onClose,
+  onDeclineWithMessage,
+  onOpenPeerChat,
 }: VoiceCallModalProps) {
   const t = TRANSLATIONS[language];
+  const [phase, setPhase] = useState<CallPhase>(
+    direction === "incoming" ? "incoming" : "outgoing"
+  );
   const [muted, setMuted] = useState(false);
-  const [speaker, setSpeaker] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
+  const [beautyFilter, setBeautyFilter] = useState<BeautyFilterId>("natural");
+  const [filterTrayOpen, setFilterTrayOpen] = useState(false);
+  const [audioOutput, setAudioOutput] = useState<AudioOutputMode>(
+    callType === "video" ? "speaker" : "earpiece"
+  );
+  const [audioDevices, setAudioDevices] = useState<AudioDeviceOption[]>([]);
+  const [selectedSinkId, setSelectedSinkId] = useState<string>("");
+  const [audioSheetOpen, setAudioSheetOpen] = useState(false);
+  const [quickReplyOpen, setQuickReplyOpen] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const [swappedVideo, setSwappedVideo] = useState(false);
+  const [ringElapsed, setRingElapsed] = useState(0);
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [hasLiveVideo, setHasLiveVideo] = useState(false);
+  const [permissionNotice, setPermissionNotice] = useState<string>("");
 
-  useEffect(() => {
-    if (!peer) {
-      setElapsed(0);
-      setCameraOff(false);
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((tr) => tr.stop());
-        streamRef.current = null;
-      }
-      return;
-    }
-
-    const timer = setInterval(() => {
-      setElapsed((prev) => prev + 1);
-    }, 1000);
-
-    let active = true;
-    if (callType === "video" && navigator.mediaDevices?.getUserMedia) {
-      navigator.mediaDevices
-        .getUserMedia({ video: true, audio: false })
-        .then((stream) => {
-          if (!active) {
-            stream.getTracks().forEach((tr) => tr.stop());
-            return;
-          }
-          streamRef.current = stream;
-          if (videoRef.current) {
-            videoRef.current.srcObject = stream;
-            videoRef.current.play().catch(() => {});
-          }
-        })
-        .catch(() => {
-          // Graceful fallback to avatar view when camera unavailable
-        });
-    }
-
-    return () => {
-      active = false;
-      clearInterval(timer);
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((tr) => tr.stop());
-        streamRef.current = null;
-      }
+  // Draggable floating PiP window position
+  const [pipPos, setPipPos] = useState<{ x: number; y: number }>(() => {
+    if (typeof window === "undefined") return { x: 16, y: 88 };
+    return {
+      x: Math.max(12, window.innerWidth - 164),
+      y: 84,
     };
-  }, [peer, callType]);
+  });
+  const pipDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
 
-  // Play configured SUR ringtone & vibration with international pauses for up to 30 seconds
-  useEffect(() => {
-    if (!peer || elapsed >= CALL_RING_TIMEOUT_SEC) return;
-    if (!callSoundEnabled && !vibrationEnabled) return;
-    return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
-  }, [peer, elapsed >= CALL_RING_TIMEOUT_SEC, callRingtone, callSoundEnabled, vibrationEnabled]);
+  // Draggable in-call corner self-view offset
+  const [selfCorner, setSelfCorner] = useState<"tr" | "tl" | "br" | "bl">("tr");
 
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const audioCleanupRef = useRef<(() => void) | null>(null);
+  const mainSelfVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cornerSelfVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipSelfVideoRef = useRef<HTMLVideoElement | null>(null);
+  const audioSinkElRef = useRef<HTMLAudioElement | null>(null);
+  const mountedRef = useRef(true);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // Automatically end unanswered call after 30 seconds (international standard)
-  useEffect(() => {
-    if (!peer || elapsed < CALL_RING_TIMEOUT_SEC) return;
-    onCloseRef.current(true);
-  }, [peer, elapsed]);
+  const isVideo = callType === "video";
+  const bluetoothDevices = useMemo(
+    () => audioDevices.filter((d) => d.isBluetooth),
+    [audioDevices]
+  );
 
-  useBackHandler(Boolean(peer), () => onClose(true), 70);
+  const filterOptions = useMemo(
+    () => [
+      { id: "natural" as BeautyFilterId, label: t.callModal.filterNatural },
+      { id: "bright" as BeautyFilterId, label: t.callModal.filterBright },
+      { id: "smooth" as BeautyFilterId, label: t.callModal.filterSmooth },
+      { id: "warm_glow" as BeautyFilterId, label: t.callModal.filterWarmGlow },
+    ],
+    [t.callModal]
+  );
+
+  const quickReplies = useMemo(
+    () => [
+      t.callModal.quickReply1,
+      t.callModal.quickReply2,
+      t.callModal.quickReply3,
+      t.callModal.quickReply4,
+    ],
+    [t.callModal]
+  );
+
+  const attachLocalStreamToVideos = useCallback((stream: MediaStream | null) => {
+    const targets = [
+      mainSelfVideoRef.current,
+      cornerSelfVideoRef.current,
+      pipSelfVideoRef.current,
+    ];
+    for (const el of targets) {
+      if (!el) continue;
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      if (stream) {
+        el.play().catch(() => {});
+      }
+    }
+  }, []);
+
+  const stopAllMediaResources = useCallback(() => {
+    if (audioCleanupRef.current) {
+      try {
+        audioCleanupRef.current();
+      } catch {
+        // Ignore cleanup errors
+      }
+      audioCleanupRef.current = null;
+    }
+    const stream = localStreamRef.current;
+    if (stream) {
+      stream.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      });
+      localStreamRef.current = null;
+    }
+    attachLocalStreamToVideos(null);
+    setHasLiveVideo(false);
+    if (typeof document !== "undefined" && document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+    notifyNativeCallActive(false);
+  }, [attachLocalStreamToVideos]);
+
+  const refreshAudioOutputs = useCallback(async () => {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.enumerateDevices
+    ) {
+      return;
+    }
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      const outputs: AudioDeviceOption[] = list
+        .filter((d) => d.kind === "audiooutput")
+        .map((d, idx) => {
+          const label = d.label || `Audio ${idx + 1}`;
+          const isBluetooth = /bluetooth|airpods|buds|headset|earbuds|hands-free|bt/i.test(
+            label
+          );
+          return {
+            deviceId: d.deviceId,
+            label,
+            isBluetooth,
+          };
+        });
+      if (!mountedRef.current) return;
+      setAudioDevices(outputs);
+      const bt = outputs.find((d) => d.isBluetooth);
+      if (bt && !selectedSinkId) {
+        setAudioOutput("bluetooth");
+        setSelectedSinkId(bt.deviceId);
+      }
+    } catch {
+      // Ignore enumerateDevices restrictions
+    }
+  }, [selectedSinkId]);
+
+  const applySinkId = useCallback(async (sinkId: string) => {
+    const el = audioSinkElRef.current as
+      | (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> })
+      | null;
+    if (!el || typeof el.setSinkId !== "function" || !sinkId) return;
+    try {
+      await el.setSinkId(sinkId);
+    } catch {
+      // Ignore browser sink routing restrictions
+    }
+  }, []);
+
+  const acquireMedia = useCallback(
+    async (opts: {
+      wantVideo: boolean;
+      facing: "user" | "environment";
+      wantAudio: boolean;
+    }) => {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices?.getUserMedia
+      ) {
+        setPermissionNotice(t.callModal.cameraUnavailable);
+        return;
+      }
+
+      setPermissionNotice("");
+
+      if (audioCleanupRef.current) {
+        try {
+          audioCleanupRef.current();
+        } catch {
+          // Ignore
+        }
+        audioCleanupRef.current = null;
+      }
+      const existing = localStreamRef.current;
+      if (existing) {
+        existing.getTracks().forEach((tr) => tr.stop());
+        localStreamRef.current = null;
+      }
+
+      const weakNet = isWeakNetworkConnection(lowDataMode);
+      const audioConstraint: boolean | MediaTrackConstraints = opts.wantAudio
+        ? buildCleanAudioConstraints(weakNet)
+        : false;
+
+      const fallbackAudioConstraint: boolean | MediaTrackConstraints = opts.wantAudio
+        ? {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          }
+        : false;
+
+      const videoConstraint: boolean | MediaTrackConstraints = opts.wantVideo
+        ? buildAdaptiveVideoConstraints(opts.facing, lowDataMode)
+        : false;
+
+      let rawStream: MediaStream | null = null;
+      try {
+        rawStream = await navigator.mediaDevices.getUserMedia({
+          video: videoConstraint,
+          audio: audioConstraint,
+        });
+      } catch (firstErr) {
+        // Fallback 1: relax facingMode/resolution while keeping noise-suppressed audio
+        if (opts.wantVideo) {
+          try {
+            rawStream = await navigator.mediaDevices.getUserMedia({
+              video: true,
+              audio: fallbackAudioConstraint,
+            });
+          } catch {
+            // Fallback 2: clear noise-suppressed audio-only if camera denied or missing
+            if (opts.wantAudio) {
+              try {
+                rawStream = await navigator.mediaDevices.getUserMedia({
+                  video: false,
+                  audio: fallbackAudioConstraint,
+                });
+                if (mountedRef.current) {
+                  setPermissionNotice(t.callModal.cameraUnavailable);
+                }
+              } catch {
+                try {
+                  rawStream = await navigator.mediaDevices.getUserMedia({
+                    video: false,
+                    audio: true,
+                  });
+                  if (mountedRef.current) {
+                    setPermissionNotice(t.callModal.cameraUnavailable);
+                  }
+                } catch {
+                  if (mountedRef.current) {
+                    const errName =
+                      firstErr instanceof DOMException ? firstErr.name : "";
+                    setPermissionNotice(
+                      errName === "NotAllowedError"
+                        ? t.callModal.permissionDenied
+                        : t.callModal.cameraUnavailable
+                    );
+                  }
+                  return;
+                }
+              }
+            } else {
+              if (mountedRef.current) {
+                const errName =
+                  firstErr instanceof DOMException ? firstErr.name : "";
+                setPermissionNotice(
+                  errName === "NotAllowedError"
+                    ? t.callModal.permissionDenied
+                    : t.callModal.cameraUnavailable
+                );
+              }
+              return;
+            }
+          }
+        } else {
+          // Audio-only call fallback: relax strict constraints before reporting permission error
+          try {
+            rawStream = await navigator.mediaDevices.getUserMedia({
+              video: false,
+              audio: fallbackAudioConstraint,
+            });
+          } catch {
+            try {
+              rawStream = await navigator.mediaDevices.getUserMedia({
+                video: false,
+                audio: true,
+              });
+            } catch {
+              if (mountedRef.current) {
+                setPermissionNotice(t.callModal.permissionDenied);
+              }
+              return;
+            }
+          }
+        }
+      }
+
+      if (!mountedRef.current) {
+        rawStream?.getTracks().forEach((tr) => tr.stop());
+        return;
+      }
+
+      if (rawStream) {
+        const enhanced = opts.wantAudio
+          ? enhanceVoiceStreamClarity(rawStream, weakNet)
+          : {
+              stream: rawStream,
+              cleanup: () => rawStream?.getTracks().forEach((tr) => tr.stop()),
+            };
+        audioCleanupRef.current = enhanced.cleanup;
+        const stream = enhanced.stream;
+
+        // Preserve current mute / cameraOff states on newly acquired stream
+        stream.getAudioTracks().forEach((tr) => {
+          tr.enabled = !muted;
+        });
+        stream.getVideoTracks().forEach((tr) => {
+          tr.enabled = !cameraOff;
+        });
+        localStreamRef.current = stream;
+        const videoTracks = stream.getVideoTracks();
+        setHasLiveVideo(videoTracks.length > 0 && videoTracks[0].readyState === "live");
+        attachLocalStreamToVideos(stream);
+        void refreshAudioOutputs();
+      }
+    },
+    [
+      attachLocalStreamToVideos,
+      cameraOff,
+      lowDataMode,
+      muted,
+      refreshAudioOutputs,
+      t.callModal.cameraUnavailable,
+      t.callModal.permissionDenied,
+    ]
+  );
+
+  // Dynamically adapt video call bandwidth when mobile network weakens so voice never drops
+  useEffect(() => {
+    if (!peer || !isVideo) return;
+    return subscribeNetworkQuality(() => {
+      const stream = localStreamRef.current;
+      const videoTrack = stream?.getVideoTracks()?.[0];
+      if (!videoTrack || typeof videoTrack.applyConstraints !== "function") return;
+      videoTrack
+        .applyConstraints(buildAdaptiveVideoConstraints(facingMode, lowDataMode))
+        .catch(() => {});
+    });
+  }, [peer, isVideo, facingMode, lowDataMode]);
+
+  // Reset and initialize media when a call starts
+  useEffect(() => {
+    mountedRef.current = true;
+    if (!peer) {
+      stopAllMediaResources();
+      return;
+    }
+
+    const initialPhase: CallPhase =
+      direction === "incoming" ? "incoming" : "outgoing";
+    setPhase(initialPhase);
+    setMuted(false);
+    setCameraOff(false);
+    setFacingMode("user");
+    setBeautyFilter("natural");
+    setFilterTrayOpen(false);
+    setAudioSheetOpen(false);
+    setQuickReplyOpen(false);
+    setMinimized(false);
+    setSwappedVideo(false);
+    setRingElapsed(0);
+    setCallSeconds(0);
+    setPermissionNotice("");
+    setAudioOutput(callType === "video" ? "speaker" : "earpiece");
+    notifyNativeCallActive(true);
+
+    // Camera ON immediately for BOTH Incoming Video Call (self-preview before Accept)
+    // and Outgoing Video Call (self-preview while ringing). Audio-only for Audio Call.
+    void acquireMedia({
+      wantVideo: callType === "video",
+      facing: "user",
+      wantAudio: initialPhase !== "incoming",
+    });
+
+    const handleDeviceChange = () => {
+      void refreshAudioOutputs();
+    };
+    navigator.mediaDevices?.addEventListener?.("devicechange", handleDeviceChange);
+
+    return () => {
+      mountedRef.current = false;
+      navigator.mediaDevices?.removeEventListener?.(
+        "devicechange",
+        handleDeviceChange
+      );
+      stopAllMediaResources();
+    };
+    // Intentionally keyed on peer.id, callType, direction so a new call resets cleanly
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [peer?.id, callType, direction]);
+
+  // Re-attach live MediaStream whenever layout swaps between full-screen, corner PiP, or minimized PiP
+  useEffect(() => {
+    if (localStreamRef.current) {
+      attachLocalStreamToVideos(localStreamRef.current);
+    }
+  }, [phase, minimized, swappedVideo, cameraOff, hasLiveVideo, attachLocalStreamToVideos]);
+
+  // Sync Mute state directly to live microphone tracks
+  useEffect(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    stream.getAudioTracks().forEach((tr) => {
+      tr.enabled = !muted;
+    });
+  }, [muted]);
+
+  // Sync Camera Off state directly to live video tracks
+  useEffect(() => {
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    stream.getVideoTracks().forEach((tr) => {
+      tr.enabled = !cameraOff;
+    });
+  }, [cameraOff]);
+
+  // Ringing timer & 30-second unanswered timeout
+  useEffect(() => {
+    if (!peer || phase === "active") return;
+    const timer = window.setInterval(() => {
+      setRingElapsed((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [peer, phase]);
+
+  // Auto-connect demo/online contacts on Outgoing call so Active Call UI works seamlessly
+  useEffect(() => {
+    if (!peer || phase !== "outgoing") return;
+    if (!DEMO_AUTO_ANSWER_IDS.has(peer.id) && !peer.online) return;
+    const connectTimer = window.setTimeout(() => {
+      setPhase("active");
+    }, 2600);
+    return () => window.clearTimeout(connectTimer);
+  }, [peer, phase]);
+
+  // Active call duration timer (MM:SS)
+  useEffect(() => {
+    if (!peer || phase !== "active") return;
+    const timer = window.setInterval(() => {
+      setCallSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [peer, phase]);
+
+  // Play SUR ringtone & vibration ONLY while ringing (incoming or outgoing)
+  useEffect(() => {
+    if (!peer || phase === "active" || ringElapsed >= CALL_RING_TIMEOUT_SEC) {
+      return;
+    }
+    if (!callSoundEnabled && !vibrationEnabled) return;
+    return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
+  }, [
+    peer,
+    phase,
+    ringElapsed >= CALL_RING_TIMEOUT_SEC,
+    callRingtone,
+    callSoundEnabled,
+    vibrationEnabled,
+  ]);
+
+  // Auto-end unanswered call after 30 seconds
+  useEffect(() => {
+    if (!peer || phase === "active" || ringElapsed < CALL_RING_TIMEOUT_SEC) return;
+    stopAllMediaResources();
+    onCloseRef.current(true);
+  }, [peer, phase, ringElapsed, stopAllMediaResources]);
+
+  // Auto-minimize into floating PiP when user presses Home / switches away from app
+  useEffect(() => {
+    if (!peer || phase === "incoming") return;
+    const handleVisibility = () => {
+      if (document.hidden) {
+        setMinimized(true);
+        const videoEl =
+          cornerSelfVideoRef.current || mainSelfVideoRef.current || pipSelfVideoRef.current;
+        if (
+          isVideo &&
+          videoEl &&
+          !cameraOff &&
+          document.pictureInPictureEnabled &&
+          !document.pictureInPictureElement &&
+          typeof videoEl.requestPictureInPicture === "function"
+        ) {
+          videoEl.requestPictureInPicture().catch(() => {});
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [peer, phase, isVideo, cameraOff]);
+
+  // Listen for cross-tab remote call accept/end signals
+  useEffect(() => {
+    if (!peer || typeof BroadcastChannel === "undefined") return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel("sur_call_signal_v1");
+      channel.onmessage = (ev) => {
+        const data = ev.data as { type?: string; peerId?: string } | null;
+        if (!data) return;
+        if (data.type === "call:accept" && phase === "outgoing") {
+          setPhase("active");
+        } else if (data.type === "call:end") {
+          stopAllMediaResources();
+          onCloseRef.current(false);
+        }
+      };
+    } catch {
+      channel = null;
+    }
+    return () => {
+      try {
+        channel?.close();
+      } catch {
+        // Ignore
+      }
+    };
+  }, [peer, phase, stopAllMediaResources]);
+
+  const broadcastSignal = useCallback((type: "call:accept" | "call:end") => {
+    if (typeof BroadcastChannel === "undefined") return;
+    try {
+      const ch = new BroadcastChannel("sur_call_signal_v1");
+      ch.postMessage({ type, peerId: peer?.id });
+      ch.close();
+    } catch {
+      // Ignore
+    }
+  }, [peer?.id]);
+
+  const handleEndCall = useCallback(() => {
+    const wasMissed = phase !== "active";
+    broadcastSignal("call:end");
+    stopAllMediaResources();
+    onClose(wasMissed);
+  }, [broadcastSignal, onClose, phase, stopAllMediaResources]);
+
+  const handleAcceptCall = useCallback(async () => {
+    setQuickReplyOpen(false);
+    setPhase("active");
+    broadcastSignal("call:accept");
+    // Ensure microphone is live alongside camera upon accepting
+    const stream = localStreamRef.current;
+    const hasAudio = Boolean(stream && stream.getAudioTracks().length > 0);
+    if (!hasAudio) {
+      await acquireMedia({
+        wantVideo: isVideo && !cameraOff,
+        facing: facingMode,
+        wantAudio: true,
+      });
+    }
+  }, [acquireMedia, broadcastSignal, cameraOff, facingMode, isVideo]);
+
+  const handleFlipCamera = useCallback(async () => {
+    if (!isVideo) return;
+    const nextFacing = facingMode === "user" ? "environment" : "user";
+    setFacingMode(nextFacing);
+    setCameraOff(false);
+    await acquireMedia({
+      wantVideo: true,
+      facing: nextFacing,
+      wantAudio: phase !== "incoming",
+    });
+  }, [acquireMedia, facingMode, isVideo, phase]);
+
+  const handleToggleCameraOff = useCallback(async () => {
+    if (!isVideo) return;
+    if (cameraOff) {
+      setCameraOff(false);
+      if (!localStreamRef.current || localStreamRef.current.getVideoTracks().length === 0) {
+        await acquireMedia({
+          wantVideo: true,
+          facing: facingMode,
+          wantAudio: phase !== "incoming",
+        });
+      }
+    } else {
+      setCameraOff(true);
+    }
+  }, [acquireMedia, cameraOff, facingMode, isVideo, phase]);
+
+  const handleSelectAudioOutput = useCallback(
+    (mode: AudioOutputMode, deviceId?: string) => {
+      setAudioOutput(mode);
+      if (deviceId) {
+        setSelectedSinkId(deviceId);
+        void applySinkId(deviceId);
+      }
+      setAudioSheetOpen(false);
+    },
+    [applySinkId]
+  );
+
+  const handleQuickReplySelect = useCallback(
+    async (text: string) => {
+      setQuickReplyOpen(false);
+      broadcastSignal("call:end");
+      stopAllMediaResources();
+      if (onDeclineWithMessage) {
+        await onDeclineWithMessage(text);
+      }
+      onClose(false);
+    },
+    [broadcastSignal, onClose, onDeclineWithMessage, stopAllMediaResources]
+  );
+
+  const handleOpenChatFromIncoming = useCallback(() => {
+    setQuickReplyOpen(false);
+    broadcastSignal("call:end");
+    stopAllMediaResources();
+    onClose(false);
+    onOpenPeerChat?.();
+  }, [broadcastSignal, onClose, onOpenPeerChat, stopAllMediaResources]);
+
+  // Android Back button: minimize during active call, or close sheets / decline while ringing
+  useBackHandler(
+    Boolean(peer) && !minimized,
+    () => {
+      if (quickReplyOpen) {
+        setQuickReplyOpen(false);
+        return;
+      }
+      if (filterTrayOpen) {
+        setFilterTrayOpen(false);
+        return;
+      }
+      if (audioSheetOpen) {
+        setAudioSheetOpen(false);
+        return;
+      }
+      if (phase === "active") {
+        setMinimized(true);
+        return;
+      }
+      handleEndCall();
+    },
+    70
+  );
+
+  // Floating PiP drag handlers
+  const handlePipPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    pipDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: pipPos.x,
+      originY: pipPos.y,
+      moved: false,
+    };
+  };
+
+  const handlePipPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = pipDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      drag.moved = true;
+    }
+    const width = isVideo ? 148 : 204;
+    const height = isVideo ? 214 : 94;
+    const maxX = Math.max(12, window.innerWidth - width - 12);
+    const maxY = Math.max(12, window.innerHeight - height - 12);
+    setPipPos({
+      x: Math.min(maxX, Math.max(12, drag.originX + dx)),
+      y: Math.min(maxY, Math.max(12, drag.originY + dy)),
+    });
+  };
+
+  const handlePipPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = pipDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    pipDragRef.current = null;
+    if (!drag.moved) {
+      setMinimized(false);
+    }
+  };
 
   if (!peer) return null;
 
-  const mins = Math.floor(elapsed / 60);
-  const secs = elapsed % 60;
-  const formatted = `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+  const activeFilterStyle = FILTER_STYLES[beautyFilter];
+  const mirrorClass = facingMode === "user" ? "-scale-x-100" : "";
+  const formattedTimer = formatCallDuration(callSeconds);
 
-  const handleEndCall = () => {
-    onClose(true);
+  const cornerPositionClass =
+    selfCorner === "tr"
+      ? "top-24 end-4"
+      : selfCorner === "tl"
+        ? "top-24 start-4"
+        : selfCorner === "br"
+          ? "bottom-32 end-4"
+          : "bottom-32 start-4";
+
+  const cycleSelfCorner = () => {
+    setSelfCorner((prev) =>
+      prev === "tr" ? "br" : prev === "br" ? "bl" : prev === "bl" ? "tl" : "tr"
+    );
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-[linear-gradient(180deg,#1268C4_0%,#167BE0_52%,#167BE0_100%)] text-white flex flex-col items-center justify-between px-6 py-10 pt-safe pb-safe overflow-hidden">
-      {/* Live Self-Camera Backdrop for Video Calls */}
-      {callType === "video" && !cameraOff && (
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className="absolute inset-0 w-full h-full object-cover opacity-35 pointer-events-none"
-        />
-      )}
-
-      <div className="relative z-10 text-center space-y-2 pt-4">
-        <p className="text-xs font-medium text-blue-100 inline-flex items-center gap-1.5 bg-black/15 px-3 py-1 rounded-full">
-          <Wifi className="w-3.5 h-3.5" />
-          <span>
-            {callType === "video"
-              ? t.callModal.videoCalling
-              : lowDataMode
-                ? t.callModal.lowBandwidthAudio
-                : t.callModal.calling}
-          </span>
-        </p>
-        <p className="text-sm font-medium text-blue-100 tabular-nums" dir="ltr">
-          {peer.phone}
-        </p>
-      </div>
-
-      <div className="relative z-10 flex flex-col items-center gap-4 text-center">
-        <div className="p-1.5 rounded-full bg-white/15">
-          <Avatar name={peer.name} src={peer.avatar} size="xl" />
-        </div>
-        <div>
-          <h2 className="font-display font-bold text-2xl text-white">
-            {peer.name}
-          </h2>
-          <p className="text-sm text-blue-100 mt-1 tabular-nums">
-            {callType === "video"
-              ? t.callModal.videoCalling
-              : t.callModal.calling}{" "}
-            · {formatted}
-          </p>
-        </div>
-      </div>
-
-      <div className="relative z-10 w-full max-w-sm flex items-center justify-around pb-4">
-        <button
-          type="button"
-          onClick={() => setMuted((v) => !v)}
-          className={`flex flex-col items-center gap-1.5 min-w-[58px] ${
-            muted ? "text-white" : "text-blue-100"
+  // =========================================================================
+  // 1. MINIMIZED FLOATING PICTURE-IN-PICTURE (PiP) WINDOW (Audio & Video)
+  // =========================================================================
+  if (minimized) {
+    return (
+      <>
+        <audio ref={audioSinkElRef} className="hidden" />
+        <div
+          style={{
+            transform: `translate3d(${pipPos.x}px, ${pipPos.y}px, 0)`,
+          }}
+          onPointerDown={handlePipPointerDown}
+          onPointerMove={handlePipPointerMove}
+          onPointerUp={handlePipPointerUp}
+          className={`fixed top-0 left-0 z-50 touch-none select-none shadow-[0_14px_38px_rgba(15,23,42,0.42)] border border-white/25 overflow-hidden transition-shadow ${
+            isVideo
+              ? "w-[148px] h-[214px] rounded-2xl bg-slate-950 text-white"
+              : "w-[208px] rounded-2xl bg-[linear-gradient(135deg,#1580EA_0%,#1166C2_100%)] text-white"
           }`}
         >
-          <span
-            className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-              muted ? "bg-white text-[#167BE0]" : "bg-white/15 hover:bg-white/25"
-            }`}
-          >
-            {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-          </span>
-          <span className="text-xs font-medium">{t.callModal.mute}</span>
-        </button>
+          {isVideo ? (
+            <div className="relative w-full h-full flex flex-col justify-between">
+              {/* Live filtered camera video inside floating PiP */}
+              {hasLiveVideo && !cameraOff ? (
+                <>
+                  <video
+                    ref={pipSelfVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    style={{ filter: activeFilterStyle.cssFilter }}
+                    className={`absolute inset-0 w-full h-full object-cover ${mirrorClass}`}
+                  />
+                  {activeFilterStyle.overlayClass && (
+                    <div
+                      className={`absolute inset-0 pointer-events-none ${activeFilterStyle.overlayClass}`}
+                    />
+                  )}
+                </>
+              ) : (
+                <div className="absolute inset-0 bg-[linear-gradient(180deg,#1268C4_0%,#0F172A_100%)] flex flex-col items-center justify-center gap-2">
+                  <Avatar name={peer.name} src={peer.avatar} size="md" />
+                </div>
+              )}
 
-        {callType === "video" && (
+              {/* Top gradient bar with timer & Expand button */}
+              <div className="relative z-10 flex items-center justify-between px-2 py-1.5 bg-gradient-to-b from-black/75 via-black/40 to-transparent">
+                <span className="text-[11px] font-semibold truncate max-w-[92px] tabular-nums">
+                  {phase === "active" ? formattedTimer : peer.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setMinimized(false)}
+                  aria-label={t.callModal.expand}
+                  className="w-7 h-7 rounded-full bg-white/20 hover:bg-white/35 flex items-center justify-center"
+                >
+                  <Maximize2 className="w-3.5 h-3.5 text-white" />
+                </button>
+              </div>
+
+              {/* Bottom quick PiP controls: Mute, Camera Off, End Call */}
+              <div className="relative z-10 flex items-center justify-around px-1.5 py-2 bg-gradient-to-t from-black/85 via-black/50 to-transparent">
+                <button
+                  type="button"
+                  onClick={() => setMuted((v) => !v)}
+                  aria-label={t.callModal.mute}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                    muted ? "bg-white text-slate-900" : "bg-white/20 text-white"
+                  }`}
+                >
+                  {muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleCameraOff}
+                  aria-label={t.callModal.cameraOff}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
+                    cameraOff ? "bg-white text-slate-900" : "bg-white/20 text-white"
+                  }`}
+                >
+                  {cameraOff ? (
+                    <VideoOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Video className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEndCall}
+                  aria-label={t.callModal.endCall}
+                  className="w-8 h-8 rounded-full bg-[#F42B4B] hover:bg-rose-600 text-white flex items-center justify-center"
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="p-2.5 flex flex-col gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="shrink-0 ring-2 ring-white/40 rounded-full">
+                  <Avatar name={peer.name} src={peer.avatar} size="sm" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold truncate leading-tight">
+                    {peer.name}
+                  </p>
+                  <p className="text-[11px] text-blue-100 tabular-nums leading-tight mt-0.5">
+                    {phase === "active"
+                      ? formattedTimer
+                      : phase === "incoming"
+                        ? t.callModal.incomingCall
+                        : t.callModal.ringing}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMinimized(false)}
+                  aria-label={t.callModal.expand}
+                  className="w-8 h-8 rounded-full bg-white/20 hover:bg-white/30 flex items-center justify-center shrink-0"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setMuted((v) => !v)}
+                  aria-label={t.callModal.mute}
+                  className={`flex-1 h-8 rounded-full flex items-center justify-center transition-colors ${
+                    muted ? "bg-white text-[#167BE0]" : "bg-white/20 text-white"
+                  }`}
+                >
+                  {muted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAudioOutput((prev) =>
+                      prev === "speaker" ? "earpiece" : "speaker"
+                    )
+                  }
+                  aria-label={t.callModal.speaker}
+                  className={`flex-1 h-8 rounded-full flex items-center justify-center transition-colors ${
+                    audioOutput === "speaker"
+                      ? "bg-white text-[#167BE0]"
+                      : "bg-white/20 text-white"
+                  }`}
+                >
+                  <Volume2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleEndCall}
+                  aria-label={t.callModal.endCall}
+                  className="flex-1 h-8 rounded-full bg-[#F42B4B] hover:bg-rose-600 text-white flex items-center justify-center"
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </>
+    );
+  }
+
+  // =========================================================================
+  // 2. AUDIO CALL FULL-SCREEN UI (Matches User's Attached SUR Blue Design)
+  // =========================================================================
+  if (!isVideo) {
+    return (
+      <div className="fixed inset-0 z-50 bg-[linear-gradient(180deg,#1580EA_0%,#167BE0_48%,#1166C2_100%)] text-white flex flex-col justify-between px-6 py-8 pt-safe pb-safe overflow-hidden select-none">
+        <audio ref={audioSinkElRef} className="hidden" />
+
+        {/* Top Bar: Minimize + Signal Status + Bluetooth Output */}
+        <div className="relative z-10 w-full max-w-md mx-auto flex items-center justify-between pt-2">
           <button
             type="button"
-            onClick={() => setCameraOff((v) => !v)}
-            className={`flex flex-col items-center gap-1.5 min-w-[58px] ${
-              cameraOff ? "text-white" : "text-blue-100"
+            onClick={() => setMinimized(true)}
+            aria-label={t.callModal.minimize}
+            className="w-11 h-11 rounded-full bg-white/12 hover:bg-white/22 flex items-center justify-center transition-colors active:scale-95"
+          >
+            <Minimize2 className="w-5 h-5 text-white" />
+          </button>
+
+          <div className="flex items-center gap-2 text-sm font-medium text-white/95">
+            <Radio
+              className={`w-4 h-4 text-[#4ADE80] shrink-0 ${
+                phase !== "active" ? "animate-pulse" : ""
+              }`}
+            />
+            <span className="tabular-nums">
+              {phase === "incoming"
+                ? t.callModal.incomingCall
+                : phase === "active"
+                  ? formattedTimer
+                  : t.callModal.calling}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              void refreshAudioOutputs();
+              setAudioSheetOpen((v) => !v);
+            }}
+            aria-label={t.callModal.bluetooth}
+            className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors active:scale-95 ${
+              audioOutput === "bluetooth"
+                ? "bg-white text-[#167BE0]"
+                : "bg-white/12 hover:bg-white/22 text-white"
             }`}
           >
-            <span
-              className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-                cameraOff ? "bg-white text-[#167BE0]" : "bg-white/15 hover:bg-white/25"
+            <Bluetooth className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Center Focal Anchor: 3 Concentric Translucent Rings + Large Portrait + Name + SUR Audio Call */}
+        <div className="relative z-10 flex flex-col items-center text-center my-auto py-4">
+          <div className="relative flex items-center justify-center">
+            {/* Outer ring 3 */}
+            <div
+              className={`w-64 h-64 sm:w-72 sm:h-72 rounded-full border-2 border-white/15 bg-white/[0.06] flex items-center justify-center ${
+                phase !== "active" ? "animate-pulse" : ""
               }`}
             >
-              {cameraOff ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
-            </span>
-            <span className="text-xs font-medium">{t.callModal.camera}</span>
-          </button>
+              {/* Middle ring 2 */}
+              <div className="w-52 h-52 sm:w-56 sm:h-56 rounded-full border-2 border-white/25 bg-white/[0.10] flex items-center justify-center">
+                {/* Inner ring 1 + Caller Photo */}
+                <div className="w-40 h-40 sm:w-44 sm:h-44 rounded-full p-1.5 bg-white/85 shadow-[0_12px_36px_rgba(0,0,0,0.22)] flex items-center justify-center overflow-hidden">
+                  {peer.avatar ? (
+                    <img
+                      src={peer.avatar}
+                      alt={peer.name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full rounded-full object-cover"
+                    />
+                  ) : (
+                    <div className="w-full h-full rounded-full bg-[#1268C4] flex items-center justify-center text-5xl font-bold text-white">
+                      {(peer.name || "S").charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <h2 className="mt-7 font-display font-bold text-3xl sm:text-4xl text-white tracking-tight text-balance">
+            {peer.name}
+          </h2>
+          <p className="mt-2 text-base font-medium text-white/85">
+            {t.callModal.surAudioCall}
+          </p>
+          {peer.phone && (
+            <p className="mt-1 text-sm text-blue-100/80 tabular-nums" dir="ltr">
+              {peer.phone}
+            </p>
+          )}
+          {lowDataMode && phase === "active" && (
+            <p className="mt-2 text-xs text-blue-100/80">
+              {t.callModal.lowBandwidthAudio}
+            </p>
+          )}
+          {permissionNotice && (
+            <div className="mt-4 flex items-center gap-2 bg-black/25 px-3.5 py-2 rounded-xl text-xs text-white">
+              <span>{permissionNotice}</span>
+              <button
+                type="button"
+                onClick={() =>
+                  void acquireMedia({
+                    wantVideo: false,
+                    facing: "user",
+                    wantAudio: true,
+                  })
+                }
+                className="underline font-semibold whitespace-nowrap"
+              >
+                {t.callModal.retry}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Controls */}
+        <div className="relative z-10 w-full max-w-sm mx-auto pb-4">
+          {phase === "incoming" ? (
+            <div className="flex items-center justify-between px-2">
+              {/* Red Decline */}
+              <button
+                type="button"
+                onClick={handleEndCall}
+                className="flex flex-col items-center gap-2.5 min-w-[72px] active:scale-95 transition-transform"
+              >
+                <span className="w-16 h-16 rounded-full bg-[#F42B4B] hover:bg-rose-600 text-white flex items-center justify-center shadow-[0_10px_24px_rgba(244,43,75,0.42)]">
+                  <PhoneOff className="w-7 h-7" />
+                </span>
+                <span className="text-sm font-medium text-white">
+                  {t.callModal.decline}
+                </span>
+              </button>
+
+              {/* Center Translucent Message Button (exact screenshot match) */}
+              <button
+                type="button"
+                onClick={() => setQuickReplyOpen(true)}
+                className="mb-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-white/40 bg-white/10 hover:bg-white/20 backdrop-blur-xs text-sm font-medium text-white active:scale-95 transition-all whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{t.callModal.message}</span>
+              </button>
+
+              {/* Green Accept */}
+              <button
+                type="button"
+                onClick={handleAcceptCall}
+                className="flex flex-col items-center gap-2.5 min-w-[72px] active:scale-95 transition-transform"
+              >
+                <span className="w-16 h-16 rounded-full bg-[#22C55E] hover:bg-emerald-500 text-white flex items-center justify-center shadow-[0_10px_24px_rgba(34,197,94,0.42)]">
+                  <Phone className="w-7 h-7" />
+                </span>
+                <span className="text-sm font-medium text-white">
+                  {t.callModal.accept}
+                </span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setMuted((v) => !v)}
+                className="flex flex-col items-center gap-1.5 min-w-[60px] active:scale-95 transition-transform"
+              >
+                <span
+                  className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors ${
+                    muted
+                      ? "bg-white text-[#167BE0]"
+                      : "bg-white/15 hover:bg-white/25 text-white"
+                  }`}
+                >
+                  {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                </span>
+                <span className="text-xs font-medium text-white/90 whitespace-nowrap">
+                  {t.callModal.mute}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  handleSelectAudioOutput(
+                    audioOutput === "speaker" ? "earpiece" : "speaker"
+                  )
+                }
+                className="flex flex-col items-center gap-1.5 min-w-[60px] active:scale-95 transition-transform"
+              >
+                <span
+                  className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors ${
+                    audioOutput === "speaker"
+                      ? "bg-white text-[#167BE0]"
+                      : "bg-white/15 hover:bg-white/25 text-white"
+                  }`}
+                >
+                  <Volume2 className="w-5 h-5" />
+                </span>
+                <span className="text-xs font-medium text-white/90 whitespace-nowrap">
+                  {t.callModal.speaker}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshAudioOutputs();
+                  setAudioSheetOpen(true);
+                }}
+                className="flex flex-col items-center gap-1.5 min-w-[60px] active:scale-95 transition-transform"
+              >
+                <span
+                  className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors ${
+                    audioOutput === "bluetooth"
+                      ? "bg-white text-[#167BE0]"
+                      : "bg-white/15 hover:bg-white/25 text-white"
+                  }`}
+                >
+                  <Bluetooth className="w-5 h-5" />
+                </span>
+                <span className="text-xs font-medium text-white/90 whitespace-nowrap">
+                  {t.callModal.bluetooth}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleEndCall}
+                className="flex flex-col items-center gap-1.5 min-w-[60px] active:scale-95 transition-transform"
+              >
+                <span className="w-15 h-15 rounded-full bg-[#F42B4B] hover:bg-rose-600 text-white flex items-center justify-center shadow-[0_10px_24px_rgba(244,43,75,0.42)]">
+                  <PhoneOff className="w-6 h-6" />
+                </span>
+                <span className="text-xs font-medium text-white whitespace-nowrap">
+                  {t.callModal.endCall}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Quick Reply Sheet (Incoming Call Message button) */}
+        {quickReplyOpen && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end justify-center p-4 pb-safe">
+            <div className="w-full max-w-md rounded-3xl bg-white text-slate-900 shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+                <h3 className="font-bold text-base text-slate-900">
+                  {t.callModal.quickReplyTitle}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setQuickReplyOpen(false)}
+                  aria-label={t.callModal.cancel}
+                  className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-3 space-y-1.5">
+                {quickReplies.map((reply) => (
+                  <button
+                    key={reply}
+                    type="button"
+                    onClick={() => void handleQuickReplySelect(reply)}
+                    className="w-full text-start px-4 py-3 rounded-2xl hover:bg-blue-50 text-sm font-medium text-slate-800 transition-colors"
+                  >
+                    {reply}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleOpenChatFromIncoming}
+                  className="w-full text-start px-4 py-3 rounded-2xl bg-blue-50 text-[#167BE0] text-sm font-semibold flex items-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{t.callModal.writeCustomMessage}</span>
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
-        <button
-          type="button"
-          onClick={handleEndCall}
-          className="flex flex-col items-center gap-1.5 min-w-[58px]"
-        >
-          <span className="w-15 h-15 rounded-full bg-rose-500 hover:bg-rose-600 text-white flex items-center justify-center shadow-lg transition-colors">
-            <PhoneOff className="w-6 h-6" />
-          </span>
-          <span className="text-xs font-medium text-white">{t.callModal.endCall}</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setSpeaker((v) => !v)}
-          className={`flex flex-col items-center gap-1.5 min-w-[58px] ${
-            speaker ? "text-white" : "text-blue-100"
-          }`}
-        >
-          <span
-            className={`w-13 h-13 rounded-full flex items-center justify-center transition-colors ${
-              speaker ? "bg-white text-[#167BE0]" : "bg-white/15 hover:bg-white/25"
-            }`}
-          >
-            <Volume2 className="w-5 h-5" />
-          </span>
-          <span className="text-xs font-medium">{t.callModal.speaker}</span>
-        </button>
+        {/* Audio Output / Bluetooth Sheet */}
+        {audioSheetOpen && (
+          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end justify-center p-4 pb-safe">
+            <div className="w-full max-w-md rounded-3xl bg-white text-slate-900 shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+                <h3 className="font-bold text-base text-slate-900">
+                  {t.callModal.audioOutput}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setAudioSheetOpen(false)}
+                  aria-label={t.callModal.cancel}
+                  className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-3 space-y-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleSelectAudioOutput("earpiece")}
+                  className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                    audioOutput === "earpiece"
+                      ? "bg-blue-50 text-[#167BE0]"
+                      : "hover:bg-slate-50 text-slate-800"
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Smartphone className="w-4 h-4" />
+                    <span>{t.callModal.earpiece}</span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectAudioOutput("speaker")}
+                  className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                    audioOutput === "speaker"
+                      ? "bg-blue-50 text-[#167BE0]"
+                      : "hover:bg-slate-50 text-slate-800"
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Volume2 className="w-4 h-4" />
+                    <span>{t.callModal.speaker}</span>
+                  </span>
+                </button>
+                {bluetoothDevices.length > 0 ? (
+                  bluetoothDevices.map((dev) => (
+                    <button
+                      key={dev.deviceId}
+                      type="button"
+                      onClick={() =>
+                        handleSelectAudioOutput("bluetooth", dev.deviceId)
+                      }
+                      className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                        audioOutput === "bluetooth" && selectedSinkId === dev.deviceId
+                          ? "bg-blue-50 text-[#167BE0]"
+                          : "hover:bg-slate-50 text-slate-800"
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 truncate">
+                        <Bluetooth className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{dev.label}</span>
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectAudioOutput("bluetooth")}
+                    className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                      audioOutput === "bluetooth"
+                        ? "bg-blue-50 text-[#167BE0]"
+                        : "hover:bg-slate-50 text-slate-800"
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Bluetooth className="w-4 h-4" />
+                      <span>{t.callModal.bluetooth}</span>
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
+    );
+  }
+
+  // =========================================================================
+  // 3. VIDEO CALL FULL-SCREEN UI (Incoming Preview, Outgoing Preview, Active)
+  // =========================================================================
+  const showSelfFullScreen =
+    phase === "incoming" || phase === "outgoing" || swappedVideo;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col justify-between overflow-hidden select-none">
+      <audio ref={audioSinkElRef} className="hidden" />
+
+      {/* MAIN FULL-SCREEN VIDEO CANVAS */}
+      <div className="absolute inset-0 bg-slate-950">
+        {showSelfFullScreen ? (
+          hasLiveVideo && !cameraOff ? (
+            <>
+              <video
+                ref={mainSelfVideoRef}
+                autoPlay
+                playsInline
+                muted
+                style={{ filter: activeFilterStyle.cssFilter }}
+                className={`w-full h-full object-cover ${mirrorClass}`}
+              />
+              {activeFilterStyle.overlayClass && (
+                <div
+                  className={`absolute inset-0 pointer-events-none ${activeFilterStyle.overlayClass}`}
+                />
+              )}
+            </>
+          ) : (
+            <div className="w-full h-full bg-[linear-gradient(180deg,#1268C4_0%,#0F172A_100%)] flex flex-col items-center justify-center gap-4">
+              <div className="p-2 rounded-full bg-white/15">
+                <Avatar name={peer.name} src={peer.avatar} size="xl" />
+              </div>
+              {cameraOff && (
+                <p className="text-sm text-white/80 font-medium">
+                  {t.callModal.cameraOff}
+                </p>
+              )}
+            </div>
+          )
+        ) : (
+          /* Active Call Peer Full-Screen Stage */
+          <div className="relative w-full h-full overflow-hidden bg-[#0E1726] flex items-center justify-center">
+            {peer.avatar ? (
+              <>
+                <img
+                  src={peer.avatar}
+                  alt={peer.name}
+                  referrerPolicy="no-referrer"
+                  className="absolute inset-0 w-full h-full object-cover scale-105 blur-2xl opacity-45"
+                />
+                <div className="relative z-10 flex flex-col items-center text-center px-6">
+                  <div className="w-44 h-44 sm:w-52 sm:h-52 rounded-full p-1.5 bg-white/25 shadow-2xl overflow-hidden">
+                    <img
+                      src={peer.avatar}
+                      alt={peer.name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full rounded-full object-cover"
+                    />
+                  </div>
+                  <p className="mt-5 font-display font-bold text-2xl text-white">
+                    {peer.name}
+                  </p>
+                  <p className="mt-1 text-sm text-sky-200 tabular-nums">
+                    {t.callModal.connected} · {formattedTimer}
+                  </p>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-col items-center text-center px-6">
+                <div className="p-2 rounded-full bg-white/15">
+                  <Avatar name={peer.name} src={peer.avatar} size="xl" />
+                </div>
+                <p className="mt-5 font-display font-bold text-2xl text-white">
+                  {peer.name}
+                </p>
+                <p className="mt-1 text-sm text-sky-200 tabular-nums">
+                  {t.callModal.connected} · {formattedTimer}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Measured Top & Bottom Contrast Scrims for 4.5:1 text legibility over live video */}
+      <div className="absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-black/75 via-black/35 to-transparent pointer-events-none z-10" />
+      <div className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/85 via-black/45 to-transparent pointer-events-none z-10" />
+
+      {/* TOP BAR */}
+      <div className="relative z-20 px-4 pt-4 pt-safe">
+        {phase === "incoming" ? (
+          /* Incoming Video Call Top Header: Caller Photo, Name, Number, SUR VIDEO CALL / Incoming video call... */
+          <div className="w-full max-w-lg mx-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div className="w-11 shrink-0" />
+              <div className="flex flex-col items-center text-center">
+                <p className="text-xs font-bold tracking-wider text-sky-300">
+                  {t.callModal.surVideoCall}
+                </p>
+                <p className="text-xs text-white/90 mt-0.5 flex items-center gap-1.5">
+                  <Radio className="w-3.5 h-3.5 text-[#4ADE80] animate-pulse" />
+                  <span>{t.callModal.incomingVideoCall}</span>
+                </p>
+                <div className="mt-3 p-1 rounded-full bg-white/25 shadow-lg">
+                  <Avatar name={peer.name} src={peer.avatar} size="lg" />
+                </div>
+                <h2 className="mt-2.5 font-display font-bold text-2xl text-white">
+                  {peer.name}
+                </h2>
+                {peer.phone && (
+                  <p className="text-xs text-white/80 tabular-nums mt-0.5" dir="ltr">
+                    {peer.phone}
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-col gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => void handleFlipCamera()}
+                  aria-label={t.callModal.flipCamera}
+                  className="w-11 h-11 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-sm flex items-center justify-center text-white active:scale-95 transition-all"
+                >
+                  <RefreshCw className="w-5 h-5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterTrayOpen((v) => !v)}
+                  aria-label={t.callModal.filter}
+                  className={`w-11 h-11 rounded-full backdrop-blur-sm flex items-center justify-center active:scale-95 transition-all ${
+                    filterTrayOpen || beautyFilter !== "natural"
+                      ? "bg-[#167BE0] text-white"
+                      : "bg-black/35 hover:bg-black/55 text-white"
+                  }`}
+                >
+                  <Sparkles className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* Outgoing & Active Video Call Top Header: Minimize + Peer & MM:SS Timer + Flip Camera & Bluetooth */
+          <div className="w-full max-w-3xl mx-auto flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                aria-label={t.callModal.minimize}
+                className="w-11 h-11 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-sm flex items-center justify-center text-white shrink-0 active:scale-95 transition-all"
+              >
+                <Minimize2 className="w-5 h-5" />
+              </button>
+
+              <div className="min-w-0">
+                <h2 className="font-display font-bold text-lg text-white truncate leading-tight">
+                  {peer.name}
+                </h2>
+                <p className="text-xs text-white/85 tabular-nums flex items-center gap-1.5 mt-0.5">
+                  {phase === "active" ? (
+                    <span>{formattedTimer}</span>
+                  ) : (
+                    <>
+                      <span>{t.callModal.surVideoCall}</span>
+                      <span>·</span>
+                      <span>{t.callModal.ringing}</span>
+                    </>
+                  )}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleFlipCamera()}
+                aria-label={t.callModal.flipCamera}
+                className="w-11 h-11 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-sm flex items-center justify-center text-white active:scale-95 transition-all"
+              >
+                <RefreshCw className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshAudioOutputs();
+                  setAudioSheetOpen(true);
+                }}
+                aria-label={t.callModal.bluetooth}
+                className={`w-11 h-11 rounded-full backdrop-blur-sm flex items-center justify-center active:scale-95 transition-all ${
+                  audioOutput === "bluetooth"
+                    ? "bg-[#167BE0] text-white"
+                    : "bg-black/35 hover:bg-black/55 text-white"
+                }`}
+              >
+                <Bluetooth className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Outgoing Video Call centered peer badge while ringing over full-screen self camera */}
+        {phase === "outgoing" && (
+          <div className="mt-6 flex flex-col items-center text-center pointer-events-none">
+            <div className="p-1.5 rounded-full bg-white/20 backdrop-blur-xs shadow-xl">
+              <Avatar name={peer.name} src={peer.avatar} size="lg" />
+            </div>
+            {peer.phone && (
+              <p className="mt-2 text-xs text-white/85 tabular-nums" dir="ltr">
+                {peer.phone}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Permission Notice Banner with Retry */}
+        {permissionNotice && (
+          <div className="mt-3 mx-auto max-w-xs flex items-center justify-center gap-2 bg-black/60 backdrop-blur-sm px-3.5 py-2 rounded-xl text-xs text-white">
+            <span>{permissionNotice}</span>
+            <button
+              type="button"
+              onClick={() =>
+                void acquireMedia({
+                  wantVideo: true,
+                  facing: facingMode,
+                  wantAudio: phase !== "incoming",
+                })
+              }
+              className="inline-flex items-center gap-1 text-sky-300 font-semibold whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{t.callModal.retry}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ACTIVE VIDEO CALL CORNER SELF-VIEW (PiP Box) */}
+      {phase === "active" && (
+        <div
+          onClick={() => setSwappedVideo((v) => !v)}
+          onDoubleClick={cycleSelfCorner}
+          className={`absolute ${cornerPositionClass} z-20 w-28 h-40 sm:w-32 sm:h-44 rounded-2xl overflow-hidden border-2 border-white/40 shadow-[0_12px_32px_rgba(0,0,0,0.45)] bg-slate-900 cursor-pointer active:scale-95 transition-transform`}
+        >
+          {swappedVideo ? (
+            <div className="w-full h-full bg-[#1268C4] flex flex-col items-center justify-center p-2 text-center">
+              <Avatar name={peer.name} src={peer.avatar} size="md" />
+              <span className="mt-1.5 text-[11px] font-semibold text-white truncate max-w-full">
+                {peer.name}
+              </span>
+            </div>
+          ) : hasLiveVideo && !cameraOff ? (
+            <>
+              <video
+                ref={cornerSelfVideoRef}
+                autoPlay
+                playsInline
+                muted
+                style={{ filter: activeFilterStyle.cssFilter }}
+                className={`w-full h-full object-cover ${mirrorClass}`}
+              />
+              {activeFilterStyle.overlayClass && (
+                <div
+                  className={`absolute inset-0 pointer-events-none ${activeFilterStyle.overlayClass}`}
+                />
+              )}
+            </>
+          ) : (
+            <div className="w-full h-full bg-slate-800 flex flex-col items-center justify-center gap-1.5 text-slate-300">
+              <VideoOff className="w-6 h-6" />
+              <span className="text-[10px] font-medium px-1 text-center">
+                {t.callModal.cameraOff}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* BOTTOM CONTROLS + BEAUTY FILTER TRAY */}
+      <div className="relative z-20 px-4 pb-6 pb-safe">
+        {/* Beauty & Glow Filter Selector Tray */}
+        {filterTrayOpen && (
+          <div className="w-full max-w-md mx-auto mb-4 rounded-2xl bg-black/65 backdrop-blur-md border border-white/15 p-2.5">
+            <div className="grid grid-cols-4 gap-2">
+              {filterOptions.map((opt) => {
+                const selected = beautyFilter === opt.id;
+                const styleMeta = FILTER_STYLES[opt.id];
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setBeautyFilter(opt.id)}
+                    className={`flex flex-col items-center gap-1.5 py-2 px-1 rounded-xl transition-all ${
+                      selected
+                        ? "bg-[#167BE0] text-white shadow-md"
+                        : "bg-white/10 hover:bg-white/20 text-white/90"
+                    }`}
+                  >
+                    <span
+                      className={`w-7 h-7 rounded-full border-2 ${
+                        selected ? "border-white" : "border-white/40"
+                      } ${styleMeta.swatchClass}`}
+                    />
+                    <span className="text-[11px] font-semibold leading-tight text-center line-clamp-1">
+                      {opt.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {phase === "incoming" ? (
+          /* Incoming Video Call Bottom Bar: Decline, Message, Accept */
+          <div className="w-full max-w-sm mx-auto flex items-center justify-between px-2">
+            <button
+              type="button"
+              onClick={handleEndCall}
+              className="flex flex-col items-center gap-2 min-w-[72px] active:scale-95 transition-transform"
+            >
+              <span className="w-16 h-16 rounded-full bg-[#F42B4B] hover:bg-rose-600 text-white flex items-center justify-center shadow-[0_10px_24px_rgba(244,43,75,0.45)]">
+                <PhoneOff className="w-7 h-7" />
+              </span>
+              <span className="text-sm font-medium text-white">
+                {t.callModal.decline}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setQuickReplyOpen(true)}
+              className="mb-6 inline-flex items-center gap-2 px-5 py-2.5 rounded-full border border-white/40 bg-black/35 hover:bg-black/55 backdrop-blur-sm text-sm font-medium text-white active:scale-95 transition-all whitespace-nowrap"
+            >
+              <MessageCircle className="w-4 h-4" />
+              <span>{t.callModal.message}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleAcceptCall}
+              className="flex flex-col items-center gap-2 min-w-[72px] active:scale-95 transition-transform"
+            >
+              <span className="w-16 h-16 rounded-full bg-[#22C55E] hover:bg-emerald-500 text-white flex items-center justify-center shadow-[0_10px_24px_rgba(34,197,94,0.45)]">
+                <Video className="w-7 h-7" />
+              </span>
+              <span className="text-sm font-medium text-white">
+                {t.callModal.accept}
+              </span>
+            </button>
+          </div>
+        ) : (
+          /* Outgoing & Active Video Call Bottom Bar: Mute, Camera Off, Filter, Speaker, Red End Call */
+          <div className="w-full max-w-md mx-auto flex items-center justify-between gap-1.5 bg-black/45 backdrop-blur-md border border-white/15 rounded-3xl px-3 py-3">
+            <button
+              type="button"
+              onClick={() => setMuted((v) => !v)}
+              className="flex flex-col items-center gap-1 min-w-[54px] active:scale-95 transition-transform"
+            >
+              <span
+                className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
+                  muted
+                    ? "bg-white text-slate-900"
+                    : "bg-white/15 hover:bg-white/25 text-white"
+                }`}
+              >
+                {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+              </span>
+              <span className="text-[11px] font-medium text-white/90 whitespace-nowrap">
+                {t.callModal.mute}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleToggleCameraOff()}
+              className="flex flex-col items-center gap-1 min-w-[54px] active:scale-95 transition-transform"
+            >
+              <span
+                className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
+                  cameraOff
+                    ? "bg-white text-slate-900"
+                    : "bg-white/15 hover:bg-white/25 text-white"
+                }`}
+              >
+                {cameraOff ? (
+                  <VideoOff className="w-5 h-5" />
+                ) : (
+                  <Video className="w-5 h-5" />
+                )}
+              </span>
+              <span className="text-[11px] font-medium text-white/90 whitespace-nowrap">
+                {cameraOff ? t.callModal.cameraOff : t.callModal.camera}
+              </span>
+            </button>
+
+            {/* Small Beauty & Glow Filter Button */}
+            <button
+              type="button"
+              onClick={() => setFilterTrayOpen((v) => !v)}
+              className="flex flex-col items-center gap-1 min-w-[50px] active:scale-95 transition-transform"
+            >
+              <span
+                className={`w-11 h-11 rounded-full flex items-center justify-center transition-colors ${
+                  filterTrayOpen || beautyFilter !== "natural"
+                    ? "bg-[#167BE0] text-white ring-2 ring-white/50"
+                    : "bg-white/15 hover:bg-white/25 text-white"
+                }`}
+              >
+                <Sparkles className="w-4 h-4" />
+              </span>
+              <span className="text-[11px] font-medium text-white/90 whitespace-nowrap">
+                {t.callModal.filter}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                handleSelectAudioOutput(
+                  audioOutput === "speaker" ? "earpiece" : "speaker"
+                )
+              }
+              className="flex flex-col items-center gap-1 min-w-[54px] active:scale-95 transition-transform"
+            >
+              <span
+                className={`w-12 h-12 rounded-full flex items-center justify-center transition-colors ${
+                  audioOutput === "speaker" || audioOutput === "bluetooth"
+                    ? "bg-white text-slate-900"
+                    : "bg-white/15 hover:bg-white/25 text-white"
+                }`}
+              >
+                {audioOutput === "bluetooth" ? (
+                  <Bluetooth className="w-5 h-5" />
+                ) : (
+                  <Volume2 className="w-5 h-5" />
+                )}
+              </span>
+              <span className="text-[11px] font-medium text-white/90 whitespace-nowrap">
+                {audioOutput === "bluetooth"
+                  ? t.callModal.bluetooth
+                  : t.callModal.speaker}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleEndCall}
+              className="flex flex-col items-center gap-1 min-w-[54px] active:scale-95 transition-transform"
+            >
+              <span className="w-13 h-13 rounded-full bg-[#F42B4B] hover:bg-rose-600 text-white flex items-center justify-center shadow-[0_8px_20px_rgba(244,43,75,0.45)]">
+                <PhoneOff className="w-5 h-5" />
+              </span>
+              <span className="text-[11px] font-medium text-white whitespace-nowrap">
+                {t.callModal.endCall}
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Quick Reply Sheet (Incoming Video Call Message button) */}
+      {quickReplyOpen && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end justify-center p-4 pb-safe">
+          <div className="w-full max-w-md rounded-3xl bg-white text-slate-900 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <h3 className="font-bold text-base text-slate-900">
+                {t.callModal.quickReplyTitle}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setQuickReplyOpen(false)}
+                aria-label={t.callModal.cancel}
+                className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3 space-y-1.5">
+              {quickReplies.map((reply) => (
+                <button
+                  key={reply}
+                  type="button"
+                  onClick={() => void handleQuickReplySelect(reply)}
+                  className="w-full text-start px-4 py-3 rounded-2xl hover:bg-blue-50 text-sm font-medium text-slate-800 transition-colors"
+                >
+                  {reply}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={handleOpenChatFromIncoming}
+                className="w-full text-start px-4 py-3 rounded-2xl bg-blue-50 text-[#167BE0] text-sm font-semibold flex items-center gap-2"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>{t.callModal.writeCustomMessage}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Audio Output / Bluetooth Sheet */}
+      {audioSheetOpen && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end justify-center p-4 pb-safe">
+          <div className="w-full max-w-md rounded-3xl bg-white text-slate-900 shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100">
+              <h3 className="font-bold text-base text-slate-900">
+                {t.callModal.audioOutput}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setAudioSheetOpen(false)}
+                aria-label={t.callModal.cancel}
+                className="w-9 h-9 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-3 space-y-1.5">
+              <button
+                type="button"
+                onClick={() => handleSelectAudioOutput("earpiece")}
+                className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                  audioOutput === "earpiece"
+                    ? "bg-blue-50 text-[#167BE0]"
+                    : "hover:bg-slate-50 text-slate-800"
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Smartphone className="w-4 h-4" />
+                  <span>{t.callModal.earpiece}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSelectAudioOutput("speaker")}
+                className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                  audioOutput === "speaker"
+                    ? "bg-blue-50 text-[#167BE0]"
+                    : "hover:bg-slate-50 text-slate-800"
+                }`}
+              >
+                <span className="flex items-center gap-3">
+                  <Volume2 className="w-4 h-4" />
+                  <span>{t.callModal.speaker}</span>
+                </span>
+              </button>
+              {bluetoothDevices.length > 0 ? (
+                bluetoothDevices.map((dev) => (
+                  <button
+                    key={dev.deviceId}
+                    type="button"
+                    onClick={() =>
+                      handleSelectAudioOutput("bluetooth", dev.deviceId)
+                    }
+                    className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                      audioOutput === "bluetooth" && selectedSinkId === dev.deviceId
+                        ? "bg-blue-50 text-[#167BE0]"
+                        : "hover:bg-slate-50 text-slate-800"
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 truncate">
+                      <Bluetooth className="w-4 h-4 shrink-0" />
+                      <span className="truncate">{dev.label}</span>
+                    </span>
+                  </button>
+                ))
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => handleSelectAudioOutput("bluetooth")}
+                  className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
+                    audioOutput === "bluetooth"
+                      ? "bg-blue-50 text-[#167BE0]"
+                      : "hover:bg-slate-50 text-slate-800"
+                  }`}
+                >
+                  <span className="flex items-center gap-3">
+                    <Bluetooth className="w-4 h-4" />
+                    <span>{t.callModal.bluetooth}</span>
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

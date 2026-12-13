@@ -3,6 +3,7 @@ import type {
   AuthSession,
   AutoDeleteDuration,
   ContactItem,
+  GroupDetails,
   LanguageCode,
   MediaQuality,
   Message,
@@ -17,6 +18,11 @@ import type {
   UserPreferences,
   VoiceTranslationResult,
 } from "../types/chat";
+import {
+  getGroupPhoto,
+  removeGroupPhoto,
+  saveGroupPhoto,
+} from "../utils/groupPhotoStore";
 import { formatPhoneE164, isValidE164 } from "../utils/phone";
 import { getDeviceSessionId, upsertActiveSession } from "../utils/deviceSession";
 import type { SignInParams } from "./authService";
@@ -34,6 +40,7 @@ const AUTO_DELETE_MS: Record<Exclude<AutoDeleteDuration, "off">, number> = {
 interface LocalGroup {
   id: string;
   name: string;
+  avatar?: string;
   memberIds: string[];
   createdBy: string;
   createdAt: number;
@@ -800,7 +807,7 @@ class LocalSurStore {
           name: grp.name,
           phone: `${grp.memberIds.length} members`,
           countryCode: "",
-          avatar: "",
+          avatar: grp.avatar || getGroupPhoto(grp.id) || "",
           status: `${grp.memberIds.length} members`,
           preferredLanguage: "en",
           createdAt: grp.createdAt,
@@ -1074,7 +1081,12 @@ class LocalSurStore {
     return this.fetchUserFiles(token);
   }
 
-  createGroup(token: string, name: string, memberIds: string[]): { id: string; name: string } {
+  createGroup(
+    token: string,
+    name: string,
+    memberIds: string[],
+    avatar?: string
+  ): { id: string; name: string; avatar?: string } {
     const data = this.load();
     const me = this.requireUser(data, token);
     const id = makeId("grp");
@@ -1082,13 +1094,18 @@ class LocalSurStore {
       Boolean(data.users[uid])
     );
     const cleanName = name.trim().slice(0, 60) || "SUR Group";
+    const cleanAvatar = (avatar || "").trim();
     data.groups[id] = {
       id,
       name: cleanName,
+      ...(cleanAvatar ? { avatar: cleanAvatar } : {}),
       memberIds: uniqueMembers,
       createdBy: me.id,
       createdAt: Date.now(),
     };
+    if (cleanAvatar) {
+      saveGroupPhoto(id, cleanAvatar);
+    }
     data.messages.push({
       id: makeId("msg"),
       conversationId: id,
@@ -1102,7 +1119,40 @@ class LocalSurStore {
       createdAt: Date.now(),
     });
     this.save(data);
-    return { id, name: cleanName };
+    return { id, name: cleanName, avatar: cleanAvatar };
+  }
+
+  getGroupDetails(token: string, groupId: string): GroupDetails | null {
+    const data = this.load();
+    this.requireUser(data, token);
+    const grp = data.groups[groupId];
+    if (!grp) return null;
+    const members: User[] = grp.memberIds
+      .map((uid) => data.users[uid])
+      .filter(Boolean)
+      .map(toPublicUser);
+    return {
+      id: grp.id,
+      name: grp.name,
+      avatar: grp.avatar || getGroupPhoto(grp.id) || "",
+      createdBy: grp.createdBy,
+      createdAt: grp.createdAt,
+      memberIds: [...grp.memberIds],
+      members,
+    };
+  }
+
+  updateGroupPhoto(token: string, groupId: string, avatar: string): string {
+    const data = this.load();
+    this.requireUser(data, token);
+    const grp = data.groups[groupId];
+    const cleanAvatar = avatar.trim();
+    if (grp) {
+      grp.avatar = cleanAvatar;
+      this.save(data);
+    }
+    saveGroupPhoto(groupId, cleanAvatar);
+    return cleanAvatar;
   }
 
   addGroupMembers(
@@ -1139,6 +1189,113 @@ class LocalSurStore {
     }
     this.save(data);
     return { group: grp, message: notice };
+  }
+
+  removeGroupMember(
+    token: string,
+    groupId: string,
+    targetUserId: string
+  ): { group: GroupDetails; message: Message | null } {
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    const grp = data.groups[groupId];
+    if (!grp) throw new Error("Group not found.");
+    if (targetUserId === me.id) {
+      throw new Error("Use Leave Group to remove yourself.");
+    }
+    const targetName = data.users[targetUserId]?.name || "Member";
+    const existed = grp.memberIds.includes(targetUserId);
+    grp.memberIds = grp.memberIds.filter((uid) => uid !== targetUserId);
+    let notice: Message | null = null;
+    if (existed) {
+      notice = {
+        id: makeId("msg"),
+        conversationId: groupId,
+        senderId: me.id,
+        senderName: me.name,
+        receiverId: groupId,
+        isGroup: true,
+        type: "text",
+        text: `${me.name} removed ${targetName}`,
+        status: "delivered",
+        createdAt: Date.now(),
+      };
+      data.messages.push(notice);
+    }
+    this.save(data);
+    const details = this.getGroupDetails(token, groupId)!;
+    return { group: details, message: notice };
+  }
+
+  leaveGroup(token: string, groupId: string): void {
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    const grp = data.groups[groupId];
+    if (grp) {
+      grp.memberIds = grp.memberIds.filter((uid) => uid !== me.id);
+      if (grp.memberIds.length === 0) {
+        delete data.groups[groupId];
+        data.messages = data.messages.filter((m) => m.conversationId !== groupId);
+        removeGroupPhoto(groupId);
+      } else {
+        data.messages.push({
+          id: makeId("msg"),
+          conversationId: groupId,
+          senderId: me.id,
+          senderName: me.name,
+          receiverId: groupId,
+          isGroup: true,
+          type: "text",
+          text: `${me.name} left the group`,
+          status: "delivered",
+          createdAt: Date.now(),
+        });
+      }
+    }
+    const prefs: UserPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(me.preferences || {}),
+    };
+    prefs.pinnedConversationIds = (prefs.pinnedConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    prefs.mutedConversationIds = (prefs.mutedConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    prefs.privacyConversationIds = (prefs.privacyConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    prefs.hiddenConversationIds = (prefs.hiddenConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    me.preferences = prefs;
+    this.save(data);
+  }
+
+  deleteGroup(token: string, groupId: string): void {
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    delete data.groups[groupId];
+    data.messages = data.messages.filter((m) => m.conversationId !== groupId);
+    removeGroupPhoto(groupId);
+    const prefs: UserPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(me.preferences || {}),
+    };
+    prefs.pinnedConversationIds = (prefs.pinnedConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    prefs.mutedConversationIds = (prefs.mutedConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    prefs.privacyConversationIds = (prefs.privacyConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    prefs.hiddenConversationIds = (prefs.hiddenConversationIds || []).filter(
+      (id) => id !== groupId
+    );
+    me.preferences = prefs;
+    this.save(data);
   }
 
   fetchStatuses(token: string): StatusPost[] {

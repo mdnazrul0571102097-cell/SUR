@@ -73,6 +73,7 @@ import {
   saveCustomTone,
 } from "../utils/customToneStore";
 import {
+  clearAllPeerCustomWallpapers,
   CUSTOM_WALLPAPER_EVENT,
   getCustomWallpaperMeta,
   getCustomWallpaperUrl,
@@ -424,13 +425,29 @@ export function ProfileModal({
       const saved = await saveCustomWallpaper(file);
       setCustomWallpaperUrl(saved.url);
       setCustomWallpaperName(saved.fileName);
+      void clearAllPeerCustomWallpapers();
       await updatePref({
         chatBackground: "custom",
         customWallpaperName: saved.fileName,
+        chatBackgroundByPeer: {},
+        customWallpaperNameByPeer: {},
       });
     } catch {
       setWallpaperError(s.customWallpaperError);
     }
+  };
+
+  const applyGlobalWallpaperFromSettings = (
+    bg: ChatBackgroundId,
+    extraName?: string
+  ) => {
+    void clearAllPeerCustomWallpapers();
+    void updatePref({
+      chatBackground: bg,
+      ...(extraName ? { customWallpaperName: extraName } : {}),
+      chatBackgroundByPeer: {},
+      customWallpaperNameByPeer: {},
+    });
   };
 
   useBackHandler(open, onClose, 30);
@@ -1801,7 +1818,7 @@ export function ProfileModal({
                               <button
                                 key={bg.id}
                                 type="button"
-                                onClick={() => void updatePref({ chatBackground: bg.id })}
+                                onClick={() => applyGlobalWallpaperFromSettings(bg.id)}
                                 className={`p-1.5 rounded-xl border text-center space-y-1 transition-colors ${
                                   active
                                     ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
@@ -1835,7 +1852,7 @@ export function ProfileModal({
                               <button
                                 key={bg.id}
                                 type="button"
-                                onClick={() => void updatePref({ chatBackground: bg.id })}
+                                onClick={() => applyGlobalWallpaperFromSettings(bg.id)}
                                 className={`p-1.5 rounded-xl border text-center space-y-1 transition-colors ${
                                   active
                                     ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
@@ -1869,7 +1886,7 @@ export function ProfileModal({
                               <button
                                 key={bg.id}
                                 type="button"
-                                onClick={() => void updatePref({ chatBackground: bg.id })}
+                                onClick={() => applyGlobalWallpaperFromSettings(bg.id)}
                                 className={`p-1.5 rounded-xl border text-center space-y-1 transition-colors ${
                                   active
                                     ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
@@ -1911,13 +1928,12 @@ export function ProfileModal({
                             <button
                               type="button"
                               onClick={() =>
-                                void updatePref({
-                                  chatBackground: "custom",
-                                  customWallpaperName:
-                                    customWallpaperName ||
+                                applyGlobalWallpaperFromSettings(
+                                  "custom",
+                                  customWallpaperName ||
                                     prefs.customWallpaperName ||
-                                    s.customWallpaperLabel,
-                                })
+                                    s.customWallpaperLabel
+                                )
                               }
                               className="flex-1 min-w-0 flex items-center gap-2.5 text-start"
                             >

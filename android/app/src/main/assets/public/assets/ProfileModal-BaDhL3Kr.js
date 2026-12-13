@@ -1,10 +1,10 @@
-import { $ as formatPhoneE164, A as PatternLockGrid, B as useBackHandler, C as BLOCKED_USERS_CHANGED_EVENT, Ct as Check, Dt as ArrowLeft, F as normalizePatternSequence, H as require_jsx_runtime, I as saveLocalAppLock, J as LANGUAGE_LABELS, K as getCurrentDeviceInfo, M as hashAppLockSecret, N as isValidAppLockPin, Ot as createLucideIcon, P as isValidPattern, Q as COUNTRY_CODES, R as Avatar, S as saveCustomTone, St as ChevronDown, Tt as Bell, U as authService, V as CountryPickerModal, X as TRANSLATIONS, Y as SUPPORTED_LANGUAGES, Z as getLocaleForLanguage, _ as playRingtonePreview, _t as Globe, at as Trash2, b as getCustomToneMeta, bt as EyeOff, ct as Plus, d as getCustomWallpaperUrl, et as isValidE164, f as getCustomWallpaperUrlSync, ft as Mic, g as playMessageSound, gt as Image$1, h as RINGTONE_IDS, ht as Lock, i as clearSurCache, it as UserCheck, j as clearLocalAppLock, kt as require_react, l as CUSTOM_WALLPAPER_EVENT, m as MESSAGE_TONE_IDS, nt as Video, ot as ShieldCheck, p as saveCustomWallpaper, pt as MessageSquare, q as getDeviceSessionId, r as calculateRealCacheBytes, t as isQuietHoursActive, tt as X, u as getCustomWallpaperMeta, ut as Phone, vt as FileText, w as dbService, wt as Camera, x as preloadCustomTones, y as triggerVibration, yt as Eye } from "./index-BKxSbadV.js";
-import { t as Copy } from "./copy-Dw5VP8_W.js";
-import { a as Square, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as Languages, r as SOLID_WALLPAPERS, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-DKCfVbRd.js";
-import { t as Music } from "./music-CplLGWNj.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-Ex3IMESj.js";
-import { t as Volume2 } from "./volume-2-BjqaEB6n.js";
-import { t as Wifi } from "./wifi-wE-bER25.js";
+import { $ as LANGUAGE_LABELS, At as Bell, C as saveCustomTone, Ct as FileText, Dt as ChevronDown, F as isValidPattern, H as CountryPickerModal, I as normalizePatternSequence, L as saveLocalAppLock, M as clearLocalAppLock, Mt as ArrowLeft, N as hashAppLockSecret, Nt as createLucideIcon, Ot as Check, P as isValidAppLockPin, Pt as require_react, Q as getDeviceSessionId, S as preloadCustomTones, St as Globe, T as dbService, Tt as EyeOff, U as require_jsx_runtime, V as useBackHandler, W as authService, Z as getCurrentDeviceInfo, _ as playMessageSound, _t as Mic, at as isValidE164, b as triggerVibration, bt as Lock, d as getCustomWallpaperMeta, dt as ShieldCheck, et as SUPPORTED_LANGUAGES, f as getCustomWallpaperUrl, g as RINGTONE_IDS, h as MESSAGE_TONE_IDS, ht as Phone, i as clearSurCache, it as formatPhoneE164, j as PatternLockGrid, kt as Camera, l as CUSTOM_WALLPAPER_EVENT, lt as UserCheck, m as saveCustomWallpaper, nt as getLocaleForLanguage, ot as X, p as getCustomWallpaperUrlSync, pt as Plus, r as calculateRealCacheBytes, rt as COUNTRY_CODES, st as Video, t as isQuietHoursActive, tt as TRANSLATIONS, u as clearAllPeerCustomWallpapers, ut as Trash2, v as playRingtonePreview, vt as MessageSquare, w as BLOCKED_USERS_CHANGED_EVENT, wt as Eye, x as getCustomToneMeta, xt as Image$1, z as Avatar } from "./index-gOVGpRgf.js";
+import { t as Copy } from "./copy-oSUL-UYU.js";
+import { a as Square, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-CubbhF24.js";
+import { t as Music } from "./music-DxkKM5PY.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-Ci2XBKqB.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-tMolpTpq.js";
+import { t as Volume2 } from "./volume-2-CtPNzQ7X.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -139,26 +139,6 @@ var Laptop = createLucideIcon("laptop", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var LogOut = createLucideIcon("log-out", [
-	["path", {
-		d: "m16 17 5-5-5-5",
-		key: "1bji2h"
-	}],
-	["path", {
-		d: "M21 12H9",
-		key: "dn1m92"
-	}],
-	["path", {
-		d: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
-		key: "1uf3rs"
-	}]
-]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
 var Mail = createLucideIcon("mail", [["path", {
 	d: "m22 7-8.991 5.727a2 2 0 0 1-2.009 0L2 7",
 	key: "132q7q"
@@ -199,19 +179,6 @@ var Pencil = createLucideIcon("pencil", [["path", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var RotateCcw = createLucideIcon("rotate-ccw", [["path", {
-	d: "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8",
-	key: "1357e3"
-}], ["path", {
-	d: "M3 3v5h5",
-	key: "1xhq8a"
-}]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
 var Settings = createLucideIcon("settings", [["path", {
 	d: "M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915",
 	key: "1i5ecw"
@@ -220,24 +187,6 @@ var Settings = createLucideIcon("settings", [["path", {
 	cy: "12",
 	r: "3",
 	key: "1v7zrd"
-}]]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
-var Smartphone = createLucideIcon("smartphone", [["rect", {
-	width: "14",
-	height: "20",
-	x: "5",
-	y: "2",
-	rx: "2",
-	ry: "2",
-	key: "1yt0o3"
-}], ["path", {
-	d: "M12 18h.01",
-	key: "mhygvu"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -289,6 +238,30 @@ var UserX = createLucideIcon("user-x", [
 		y1: "8",
 		y2: "13",
 		key: "1swrse"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Wifi = createLucideIcon("wifi", [
+	["path", {
+		d: "M12 20h.01",
+		key: "zekei9"
+	}],
+	["path", {
+		d: "M2 8.82a15 15 0 0 1 20 0",
+		key: "dnpr2z"
+	}],
+	["path", {
+		d: "M5 12.859a10 10 0 0 1 14 0",
+		key: "1x1e6c"
+	}],
+	["path", {
+		d: "M8.5 16.429a5 5 0 0 1 7 0",
+		key: "1bycff"
 	}]
 ]);
 // src/components/ProfileModal.tsx
@@ -506,13 +479,25 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 			const saved = await saveCustomWallpaper(file);
 			setCustomWallpaperUrl(saved.url);
 			setCustomWallpaperName(saved.fileName);
+			clearAllPeerCustomWallpapers();
 			await updatePref({
 				chatBackground: "custom",
-				customWallpaperName: saved.fileName
+				customWallpaperName: saved.fileName,
+				chatBackgroundByPeer: {},
+				customWallpaperNameByPeer: {}
 			});
 		} catch {
 			setWallpaperError(s.customWallpaperError);
 		}
+	};
+	const applyGlobalWallpaperFromSettings = (bg, extraName) => {
+		clearAllPeerCustomWallpapers();
+		updatePref({
+			chatBackground: bg,
+			...extraName ? { customWallpaperName: extraName } : {},
+			chatBackgroundByPeer: {},
+			customWallpaperNameByPeer: {}
+		});
 	};
 	useBackHandler(open, onClose, 30);
 	useBackHandler(open && subPage !== "main", () => setSubPage("main"), 40);
@@ -1699,7 +1684,7 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 															const active = prefs.chatBackground === bg.id;
 															return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 																type: "button",
-																onClick: () => void updatePref({ chatBackground: bg.id }),
+																onClick: () => applyGlobalWallpaperFromSettings(bg.id),
 																className: `p-1.5 rounded-xl border text-center space-y-1 transition-colors ${active ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30" : "border-slate-200/80 hover:bg-slate-50"}`,
 																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 																	className: "w-full h-6 rounded-md border border-slate-200/80 flex items-center justify-center",
@@ -1724,7 +1709,7 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 															const active = prefs.chatBackground === bg.id;
 															return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 																type: "button",
-																onClick: () => void updatePref({ chatBackground: bg.id }),
+																onClick: () => applyGlobalWallpaperFromSettings(bg.id),
 																className: `p-1.5 rounded-xl border text-center space-y-1 transition-colors ${active ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30" : "border-slate-200/80 hover:bg-slate-50"}`,
 																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 																	className: "w-full h-6 rounded-md border border-slate-200/50 flex items-center justify-center",
@@ -1749,7 +1734,7 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 															const active = prefs.chatBackground === bg.id;
 															return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 																type: "button",
-																onClick: () => void updatePref({ chatBackground: bg.id }),
+																onClick: () => applyGlobalWallpaperFromSettings(bg.id),
 																className: `p-1.5 rounded-xl border text-center space-y-1 transition-colors ${active ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30" : "border-slate-200/80 hover:bg-slate-50"}`,
 																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 																	className: "w-full h-9 rounded-md border border-slate-200/80 bg-cover bg-center flex items-center justify-center",
@@ -1775,10 +1760,7 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 														className: `p-1.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${prefs.chatBackground === "custom" ? "border-[#167BE0] bg-blue-50/40" : "border-slate-200/80 bg-slate-50/70"}`,
 														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 															type: "button",
-															onClick: () => void updatePref({
-																chatBackground: "custom",
-																customWallpaperName: customWallpaperName || prefs.customWallpaperName || s.customWallpaperLabel
-															}),
+															onClick: () => applyGlobalWallpaperFromSettings("custom", customWallpaperName || prefs.customWallpaperName || s.customWallpaperLabel),
 															className: "flex-1 min-w-0 flex items-center gap-2.5 text-start",
 															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 																src: customWallpaperUrl,

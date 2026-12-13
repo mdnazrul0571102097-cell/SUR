@@ -1,4 +1,4 @@
-import { G as floral_blossom_bg_1796906072221_default, Ot as createLucideIcon, W as floral_botanical_bg_1796906071837_default } from "./index-BKxSbadV.js";
+import { J as floral_botanical_bg_1796906071837_default, Nt as createLucideIcon, Y as floral_blossom_bg_1796906072221_default } from "./index-gOVGpRgf.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -29,6 +29,26 @@ var Languages = createLucideIcon("languages", [
 	["path", {
 		d: "M14 18h6",
 		key: "1m8k6r"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var LogOut = createLucideIcon("log-out", [
+	["path", {
+		d: "m16 17 5-5-5-5",
+		key: "1bji2h"
+	}],
+	["path", {
+		d: "M21 12H9",
+		key: "dn1m92"
+	}],
+	["path", {
+		d: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4",
+		key: "1uf3rs"
 	}]
 ]);
 /**
@@ -184,4 +204,4 @@ function getWallpaperDisplayStyle(bgId = "default", customUrl) {
 		hasCustomPhoto: false
 	};
 }
-export { Square as a, getWallpaperDisplayStyle as i, SOFT_WALLPAPERS as n, Languages as o, SOLID_WALLPAPERS as r, FLORAL_WALLPAPERS as t };
+export { Square as a, getWallpaperDisplayStyle as i, SOFT_WALLPAPERS as n, LogOut as o, SOLID_WALLPAPERS as r, Languages as s, FLORAL_WALLPAPERS as t };

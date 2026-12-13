@@ -1,6 +1,6 @@
-import { $ as formatPhoneE164, At as __commonJSMin, B as useBackHandler, Ct as Check, Dt as ArrowLeft, H as require_jsx_runtime, Ot as createLucideIcon, Q as COUNTRY_CODES, R as Avatar, St as ChevronDown, V as CountryPickerModal, X as TRANSLATIONS, jt as __toESM, kt as require_react, rt as Users, st as Search, tt as X, w as dbService, wt as Camera } from "./index-BKxSbadV.js";
-import { t as Copy } from "./copy-Dw5VP8_W.js";
-import { t as UserPlus } from "./user-plus-DdPQkONY.js";
+import { Dt as ChevronDown, Ft as __commonJSMin, H as CountryPickerModal, It as __toESM, K as compressGroupPhotoFile, Mt as ArrowLeft, Nt as createLucideIcon, Ot as Check, Pt as require_react, T as dbService, U as require_jsx_runtime, V as useBackHandler, ct as Users, ft as Search, it as formatPhoneE164, kt as Camera, ot as X, rt as COUNTRY_CODES, tt as TRANSLATIONS, z as Avatar } from "./index-gOVGpRgf.js";
+import { t as Copy } from "./copy-oSUL-UYU.js";
+import { t as UserPlus } from "./user-plus-DGbt3hjU.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -13222,6 +13222,7 @@ function PlusActionSheet({ open, token, currentUser, contacts, language, onClose
 	const [searchResults, setSearchResults] = (0, import_react.useState)([]);
 	const [actionError, setActionError] = (0, import_react.useState)("");
 	const [groupName, setGroupName] = (0, import_react.useState)("");
+	const [groupPhoto, setGroupPhoto] = (0, import_react.useState)("");
 	const [memberSearchQuery, setMemberSearchQuery] = (0, import_react.useState)("");
 	const [selectedMemberIds, setSelectedMemberIds] = (0, import_react.useState)([]);
 	const [creatingGroup, setCreatingGroup] = (0, import_react.useState)(false);
@@ -13239,6 +13240,7 @@ function PlusActionSheet({ open, token, currentUser, contacts, language, onClose
 	const scanIntervalRef = (0, import_react.useRef)(null);
 	const scanProcessingRef = (0, import_react.useRef)(false);
 	const qrFileInputRef = (0, import_react.useRef)(null);
+	const groupPhotoInputRef = (0, import_react.useRef)(null);
 	const stopCamera = (0, import_react.useCallback)(() => {
 		if (scanIntervalRef.current) {
 			clearInterval(scanIntervalRef.current);
@@ -13498,6 +13500,7 @@ function PlusActionSheet({ open, token, currentUser, contacts, language, onClose
 		setSearched(false);
 		setScannedFriend(null);
 		setGroupName("");
+		setGroupPhoto("");
 		setMemberSearchQuery("");
 		setSelectedMemberIds([]);
 		setQrInput("");
@@ -13515,13 +13518,25 @@ function PlusActionSheet({ open, token, currentUser, contacts, language, onClose
 			setActionError(err instanceof Error ? err.message : t.errors.generic);
 		}
 	};
+	const handlePickGroupPhoto = async (e) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		setActionError("");
+		try {
+			const compressed = await compressGroupPhotoFile(file);
+			setGroupPhoto(compressed);
+		} catch {
+			setActionError(t.profilePage.sections.customWallpaperError);
+		}
+	};
 	const handleCreateGroup = async (e) => {
 		e.preventDefault();
 		if (!groupName.trim()) return;
 		setCreatingGroup(true);
 		setActionError("");
 		try {
-			const grp = await dbService.createGroup(token, groupName.trim(), selectedMemberIds);
+			const grp = await dbService.createGroup(token, groupName.trim(), selectedMemberIds, groupPhoto || void 0);
 			onRefreshContacts();
 			resetAndClose();
 			onSelectChat(grp.id);
@@ -13822,14 +13837,57 @@ function PlusActionSheet({ open, token, currentUser, contacts, language, onClose
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "shrink-0 px-4 pt-3.5 pb-2.5 border-b border-slate-100 space-y-2.5 bg-white",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									value: groupName,
-									onChange: (e) => setGroupName(e.target.value),
-									placeholder: t.plusMenu.groupNamePlaceholder,
-									maxLength: 60,
-									autoFocus: true,
-									className: "w-full h-10 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-3",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "relative shrink-0",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => groupPhotoInputRef.current?.click(),
+												"aria-label": groupPhoto ? t.plusMenu.changeGroupPhoto : t.plusMenu.addGroupPhoto,
+												className: "w-13 h-13 rounded-full bg-blue-50 border-2 border-dashed border-[#167BE0]/45 hover:border-[#167BE0] overflow-hidden flex items-center justify-center text-[#167BE0] transition-colors relative",
+												children: groupPhoto ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+													src: groupPhoto,
+													alt: groupName || t.plusMenu.newGroup,
+													className: "w-full h-full object-cover"
+												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-5 h-5" })
+											}),
+											groupPhoto ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => setGroupPhoto(""),
+												"aria-label": t.profilePage.sections.closeLabel,
+												className: "absolute -top-1 -end-1 w-5 h-5 rounded-full bg-slate-800 text-white flex items-center justify-center shadow-xs",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-3 h-3" })
+											}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "pointer-events-none absolute -bottom-0.5 -end-0.5 w-5 h-5 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-xs",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ImagePlus, { className: "w-3 h-3" })
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												ref: groupPhotoInputRef,
+												type: "file",
+												accept: "image/*",
+												onChange: handlePickGroupPhoto,
+												className: "hidden"
+											})
+										]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex-1 min-w-0 space-y-1",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "text",
+											value: groupName,
+											onChange: (e) => setGroupName(e.target.value),
+											placeholder: t.plusMenu.groupNamePlaceholder,
+											maxLength: 60,
+											autoFocus: true,
+											className: "w-full h-10 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => groupPhotoInputRef.current?.click(),
+											className: "text-[11px] font-semibold text-[#167BE0] hover:underline px-0.5",
+											children: groupPhoto ? t.plusMenu.changeGroupPhoto : t.plusMenu.addGroupPhoto
+										})]
+									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-center gap-2",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {

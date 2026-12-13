@@ -279,9 +279,19 @@ export const ChatsTab = memo(function ChatsTab({
       >
         {/* Left Avatar */}
         {item.isGroup ? (
-          <div className="w-12 h-12 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
-            <Users className="w-5 h-5" />
-          </div>
+          item.user.avatar ? (
+            <div className="w-12 h-12 rounded-full overflow-hidden bg-[#167BE0] shrink-0 border border-slate-200/70">
+              <img
+                src={item.user.avatar}
+                alt={item.user.name}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          ) : (
+            <div className="w-12 h-12 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
+              <Users className="w-5 h-5" />
+            </div>
+          )
         ) : (
           <div className="shrink-0">
             <Avatar
@@ -608,9 +618,9 @@ export const ChatsTab = memo(function ChatsTab({
             type="button"
             aria-label={t.chats.newChatAria}
             onClick={onOpenPlusMenu}
-            className="fixed bottom-[62px] end-4 md:absolute md:bottom-5 md:end-4 z-30 w-14 h-14 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white shadow-lg shadow-[#167BE0]/28 flex items-center justify-center transition-all"
+            className="fixed bottom-[62px] end-4 md:absolute md:bottom-5 md:end-4 z-30 w-[45px] h-[45px] rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white shadow-lg shadow-[#167BE0]/28 flex items-center justify-center transition-all"
           >
-            <Plus className="w-7 h-7" strokeWidth={2.4} />
+            <Plus className="w-[22px] h-[22px]" strokeWidth={2.4} />
           </button>
         </>
       )}
@@ -630,9 +640,19 @@ export const ChatsTab = memo(function ChatsTab({
             <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 {contextTarget.item.isGroup ? (
-                  <div className="w-10 h-10 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
-                    <Users className="w-4.5 h-4.5" />
-                  </div>
+                  contextTarget.item.user.avatar ? (
+                    <div className="w-10 h-10 rounded-full overflow-hidden bg-[#167BE0] shrink-0">
+                      <img
+                        src={contextTarget.item.user.avatar}
+                        alt={contextTarget.item.user.name}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <div className="w-10 h-10 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
+                      <Users className="w-4.5 h-4.5" />
+                    </div>
+                  )
                 ) : (
                   <Avatar
                     name={contextTarget.item.user.name}

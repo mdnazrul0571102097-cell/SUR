@@ -16,6 +16,7 @@ import {
 import type {
   AutoDeleteDuration,
   ContactItem,
+  GroupDetails,
   LanguageCode,
   MediaQuality,
   Message,
@@ -32,6 +33,11 @@ import type {
   UserPreferences,
   VoiceTranslationResult,
 } from "../types/chat";
+import {
+  getGroupPhoto,
+  removeGroupPhoto,
+  saveGroupPhoto,
+} from "../utils/groupPhotoStore";
 import { apiUrl, isStandaloneNative } from "../utils/apiUrl";
 import {
   firebaseAuth,
@@ -52,6 +58,8 @@ import {
 } from "./demoContacts";
 import { localStore } from "./localStore";
 import {
+  normalizeAudioForSpeech,
+  transcribeAudioOnNativeAndroid,
   translateTextDirect,
   translateVoiceFromTranscriptDirect,
 } from "../utils/clientTranslator";
@@ -520,7 +528,7 @@ class SurDatabaseService {
           name: grp.name,
           phone: `${grp.memberIds.length} members`,
           countryCode: "",
-          avatar: "",
+          avatar: getGroupPhoto(grp.id) || "",
           status: `${grp.memberIds.length} members`,
           preferredLanguage: "en",
           createdAt: grp.createdAt,
@@ -963,10 +971,11 @@ class SurDatabaseService {
   async createGroup(
     token: string,
     name: string,
-    memberIds: string[]
-  ): Promise<{ id: string; name: string }> {
+    memberIds: string[],
+    avatar?: string
+  ): Promise<{ id: string; name: string; avatar?: string }> {
     if (token.startsWith("local_tok_")) {
-      return localStore.createGroup(token, name, memberIds);
+      return localStore.createGroup(token, name, memberIds, avatar);
     }
     const uid = requireFirebaseUid();
     const mySnap = await getDoc(doc(firebaseDb, "users", uid));
@@ -974,6 +983,7 @@ class SurDatabaseService {
     const groupId = makeId("grp");
     const uniqueMembers = Array.from(new Set([uid, ...memberIds])).slice(0, 100);
     const cleanName = name.trim().slice(0, 60) || "SUR Group";
+    const cleanAvatar = (avatar || "").trim();
     const now = Date.now();
 
     const firstMsg: FirestoreMessageRecord = {
@@ -1009,10 +1019,86 @@ class SurDatabaseService {
         doc(firebaseDb, "conversations", groupId, "messages", firstMsg.id),
         firstMsg
       );
-      return { id: groupId, name: cleanName };
+      if (cleanAvatar) {
+        saveGroupPhoto(groupId, cleanAvatar);
+      }
+      return { id: groupId, name: cleanName, avatar: cleanAvatar };
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `groups/${groupId}`);
     }
+  }
+
+  async getGroupDetails(token: string, groupId: string): Promise<GroupDetails | null> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.getGroupDetails(token, groupId);
+    }
+    const uid = requireFirebaseUid();
+    try {
+      const grpSnap = await getDoc(doc(firebaseDb, "groups", groupId));
+      if (!grpSnap.exists()) return null;
+      const grp = grpSnap.data() as {
+        id: string;
+        name: string;
+        memberIds: string[];
+        createdBy: string;
+        createdAt: number;
+      };
+
+      const members: User[] = [];
+      for (const mId of grp.memberIds) {
+        try {
+          const uSnap = await getDoc(doc(firebaseDb, "users", mId));
+          if (uSnap.exists()) {
+            const u = uSnap.data() as User;
+            members.push({ ...u, avatar: u.avatar || "" });
+            continue;
+          }
+        } catch {
+          // Ignore individual user fetch errors
+        }
+        const demoPeer = getDemoUserById(mId);
+        if (demoPeer) {
+          members.push(demoPeer);
+        } else if (mId === uid) {
+          members.push({
+            id: uid,
+            name: "SUR User",
+            phone: "",
+            countryCode: "",
+            avatar: "",
+            status: "",
+            preferredLanguage: "en",
+            createdAt: grp.createdAt,
+            lastSeenAt: Date.now(),
+          });
+        }
+      }
+
+      return {
+        id: grp.id,
+        name: grp.name,
+        avatar: getGroupPhoto(grp.id) || "",
+        createdBy: grp.createdBy,
+        createdAt: grp.createdAt,
+        memberIds: [...grp.memberIds],
+        members,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async updateGroupPhoto(
+    token: string,
+    groupId: string,
+    avatar: string
+  ): Promise<string> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.updateGroupPhoto(token, groupId, avatar);
+    }
+    const cleanAvatar = avatar.trim();
+    saveGroupPhoto(groupId, cleanAvatar);
+    return cleanAvatar;
   }
 
   async addGroupMembers(
@@ -1097,6 +1183,176 @@ class SurDatabaseService {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `groups/${groupId}`);
     }
+  }
+
+  async removeGroupMember(
+    token: string,
+    groupId: string,
+    targetUserId: string
+  ): Promise<{ group: GroupDetails | null; message: Message | null }> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.removeGroupMember(token, groupId, targetUserId);
+    }
+    const uid = requireFirebaseUid();
+    try {
+      const grpRef = doc(firebaseDb, "groups", groupId);
+      const grpSnap = await getDoc(grpRef);
+      if (!grpSnap.exists()) throw new Error("Group not found.");
+      const grp = grpSnap.data() as {
+        id: string;
+        name: string;
+        memberIds: string[];
+      };
+
+      const nextMembers = grp.memberIds.filter((id) => id !== targetUserId);
+      if (nextMembers.length === 0) {
+        throw new Error("Group must have at least one member.");
+      }
+
+      let targetName = "Member";
+      try {
+        const tSnap = await getDoc(doc(firebaseDb, "users", targetUserId));
+        if (tSnap.exists()) {
+          targetName = (tSnap.data() as User).name;
+        } else {
+          const demo = getDemoUserById(targetUserId);
+          if (demo) targetName = demo.name;
+        }
+      } catch {
+        const demo = getDemoUserById(targetUserId);
+        if (demo) targetName = demo.name;
+      }
+
+      const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+      const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
+      const now = Date.now();
+
+      await updateDoc(grpRef, { memberIds: nextMembers });
+      await updateDoc(doc(firebaseDb, "conversations", groupId), {
+        participantIds: nextMembers,
+        updatedAt: now,
+      });
+
+      const noticeRec: FirestoreMessageRecord = {
+        id: makeId("msg"),
+        conversationId: groupId,
+        senderId: uid,
+        senderName: myName,
+        receiverId: groupId,
+        isGroup: true,
+        type: "text",
+        text: `${myName} removed ${targetName}`,
+        status: "delivered",
+        createdAt: now,
+      };
+      await setDoc(
+        doc(firebaseDb, "conversations", groupId, "messages", noticeRec.id),
+        noticeRec
+      );
+      await updateDoc(doc(firebaseDb, "conversations", groupId), {
+        lastMessage: toLastMessageSummary(noticeRec),
+        updatedAt: now,
+      });
+
+      const updatedDetails = await this.getGroupDetails(token, groupId);
+      return { group: updatedDetails, message: noticeRec };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `groups/${groupId}`);
+    }
+  }
+
+  async leaveGroup(token: string, groupId: string): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.leaveGroup(token, groupId);
+      return;
+    }
+    const uid = requireFirebaseUid();
+    try {
+      const grpRef = doc(firebaseDb, "groups", groupId);
+      const grpSnap = await getDoc(grpRef);
+      if (grpSnap.exists()) {
+        const grp = grpSnap.data() as { id: string; name: string; memberIds: string[] };
+        const nextMembers = grp.memberIds.filter((id) => id !== uid);
+        const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+        const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
+        const now = Date.now();
+
+        if (nextMembers.length >= 1) {
+          // Post leave notice while still a participant, then remove self from group & conversation
+          try {
+            const noticeRec: FirestoreMessageRecord = {
+              id: makeId("msg"),
+              conversationId: groupId,
+              senderId: uid,
+              senderName: myName,
+              receiverId: groupId,
+              isGroup: true,
+              type: "text",
+              text: `${myName} left the group`,
+              status: "delivered",
+              createdAt: now,
+            };
+            await setDoc(
+              doc(firebaseDb, "conversations", groupId, "messages", noticeRec.id),
+              noticeRec
+            );
+            await updateDoc(doc(firebaseDb, "conversations", groupId), {
+              lastMessage: toLastMessageSummary(noticeRec),
+              participantIds: nextMembers,
+              updatedAt: now,
+            });
+          } catch {
+            await updateDoc(doc(firebaseDb, "conversations", groupId), {
+              participantIds: nextMembers,
+              updatedAt: now,
+            });
+          }
+          await updateDoc(grpRef, { memberIds: nextMembers });
+        } else {
+          // Last remaining member leaving -> clear conversation & hide group
+          await this.clearChatHistory(token, groupId);
+          try {
+            await deleteDoc(doc(firebaseDb, "conversations", groupId));
+          } catch {
+            // Ignore if already deleted
+          }
+          removeGroupPhoto(groupId);
+        }
+      }
+    } catch {
+      // Fall through to ensure group is cleaned up from user's contact list
+    }
+    await this.deleteContact(token, groupId);
+  }
+
+  async deleteGroup(token: string, groupId: string): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.deleteGroup(token, groupId);
+      return;
+    }
+    const uid = requireFirebaseUid();
+    try {
+      await this.clearChatHistory(token, groupId);
+    } catch {
+      // Ignore if messages already empty
+    }
+    try {
+      await deleteDoc(doc(firebaseDb, "conversations", groupId));
+    } catch {
+      // Ignore if conversation doc already removed
+    }
+    try {
+      const grpRef = doc(firebaseDb, "groups", groupId);
+      const grpSnap = await getDoc(grpRef);
+      if (grpSnap.exists()) {
+        // Remove all other members from the group (Firestore rules require >= 1 memberId and block hard delete)
+        await updateDoc(grpRef, { memberIds: [uid] });
+      }
+    } catch {
+      // Ignore if group doc inaccessible
+    }
+    removeGroupPhoto(groupId);
+    await this.deleteContact(token, groupId);
   }
 
   async fetchStatuses(token: string): Promise<StatusPost[]> {
@@ -2114,34 +2370,76 @@ class SurDatabaseService {
     voiceGender: TranslationVoiceGender = "female",
     fallbackTranscript?: string
   ): Promise<VoiceTranslationResult> {
-    if (!isStandaloneNative() && !token.startsWith("local_tok_")) {
-      try {
-        const headers = await this.getFreshAuthHeaders(token);
-        const res = await fetch(apiUrl("/api/translate/voice"), {
+    const normalized = audioBase64
+      ? await normalizeAudioForSpeech(audioBase64, mimeType)
+      : { base64: "", mimeType: mimeType || "audio/webm", pcm16kBase64: undefined };
+
+    let serverErrorMessage = "";
+
+    if (!isStandaloneNative() && !token.startsWith("local_tok_") && normalized.base64) {
+      const sendToServer = async (forceRefreshToken: boolean): Promise<Response> => {
+        let resolvedToken = token;
+        if (firebaseAuth.currentUser) {
+          try {
+            resolvedToken = await firebaseAuth.currentUser.getIdToken(forceRefreshToken);
+          } catch {
+            // Keep existing token if refresh fails
+          }
+        }
+        return fetch(apiUrl("/api/translate/voice"), {
           method: "POST",
           credentials: "include",
-          headers,
+          headers: this.authHeaders(resolvedToken),
           body: JSON.stringify({
-            audioBase64,
-            mimeType,
+            audioBase64: normalized.base64,
+            mimeType: normalized.mimeType,
             targetLanguage,
             includeAudio,
             voiceGender,
           }),
         });
+      };
+
+      try {
+        let res = await sendToServer(false);
+        if (res.status === 401 && firebaseAuth.currentUser) {
+          res = await sendToServer(true);
+        }
         if (res.ok) {
           return await parseJsonResponse<VoiceTranslationResult>(
             res,
             "Voice translation failed."
           );
         }
+        try {
+          const errPayload = (await res.json()) as { error?: string };
+          if (typeof errPayload?.error === "string" && errPayload.error.trim()) {
+            serverErrorMessage = errPayload.error.trim();
+          }
+        } catch {
+          // Ignore non-JSON error body
+        }
       } catch {
-        // Fall through to direct transcript translation fallback
+        // Fall through to transcript / native Android fallback
       }
     }
 
     if (fallbackTranscript && fallbackTranscript.trim()) {
       return translateVoiceFromTranscriptDirect(fallbackTranscript, targetLanguage);
+    }
+
+    if (normalized.pcm16kBase64) {
+      const nativeTranscript = await transcribeAudioOnNativeAndroid(
+        normalized.pcm16kBase64,
+        targetLanguage
+      );
+      if (nativeTranscript) {
+        return translateVoiceFromTranscriptDirect(nativeTranscript, targetLanguage);
+      }
+    }
+
+    if (serverErrorMessage) {
+      throw new Error(serverErrorMessage);
     }
 
     throw new Error("Could not detect clear speech in this voice message.");

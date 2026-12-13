@@ -1192,7 +1192,7 @@ async function startServer() {
 
   app.post("/api/translate/voice", requireAuth, async (req: AuthedRequest, res: Response) => {
     const { audioBase64, mimeType, targetLanguage, includeAudio, voiceGender } = req.body ?? {};
-    if (typeof audioBase64 !== "string" || audioBase64.length < 20 || audioBase64.length > 6_000_000) {
+    if (typeof audioBase64 !== "string" || audioBase64.length < 20 || audioBase64.length > 12_000_000) {
       res.status(400).json({ error: "Valid voice audio payload is required." });
       return;
     }

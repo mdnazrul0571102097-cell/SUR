@@ -1,11 +1,12 @@
-import { B as useBackHandler, C as BLOCKED_USERS_CHANGED_EVENT, Ct as Check, D as speakTranslatedVoiceLocally, Dt as ArrowLeft, E as rememberVoiceTranscript, Et as BellOff, H as require_jsx_runtime, O as startLiveSpeechCapture, Ot as createLucideIcon, R as Avatar, St as ChevronDown, T as getRememberedVoiceTranscript, Tt as Bell, U as authService, X as TRANSLATIONS, Y as SUPPORTED_LANGUAGES, Z as getLocaleForLanguage, a as hasDownloadedMediaOnDevice, at as Trash2, c as shouldAutoDownloadMedia, ct as Plus, d as getCustomWallpaperUrl, dt as PhoneMissed, f as getCustomWallpaperUrlSync, ft as Mic, gt as Image, ht as Lock, k as stopLocalSpeechPlayback, kt as require_react, l as CUSTOM_WALLPAPER_EVENT, lt as Pin, mt as MapPin, n as OUTBOUND_TRANSLATE_STORAGE_KEY, nt as Video, o as markMediaDownloadedOnDevice, ot as ShieldCheck, p as saveCustomWallpaper, rt as Users, s as sessionMediaCache, st as Search, tt as X, u as getCustomWallpaperMeta, ut as Phone, vt as FileText, w as dbService, wt as Camera, z as setNativeSecureScreen } from "./index-BKxSbadV.js";
-import { t as Copy } from "./copy-Dw5VP8_W.js";
-import { a as Square, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as Languages, r as SOLID_WALLPAPERS, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-DKCfVbRd.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-Ex3IMESj.js";
-import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-DBN4TQzG.js";
-import { t as ShieldAlert } from "./shield-alert-CAYvSyIn.js";
-import { t as UserPlus } from "./user-plus-DdPQkONY.js";
-import { t as Volume2 } from "./volume-2-BjqaEB6n.js";
+import { A as stopLocalSpeechPlayback, At as Bell, B as setNativeSecureScreen, Ct as FileText, D as rememberVoiceTranscript, Dt as ChevronDown, E as getRememberedVoiceTranscript, G as GROUP_PHOTO_CHANGED_EVENT, K as compressGroupPhotoFile, Mt as ArrowLeft, Nt as createLucideIcon, O as speakTranslatedVoiceLocally, Ot as Check, Pt as require_react, T as dbService, U as require_jsx_runtime, V as useBackHandler, W as authService, X as isStandaloneNative, _t as Mic, a as hasDownloadedMediaOnDevice, bt as Lock, c as shouldAutoDownloadMedia, ct as Users, d as getCustomWallpaperMeta, dt as ShieldCheck, et as SUPPORTED_LANGUAGES, f as getCustomWallpaperUrl, ft as Search, gt as PhoneMissed, ht as Phone, jt as BellOff, k as startLiveSpeechCapture, kt as Camera, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, mt as Pin, n as OUTBOUND_TRANSLATE_STORAGE_KEY, nt as getLocaleForLanguage, o as markMediaDownloadedOnDevice, ot as X, p as getCustomWallpaperUrlSync, pt as Plus, q as getGroupPhoto, s as sessionMediaCache, st as Video, tt as TRANSLATIONS, u as clearAllPeerCustomWallpapers, ut as Trash2, w as BLOCKED_USERS_CHANGED_EVENT, xt as Image, yt as MapPin, z as Avatar } from "./index-gOVGpRgf.js";
+import { t as Copy } from "./copy-oSUL-UYU.js";
+import { a as Square, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-CubbhF24.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-Ci2XBKqB.js";
+import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-CNNxalWB.js";
+import { t as ShieldAlert } from "./shield-alert-C6Ekl7TM.js";
+import { a as getAdaptiveVoiceBitrate, c as Sparkles, t as acquireCleanVoiceRecordingStream } from "./audioClarity-Dtw1oaPE.js";
+import { t as UserPlus } from "./user-plus-DGbt3hjU.js";
+import { t as Volume2 } from "./volume-2-CtPNzQ7X.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -347,32 +348,6 @@ var Smile = createLucideIcon("smile", [
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
-var Sparkles = createLucideIcon("sparkles", [
-	["path", {
-		d: "M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z",
-		key: "1s2grr"
-	}],
-	["path", {
-		d: "M20 2v4",
-		key: "1rf3ol"
-	}],
-	["path", {
-		d: "M22 4h-4",
-		key: "gwowj6"
-	}],
-	["circle", {
-		cx: "4",
-		cy: "20",
-		r: "2",
-		key: "6kqj1y"
-	}]
-]);
-/**
-* @license lucide-react v0.546.0 - ISC
-*
-* This source code is licensed under the ISC license.
-* See the LICENSE file in the root directory of this source tree.
-*/
 var UserMinus = createLucideIcon("user-minus", [
 	["path", {
 		d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2",
@@ -487,6 +462,41 @@ function ViewOnceIcon({ className = "w-4 h-4", viewed = false }) {
 		]
 	});
 }
+var MESSAGE_REACTIONS_STORAGE_KEY = "sur_msg_reactions_v1";
+var MESSAGE_REACTIONS_CHANNEL = "sur_msg_reactions_v1";
+var QUICK_REACTION_EMOJIS = [
+	"👍",
+	"❤️",
+	"😂",
+	"😮",
+	"😢",
+	"🙏"
+];
+var EXTRA_REACTION_EMOJIS = [
+	"🔥",
+	"👏",
+	"🎉",
+	"😍",
+	"💯",
+	"😡",
+	"🤝"
+];
+function readStoredMessageReactions() {
+	try {
+		const raw = localStorage.getItem(MESSAGE_REACTIONS_STORAGE_KEY);
+		if (!raw) return {};
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object") return {};
+		return parsed;
+	} catch {
+		return {};
+	}
+}
+function saveStoredMessageReactions(map) {
+	try {
+		localStorage.setItem(MESSAGE_REACTIONS_STORAGE_KEY, JSON.stringify(map));
+	} catch {}
+}
 function isSameDay(a, b) {
 	return a.getDate() === b.getDate() && a.getMonth() === b.getMonth() && a.getFullYear() === b.getFullYear();
 }
@@ -560,8 +570,12 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const [newGroupNameDraft, setNewGroupNameDraft] = (0, import_react.useState)("");
 	const [addingMembers, setAddingMembers] = (0, import_react.useState)(false);
 	const [wallpaperOpen, setWallpaperOpen] = (0, import_react.useState)(false);
+	const [pendingWallpaperChoice, setPendingWallpaperChoice] = (0, import_react.useState)(null);
+	const [applyingWallpaper, setApplyingWallpaper] = (0, import_react.useState)(false);
 	const [customWallpaperUrl, setCustomWallpaperUrl] = (0, import_react.useState)(() => getCustomWallpaperUrlSync());
 	const [customWallpaperName, setCustomWallpaperName] = (0, import_react.useState)(() => getCustomWallpaperMeta()?.fileName || "");
+	const [peerCustomWallpaperUrl, setPeerCustomWallpaperUrl] = (0, import_react.useState)(() => getCustomWallpaperUrlSync(peer.id));
+	const [peerCustomWallpaperName, setPeerCustomWallpaperName] = (0, import_react.useState)(() => getCustomWallpaperMeta(peer.id)?.fileName || "");
 	const [wallpaperError, setWallpaperError] = (0, import_react.useState)("");
 	const [clearConfirmOpen, setClearConfirmOpen] = (0, import_react.useState)(false);
 	const [clearingChat, setClearingChat] = (0, import_react.useState)(false);
@@ -572,6 +586,15 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const [isBlockedPeer, setIsBlockedPeer] = (0, import_react.useState)(false);
 	const [menuActionLoading, setMenuActionLoading] = (0, import_react.useState)(false);
 	const [autoDeleteNow, setAutoDeleteNow] = (0, import_react.useState)(() => Date.now());
+	const [groupProfileOpen, setGroupProfileOpen] = (0, import_react.useState)(false);
+	const [groupDetails, setGroupDetails] = (0, import_react.useState)(null);
+	const [groupDetailsLoading, setGroupDetailsLoading] = (0, import_react.useState)(false);
+	const [groupAvatar, setGroupAvatar] = (0, import_react.useState)(() => isGroup ? peer.avatar || getGroupPhoto(peer.id) : "");
+	const [groupActionLoading, setGroupActionLoading] = (0, import_react.useState)(false);
+	const [removeMemberTarget, setRemoveMemberTarget] = (0, import_react.useState)(null);
+	const [leaveGroupConfirmOpen, setLeaveGroupConfirmOpen] = (0, import_react.useState)(false);
+	const [deleteGroupConfirmOpen, setDeleteGroupConfirmOpen] = (0, import_react.useState)(false);
+	const groupPhotoInputRef = (0, import_react.useRef)(null);
 	const [contactPickerOpen, setContactPickerOpen] = (0, import_react.useState)(false);
 	const [cameraModalOpen, setCameraModalOpen] = (0, import_react.useState)(false);
 	const [cameraError, setCameraError] = (0, import_react.useState)("");
@@ -586,6 +609,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const [lightboxMenuOpen, setLightboxMenuOpen] = (0, import_react.useState)(false);
 	const [replyTo, setReplyTo] = (0, import_react.useState)(null);
 	const [contextMenuMsg, setContextMenuMsg] = (0, import_react.useState)(null);
+	const [reactionPickerExpanded, setReactionPickerExpanded] = (0, import_react.useState)(false);
+	const [messageReactions, setMessageReactions] = (0, import_react.useState)(() => readStoredMessageReactions());
 	const [forwardMsg, setForwardMsg] = (0, import_react.useState)(null);
 	const [forwardingToId, setForwardingToId] = (0, import_react.useState)(null);
 	const [actionToast, setActionToast] = (0, import_react.useState)("");
@@ -600,6 +625,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const [recordSeconds, setRecordSeconds] = (0, import_react.useState)(0);
 	const [micError, setMicError] = (0, import_react.useState)("");
 	const mediaRecorderRef = (0, import_react.useRef)(null);
+	const recordingCleanupRef = (0, import_react.useRef)(null);
 	const speechCapturerRef = (0, import_react.useRef)(null);
 	const recordChunksRef = (0, import_react.useRef)([]);
 	const recordTimerRef = (0, import_react.useRef)(null);
@@ -655,13 +681,31 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		messageRenderCount,
 		searchOpen
 	]);
-	const syncDraftFromEl = (el, fallbackData) => {
-		const val = el.value || fallbackData || "";
-		setDraft(val);
+	const composingTextRef = (0, import_react.useRef)("");
+	const isComposingRef = (0, import_react.useRef)(false);
+	const lastDraftRef = (0, import_react.useRef)("");
+	const [composerFocused, setComposerFocused] = (0, import_react.useState)(false);
+	const getLiveComposerText = () => {
+		const domVal = textareaRef.current?.value ?? "";
+		if (domVal.length > 0) return domVal;
+		if (composingTextRef.current.length > 0) return composingTextRef.current;
+		return draft;
+	};
+	const syncDraftFromEl = (el, options) => {
+		const domVal = el.value;
+		const fallback = options?.fallbackData ?? composingTextRef.current;
+		const nextVal = domVal.length > 0 ? domVal : isComposingRef.current && !options?.allowEmptyDuringComposition && fallback ? fallback : domVal;
+		if (nextVal !== lastDraftRef.current) {
+			lastDraftRef.current = nextVal;
+			setDraft(nextVal);
+		}
 		el.style.height = "auto";
-		el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+		if (nextVal) el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
 	};
 	const setComposerDraft = (nextText) => {
+		composingTextRef.current = "";
+		isComposingRef.current = false;
+		lastDraftRef.current = nextText;
 		if (textareaRef.current) {
 			textareaRef.current.value = nextText;
 			textareaRef.current.style.height = "auto";
@@ -669,6 +713,105 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		}
 		setDraft(nextText);
 	};
+	(0, import_react.useEffect)(() => {
+		const el = textareaRef.current;
+		if (!el) return;
+		const handleBeforeInput = (ev) => {
+			const ie = ev;
+			const inputType = ie.inputType || "";
+			if (inputType.startsWith("delete")) {
+				if (inputType !== "deleteCompositionText") composingTextRef.current = "";
+				requestAnimationFrame(() => {
+					if (textareaRef.current) {
+						if (!textareaRef.current.value) composingTextRef.current = "";
+						syncDraftFromEl(textareaRef.current, { allowEmptyDuringComposition: true });
+					}
+				});
+				return;
+			}
+			if (typeof ie.data === "string" && ie.data.length > 0) {
+				if (inputType.includes("Composition")) isComposingRef.current = true;
+				composingTextRef.current = el.value.length > 0 ? el.value : ie.data;
+				syncDraftFromEl(el, { fallbackData: composingTextRef.current });
+				requestAnimationFrame(() => {
+					if (textareaRef.current) syncDraftFromEl(textareaRef.current, { fallbackData: composingTextRef.current });
+				});
+			}
+		};
+		const handleNativeInput = (ev) => {
+			const ie = ev;
+			const inputType = ie.inputType || "";
+			if (ie.isComposing) isComposingRef.current = true;
+			if (typeof ie.data === "string" && ie.data.length > 0 && !el.value) composingTextRef.current = ie.data;
+			else if (el.value.length > 0) composingTextRef.current = ie.isComposing ? el.value : "";
+			else if (inputType.startsWith("delete") || !ie.isComposing) composingTextRef.current = "";
+			syncDraftFromEl(el, {
+				fallbackData: composingTextRef.current,
+				allowEmptyDuringComposition: inputType.startsWith("delete") && !el.value
+			});
+		};
+		const handleTextInput = (ev) => {
+			const data = ev.data;
+			if (typeof data === "string" && data.length > 0) {
+				composingTextRef.current = el.value.length > 0 ? el.value : data;
+				syncDraftFromEl(el, { fallbackData: composingTextRef.current });
+			}
+		};
+		const handleCompStart = () => {
+			isComposingRef.current = true;
+		};
+		const handleCompUpdate = (ev) => {
+			isComposingRef.current = true;
+			if (typeof ev.data === "string") composingTextRef.current = ev.data;
+			syncDraftFromEl(el, {
+				fallbackData: composingTextRef.current,
+				allowEmptyDuringComposition: ev.data === ""
+			});
+			requestAnimationFrame(() => {
+				if (textareaRef.current) syncDraftFromEl(textareaRef.current, {
+					fallbackData: composingTextRef.current,
+					allowEmptyDuringComposition: ev.data === ""
+				});
+			});
+		};
+		const handleCompEnd = () => {
+			isComposingRef.current = false;
+			composingTextRef.current = "";
+			syncDraftFromEl(el, { allowEmptyDuringComposition: true });
+			requestAnimationFrame(() => {
+				if (textareaRef.current) syncDraftFromEl(textareaRef.current, { allowEmptyDuringComposition: true });
+			});
+		};
+		el.addEventListener("beforeinput", handleBeforeInput);
+		el.addEventListener("input", handleNativeInput);
+		el.addEventListener("textInput", handleTextInput);
+		el.addEventListener("compositionstart", handleCompStart);
+		el.addEventListener("compositionupdate", handleCompUpdate);
+		el.addEventListener("compositionend", handleCompEnd);
+		return () => {
+			el.removeEventListener("beforeinput", handleBeforeInput);
+			el.removeEventListener("input", handleNativeInput);
+			el.removeEventListener("textInput", handleTextInput);
+			el.removeEventListener("compositionstart", handleCompStart);
+			el.removeEventListener("compositionupdate", handleCompUpdate);
+			el.removeEventListener("compositionend", handleCompEnd);
+		};
+	}, [
+		recording,
+		Boolean(pendingVoice),
+		peer.id
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!composerFocused) return;
+		const timer = window.setInterval(() => {
+			const el = textareaRef.current;
+			if (!el) return;
+			const domVal = el.value;
+			if (domVal.length > 0 && domVal !== lastDraftRef.current) syncDraftFromEl(el);
+			else if (domVal.length === 0 && !isComposingRef.current && !composingTextRef.current && lastDraftRef.current.length > 0) syncDraftFromEl(el, { allowEmptyDuringComposition: true });
+		}, 80);
+		return () => window.clearInterval(timer);
+	}, [composerFocused]);
 	const autoTranslatedIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
 	(0, import_react.useEffect)(() => {
 		setTranslateTarget(translationLanguage || language);
@@ -677,17 +820,80 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		const syncWallpaper = () => {
 			setCustomWallpaperUrl(getCustomWallpaperUrlSync());
 			setCustomWallpaperName(getCustomWallpaperMeta()?.fileName || "");
+			setPeerCustomWallpaperUrl(getCustomWallpaperUrlSync(peer.id));
+			setPeerCustomWallpaperName(getCustomWallpaperMeta(peer.id)?.fileName || "");
 		};
+		syncWallpaper();
 		getCustomWallpaperUrl().then((url) => {
-			if (url) setCustomWallpaperUrl(url);
+			setCustomWallpaperUrl(url);
 			setCustomWallpaperName(getCustomWallpaperMeta()?.fileName || "");
+		});
+		getCustomWallpaperUrl(peer.id).then((url) => {
+			setPeerCustomWallpaperUrl(url);
+			setPeerCustomWallpaperName(getCustomWallpaperMeta(peer.id)?.fileName || "");
 		});
 		window.addEventListener(CUSTOM_WALLPAPER_EVENT, syncWallpaper);
 		return () => window.removeEventListener(CUSTOM_WALLPAPER_EVENT, syncWallpaper);
-	}, []);
+	}, [peer.id]);
+	(0, import_react.useEffect)(() => {
+		if (!wallpaperOpen && pendingWallpaperChoice) {
+			if (pendingWallpaperChoice.kind === "gallery_file") try {
+				URL.revokeObjectURL(pendingWallpaperChoice.previewUrl);
+			} catch {}
+			setPendingWallpaperChoice(null);
+		}
+	}, [wallpaperOpen, pendingWallpaperChoice]);
 	(0, import_react.useEffect)(() => {
 		autoTranslatedIdsRef.current.clear();
 	}, [peer.id, translateTarget]);
+	(0, import_react.useEffect)(() => {
+		setGroupProfileOpen(false);
+		setGroupDetails(null);
+		setRemoveMemberTarget(null);
+		setLeaveGroupConfirmOpen(false);
+		setDeleteGroupConfirmOpen(false);
+		if (!isGroup) {
+			setGroupAvatar("");
+			return;
+		}
+		const syncGroupPhoto = () => {
+			setGroupAvatar(getGroupPhoto(peer.id) || peer.avatar || "");
+		};
+		syncGroupPhoto();
+		window.addEventListener(GROUP_PHOTO_CHANGED_EVENT, syncGroupPhoto);
+		return () => window.removeEventListener(GROUP_PHOTO_CHANGED_EVENT, syncGroupPhoto);
+	}, [
+		isGroup,
+		peer.id,
+		peer.avatar
+	]);
+	(0, import_react.useEffect)(() => {
+		const syncFromStorage = () => {
+			setMessageReactions(readStoredMessageReactions());
+		};
+		const handleStorage = (ev) => {
+			if (ev.key === MESSAGE_REACTIONS_STORAGE_KEY) syncFromStorage();
+		};
+		window.addEventListener("storage", handleStorage);
+		let channel = null;
+		if (typeof BroadcastChannel !== "undefined") try {
+			channel = new BroadcastChannel(MESSAGE_REACTIONS_CHANNEL);
+			channel.onmessage = () => {
+				syncFromStorage();
+			};
+		} catch {
+			channel = null;
+		}
+		return () => {
+			window.removeEventListener("storage", handleStorage);
+			try {
+				channel?.close();
+			} catch {}
+		};
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if (!contextMenuMsg) setReactionPickerExpanded(false);
+	}, [contextMenuMsg]);
 	(0, import_react.useEffect)(() => {
 		if (isGroup) {
 			setIsBlockedPeer(false);
@@ -746,6 +952,9 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		searchOpen
 	]);
 	(0, import_react.useEffect)(() => {
+		composingTextRef.current = "";
+		isComposingRef.current = false;
+		lastDraftRef.current = "";
 		if (textareaRef.current) {
 			textareaRef.current.value = "";
 			textareaRef.current.style.height = "auto";
@@ -1131,12 +1340,71 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			showToast(t.chatRoom.copiedNotice);
 		}
 	};
+	const handleToggleMessageReaction = (msgId, emoji) => {
+		setMessageReactions((prev) => {
+			const existingForMsg = { ...prev[msgId] || {} };
+			if (existingForMsg[currentUser.id] === emoji) delete existingForMsg[currentUser.id];
+			else existingForMsg[currentUser.id] = emoji;
+			const next = { ...prev };
+			if (Object.keys(existingForMsg).length === 0) delete next[msgId];
+			else next[msgId] = existingForMsg;
+			saveStoredMessageReactions(next);
+			if (typeof BroadcastChannel !== "undefined") try {
+				const ch = new BroadcastChannel(MESSAGE_REACTIONS_CHANNEL);
+				ch.postMessage({ msgId });
+				ch.close();
+			} catch {}
+			return next;
+		});
+	};
+	const renderMessageReactions = (msg, isMine) => {
+		const combined = {
+			...msg.reactions || {},
+			...messageReactions[msg.id] || {}
+		};
+		const entries = Object.entries(combined).filter(([, em]) => Boolean(em));
+		if (entries.length === 0) return null;
+		const counts = /* @__PURE__ */ new Map();
+		for (const [uid, em] of entries) {
+			const cur = counts.get(em) || {
+				count: 0,
+				reactedByMe: false
+			};
+			cur.count += 1;
+			if (uid === currentUser.id) cur.reactedByMe = true;
+			counts.set(em, cur);
+		}
+		return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: `relative z-10 -mt-2 mb-1 flex flex-wrap items-center gap-1 ${isMine ? "justify-end me-2" : "justify-start ms-2"}`,
+			onPointerDown: (e) => e.stopPropagation(),
+			children: Array.from(counts.entries()).map(([em, info]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: (e) => {
+					e.stopPropagation();
+					handleToggleMessageReaction(msg.id, em);
+				},
+				"aria-label": em,
+				className: `inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[13px] leading-none shadow-xs border transition-transform active:scale-95 ${isPrivacyChat ? info.reactedByMe ? "bg-[#243B5C] border-sky-400/70 text-white" : "bg-[#242B38] border-slate-700 text-slate-100" : info.reactedByMe ? "bg-[#EBF4FF] border-[#167BE0]/45 text-slate-900" : "bg-white border-slate-200/90 text-slate-800"}`,
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: em }), info.count > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "text-[11px] font-semibold tabular-nums",
+					children: info.count
+				})]
+			}, em))
+		});
+	};
 	const handleDeleteSingleMessage = async (m) => {
 		setContextMenuMsg(null);
 		if (lightboxMedia?.msg.id === m.id) {
 			setLightboxMedia(null);
 			setLightboxMenuOpen(false);
 		}
+		setMessageReactions((prev) => {
+			if (!prev[m.id]) return prev;
+			const next = { ...prev };
+			delete next[m.id];
+			saveStoredMessageReactions(next);
+			return next;
+		});
 		try {
 			await dbService.deleteMessage(token, m.id);
 			onDeleteMessage(peer.id, m.id);
@@ -1283,12 +1551,12 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	};
 	const handleSendText = async (e) => {
 		e?.preventDefault();
-		const trimmed = (textareaRef.current?.value ?? draft).trim();
+		const trimmed = getLiveComposerText().trim();
 		if (!trimmed || sending || translatingSend) return;
 		await dispatchTextMessage(trimmed);
 	};
 	const handleTranslateAndSendText = async (targetLang) => {
-		const trimmed = (textareaRef.current?.value ?? draft).trim();
+		const trimmed = getLiveComposerText().trim();
 		if (!trimmed || sending || translatingSend) return;
 		setTranslatingSend(true);
 		setComposerError("");
@@ -1684,15 +1952,19 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		setSendMenuOpen(false);
 		setTrayMode("none");
 		try {
-			const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+			recordingCleanupRef.current?.();
+			recordingCleanupRef.current = null;
+			const { stream, cleanup } = await acquireCleanVoiceRecordingStream(lowDataMode);
+			recordingCleanupRef.current = cleanup;
 			const mimeType = [
 				"audio/webm;codecs=opus",
 				"audio/webm",
-				"audio/mp4"
+				"audio/mp4",
+				"audio/ogg;codecs=opus"
 			].find((mt) => MediaRecorder.isTypeSupported(mt)) || "";
 			const options = {};
 			if (mimeType) options.mimeType = mimeType;
-			options.audioBitsPerSecond = lowDataMode ? 16e3 : 32e3;
+			options.audioBitsPerSecond = getAdaptiveVoiceBitrate(lowDataMode);
 			const recorder = new MediaRecorder(stream, options);
 			recordChunksRef.current = [];
 			cancelRecordingRef.current = false;
@@ -1702,12 +1974,15 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
 			};
 			recorder.onstop = async () => {
-				stream.getTracks().forEach((track) => track.stop());
+				recordingCleanupRef.current?.();
+				recordingCleanupRef.current = null;
 				if (recordTimerRef.current) {
 					clearInterval(recordTimerRef.current);
 					recordTimerRef.current = null;
 				}
-				const capturedTranscript = cancelRecordingRef.current ? (speechCapturerRef.current?.abort(), "") : speechCapturerRef.current?.stopAndGetTranscript() || "";
+				let capturedTranscript = "";
+				if (cancelRecordingRef.current) speechCapturerRef.current?.abort();
+				else if (speechCapturerRef.current) capturedTranscript = await speechCapturerRef.current.stopAndGetTranscript();
 				speechCapturerRef.current = null;
 				setRecording(false);
 				if (cancelRecordingRef.current || recordChunksRef.current.length === 0) return;
@@ -1731,19 +2006,33 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				reader.readAsDataURL(blob);
 			};
 			mediaRecorderRef.current = recorder;
-			speechCapturerRef.current = startLiveSpeechCapture(language);
-			recorder.start();
+			speechCapturerRef.current = isStandaloneNative() ? startLiveSpeechCapture(language) : null;
+			recorder.start(250);
 			setRecording(true);
 			recordTimerRef.current = setInterval(() => {
 				recordSecondsRef.current += 1;
 				setRecordSeconds(recordSecondsRef.current);
 			}, 1e3);
 		} catch {
+			recordingCleanupRef.current?.();
+			recordingCleanupRef.current = null;
 			speechCapturerRef.current?.abort();
 			speechCapturerRef.current = null;
 			setMicError(t.chatRoom.micDenied);
 		}
 	};
+	(0, import_react.useEffect)(() => {
+		return () => {
+			if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+				cancelRecordingRef.current = true;
+				try {
+					mediaRecorderRef.current.stop();
+				} catch {}
+			}
+			recordingCleanupRef.current?.();
+			recordingCleanupRef.current = null;
+		};
+	}, []);
 	const stopRecording = () => {
 		if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
 			cancelRecordingRef.current = false;
@@ -1771,8 +2060,19 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		setPendingVoice(null);
 	}, 45);
 	useBackHandler(mediaModalOpen, () => setMediaModalOpen(false), 50);
-	useBackHandler(addMembersOpen, () => setAddMembersOpen(false), 50);
-	useBackHandler(wallpaperOpen, () => setWallpaperOpen(false), 50);
+	useBackHandler(groupProfileOpen, () => setGroupProfileOpen(false), 48);
+	useBackHandler(Boolean(removeMemberTarget), () => setRemoveMemberTarget(null), 58);
+	useBackHandler(leaveGroupConfirmOpen, () => setLeaveGroupConfirmOpen(false), 58);
+	useBackHandler(deleteGroupConfirmOpen, () => setDeleteGroupConfirmOpen(false), 58);
+	useBackHandler(addMembersOpen, () => setAddMembersOpen(false), 55);
+	useBackHandler(wallpaperOpen, () => {
+		if (pendingWallpaperChoice) {
+			if (pendingWallpaperChoice.kind === "gallery_file") try {
+				URL.revokeObjectURL(pendingWallpaperChoice.previewUrl);
+			} catch {}
+			setPendingWallpaperChoice(null);
+		} else setWallpaperOpen(false);
+	}, 50);
 	useBackHandler(clearConfirmOpen, () => setClearConfirmOpen(false), 50);
 	useBackHandler(privacyChatModalOpen, () => setPrivacyChatModalOpen(false), 50);
 	useBackHandler(reportConfirmOpen, () => setReportConfirmOpen(false), 50);
@@ -1982,25 +2282,105 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			setMenuActionLoading(false);
 		}
 	};
-	const handleChangeWallpaper = async (bg, extraName) => {
-		try {
-			onUserUpdated(await authService.updatePreferences(token, {
-				chatBackground: bg,
-				...extraName ? { customWallpaperName: extraName } : {}
-			}));
-		} catch {}
+	const clearPendingWallpaperChoice = () => {
+		setPendingWallpaperChoice((prev) => {
+			if (prev?.kind === "gallery_file") try {
+				URL.revokeObjectURL(prev.previewUrl);
+			} catch {}
+			return null;
+		});
 	};
-	const handlePickChatGalleryWallpaper = async (file) => {
+	const handleSelectWallpaperOption = (bg, extraName) => {
+		setWallpaperError("");
+		clearPendingWallpaperChoice();
+		setPendingWallpaperChoice({
+			kind: "preset",
+			bg,
+			extraName
+		});
+	};
+	const handlePickChatGalleryWallpaper = (file) => {
 		if (!file) return;
 		setWallpaperError("");
+		if (!file.type.startsWith("image/") && !/\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(file.name)) {
+			setWallpaperError(t.profilePage.sections.customWallpaperError);
+			return;
+		}
+		if (file.size > 20971520) {
+			setWallpaperError(t.profilePage.sections.customWallpaperError);
+			return;
+		}
+		clearPendingWallpaperChoice();
+		const previewUrl = URL.createObjectURL(file);
+		setPendingWallpaperChoice({
+			kind: "gallery_file",
+			file,
+			previewUrl
+		});
+	};
+	const handleApplyWallpaperWithScope = async (scope) => {
+		if (!pendingWallpaperChoice || applyingWallpaper) return;
+		setApplyingWallpaper(true);
+		setWallpaperError("");
 		try {
-			const saved = await saveCustomWallpaper(file);
-			setCustomWallpaperUrl(saved.url);
-			setCustomWallpaperName(saved.fileName);
-			await handleChangeWallpaper("custom", saved.fileName);
+			const existingByPeer = currentUser.preferences?.chatBackgroundByPeer || {};
+			const existingNamesByPeer = currentUser.preferences?.customWallpaperNameByPeer || {};
+			if (pendingWallpaperChoice.kind === "gallery_file") {
+				if (scope === "this_chat") {
+					const saved = await saveCustomWallpaper(pendingWallpaperChoice.file, peer.id);
+					setPeerCustomWallpaperUrl(saved.url);
+					setPeerCustomWallpaperName(saved.fileName);
+					onUserUpdated(await authService.updatePreferences(token, {
+						chatBackgroundByPeer: {
+							...existingByPeer,
+							[peer.id]: "custom"
+						},
+						customWallpaperNameByPeer: {
+							...existingNamesByPeer,
+							[peer.id]: saved.fileName
+						}
+					}));
+				} else {
+					const saved = await saveCustomWallpaper(pendingWallpaperChoice.file);
+					setCustomWallpaperUrl(saved.url);
+					setCustomWallpaperName(saved.fileName);
+					clearAllPeerCustomWallpapers();
+					onUserUpdated(await authService.updatePreferences(token, {
+						chatBackground: "custom",
+						customWallpaperName: saved.fileName,
+						chatBackgroundByPeer: {},
+						customWallpaperNameByPeer: {}
+					}));
+				}
+			} else {
+				const { bg, extraName } = pendingWallpaperChoice;
+				if (scope === "this_chat") {
+					const nextNamesByPeer = { ...existingNamesByPeer };
+					if (bg === "custom" && extraName) nextNamesByPeer[peer.id] = extraName;
+					else delete nextNamesByPeer[peer.id];
+					onUserUpdated(await authService.updatePreferences(token, {
+						chatBackgroundByPeer: {
+							...existingByPeer,
+							[peer.id]: bg
+						},
+						customWallpaperNameByPeer: nextNamesByPeer
+					}));
+				} else {
+					clearAllPeerCustomWallpapers();
+					onUserUpdated(await authService.updatePreferences(token, {
+						chatBackground: bg,
+						...extraName ? { customWallpaperName: extraName } : {},
+						chatBackgroundByPeer: {},
+						customWallpaperNameByPeer: {}
+					}));
+				}
+			}
+			clearPendingWallpaperChoice();
 			setWallpaperOpen(false);
 		} catch {
 			setWallpaperError(t.profilePage.sections.customWallpaperError);
+		} finally {
+			setApplyingWallpaper(false);
 		}
 	};
 	const handleConfirmClearChat = async () => {
@@ -2015,6 +2395,89 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			setClearingChat(false);
 		}
 	};
+	const loadGroupDetails = async () => {
+		if (!isGroup) return;
+		setGroupDetailsLoading(true);
+		try {
+			const details = await dbService.getGroupDetails(token, peer.id);
+			if (details) {
+				setGroupDetails(details);
+				if (details.avatar) setGroupAvatar(details.avatar);
+			}
+		} catch {} finally {
+			setGroupDetailsLoading(false);
+		}
+	};
+	const openGroupProfile = () => {
+		if (!isGroup) return;
+		setMenuOpen(false);
+		setGroupProfileOpen(true);
+		loadGroupDetails();
+	};
+	const handleUpdateGroupPhoto = async (e) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file || !isGroup) return;
+		setGroupActionLoading(true);
+		try {
+			const compressed = await compressGroupPhotoFile(file);
+			await dbService.updateGroupPhoto(token, peer.id, compressed);
+			setGroupAvatar(compressed);
+			setGroupDetails((prev) => prev ? {
+				...prev,
+				avatar: compressed
+			} : prev);
+			showToast(t.chatRoom.groupPhotoUpdated);
+		} catch {
+			setComposerError(t.profilePage.sections.customWallpaperError);
+		} finally {
+			setGroupActionLoading(false);
+		}
+	};
+	const handleConfirmRemoveMember = async () => {
+		if (!removeMemberTarget || !isGroup || groupActionLoading) return;
+		setGroupActionLoading(true);
+		try {
+			const res = await dbService.removeGroupMember(token, peer.id, removeMemberTarget.id);
+			if (res.message) onMessageSent(res.message);
+			if (res.group) setGroupDetails(res.group);
+			else await loadGroupDetails();
+			setRemoveMemberTarget(null);
+			showToast(t.chatRoom.groupMemberRemovedToast);
+		} catch (err) {
+			setComposerError(err instanceof Error ? err.message : t.errors.generic);
+		} finally {
+			setGroupActionLoading(false);
+		}
+	};
+	const handleConfirmLeaveGroup = async () => {
+		if (!isGroup || groupActionLoading) return;
+		setGroupActionLoading(true);
+		try {
+			await dbService.leaveGroup(token, peer.id);
+			setLeaveGroupConfirmOpen(false);
+			setGroupProfileOpen(false);
+			onContactDeleted?.(peer.id);
+		} catch (err) {
+			setComposerError(err instanceof Error ? err.message : t.errors.generic);
+		} finally {
+			setGroupActionLoading(false);
+		}
+	};
+	const handleConfirmDeleteGroup = async () => {
+		if (!isGroup || groupActionLoading) return;
+		setGroupActionLoading(true);
+		try {
+			await dbService.deleteGroup(token, peer.id);
+			setDeleteGroupConfirmOpen(false);
+			setGroupProfileOpen(false);
+			onContactDeleted?.(peer.id);
+		} catch (err) {
+			setComposerError(err instanceof Error ? err.message : t.errors.generic);
+		} finally {
+			setGroupActionLoading(false);
+		}
+	};
 	const handleAddMembersSubmit = async (e) => {
 		e.preventDefault();
 		if (selectedMemberIds.length === 0 || addingMembers) return;
@@ -2025,6 +2488,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				if (res.message) onMessageSent(res.message);
 				setAddMembersOpen(false);
 				setSelectedMemberIds([]);
+				if (groupProfileOpen) loadGroupDetails();
 			} else {
 				const gName = newGroupNameDraft.trim() || `${currentUser.name.split(" ")[0]} & ${peer.name.split(" ")[0]}`;
 				const grp = await dbService.createGroup(token, gName, [peer.id, ...selectedMemberIds]);
@@ -2073,7 +2537,11 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		code,
 		label: sendLabelMap[code]
 	}));
-	const wallpaper = getWallpaperDisplayStyle(chatBackground, customWallpaperUrl);
+	const peerBgOverride = currentUser.preferences?.chatBackgroundByPeer?.[peer.id];
+	const effectiveChatBackground = peerBgOverride || chatBackground;
+	const effectiveCustomWallpaperUrl = peerBgOverride === "custom" ? peerCustomWallpaperUrl || customWallpaperUrl : customWallpaperUrl;
+	const effectiveCustomWallpaperName = peerBgOverride === "custom" ? currentUser.preferences?.customWallpaperNameByPeer?.[peer.id] || peerCustomWallpaperName || customWallpaperName : currentUser.preferences?.customWallpaperName || customWallpaperName;
+	const wallpaper = getWallpaperDisplayStyle(effectiveChatBackground, effectiveCustomWallpaperUrl);
 	const fontClass = CHAT_FONT_CLASSES[chatFontSize] || CHAT_FONT_CLASSES.medium;
 	const autoDeleteLabelText = autoDeleteMode === "24h" ? t.chatRoom.autoDelete24h : autoDeleteMode === "7d" ? t.chatRoom.autoDelete7d : autoDeleteMode === "30d" ? t.chatRoom.autoDelete30d : t.chatRoom.autoDeleteOff;
 	const statusText = isGroup ? (() => {
@@ -2093,24 +2561,29 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex items-center gap-2 min-w-0",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: onBack,
-								"aria-label": t.profilePage.sections.backLabel,
-								className: "min-h-[42px] min-w-[38px] flex items-center justify-center rounded-full hover:bg-white/15 active:scale-95 transition-all shrink-0",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-5 h-5 rtl:rotate-180" })
-							}),
-							isGroup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: onBack,
+							"aria-label": t.profilePage.sections.backLabel,
+							className: "min-h-[42px] min-w-[38px] flex items-center justify-center rounded-full hover:bg-white/15 active:scale-95 transition-all shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-5 h-5 rtl:rotate-180" })
+						}), isGroup ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: openGroupProfile,
+							"aria-label": t.chatRoom.groupInfoTitle,
+							className: "flex items-center gap-2.5 min-w-0 text-start rounded-xl py-1 pe-2 hover:bg-white/10 active:bg-white/15 transition-colors",
+							children: [groupAvatar ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "w-10 h-10 rounded-full overflow-hidden bg-white/20 shrink-0 border border-white/25",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+									src: groupAvatar,
+									alt: peer.name,
+									className: "w-full h-full object-cover"
+								})
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "w-10 h-10 rounded-full bg-white/20 text-white flex items-center justify-center shrink-0",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-5 h-5" })
-							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
-								name: peer.name,
-								src: peer.avatar,
-								size: "sm"
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "min-w-0 ps-0.5",
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "min-w-0",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-center gap-1.5 min-w-0",
 									children: [
@@ -2131,15 +2604,48 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 											"aria-label": t.chatRoom.mutedNotice
 										})
 									]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 									className: `text-[11.5px] truncate flex items-center gap-1.5 ${isPrivacyChat ? "text-slate-300" : "text-blue-100"}`,
-									children: [!isGroup && peer.online && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-2 h-2 rounded-full bg-[#2EE660] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "truncate",
-										children: statusText
-									})]
+										children: groupDetails ? `${groupDetails.memberIds.length} ${t.chats.membersCountLabel}` : statusText
+									})
 								})]
-							})
-						]
+							})]
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
+							name: peer.name,
+							src: peer.avatar,
+							size: "sm"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0 ps-0.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-1.5 min-w-0",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+										className: "font-display font-bold text-[15.5px] text-white truncate",
+										children: peer.name
+									}),
+									isPinned && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pin, {
+										className: "w-3.5 h-3.5 text-sky-200 shrink-0",
+										"aria-label": t.chatRoom.menuPin
+									}),
+									isPrivacyChat && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, {
+										className: "w-3.5 h-3.5 text-emerald-300 shrink-0",
+										"aria-label": t.chatRoom.menuPrivacyChat
+									}),
+									isMuted && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, {
+										className: `w-3.5 h-3.5 shrink-0 ${isPrivacyChat ? "text-slate-300" : "text-blue-200"}`,
+										"aria-label": t.chatRoom.mutedNotice
+									})
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: `text-[11.5px] truncate flex items-center gap-1.5 ${isPrivacyChat ? "text-slate-300" : "text-blue-100"}`,
+								children: [peer.online && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-2 h-2 rounded-full bg-[#2EE660] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "truncate",
+									children: statusText
+								})]
+							})]
+						})] })]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex items-center gap-0.5 shrink-0",
@@ -2181,6 +2687,12 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: `absolute end-3 top-[58px] z-40 w-64 max-h-[calc(100vh-80px)] overflow-y-auto sur-scroll rounded-2xl shadow-xl border py-1.5 ${isPrivacyChat ? "bg-[#202632] text-slate-100 border-slate-700/90" : "bg-white text-slate-900 border-slate-200/80"}`,
 						children: [
+							isGroup && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: openGroupProfile,
+								className: `w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: `w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.groupInfoTitle })]
+							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => {
@@ -2447,55 +2959,59 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										className: "text-xs font-medium",
 										children: t.chatRoom.mediaExpired
 									})]
-								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: `max-w-[85%] sm:max-w-[70%] rounded-full px-3 py-2 flex items-center gap-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.06)] transition-all ${isPrivacyChat ? isMine ? "bg-[#1E3A5F] text-slate-100 border border-[#2B4E7C]" : "bg-[#242B38] text-slate-100 border border-slate-700/80" : isMine ? "bg-[#DCEBFF] text-slate-900 border border-[#C4DEFF]" : "bg-white text-slate-900 border border-slate-200/80"} ${isSearchHighlighted ? "ring-2 ring-amber-400" : ""}`,
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: `max-w-[85%] sm:max-w-[70%] rounded-full px-3 py-2 flex items-center gap-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.06)] transition-all ${isPrivacyChat ? isMine ? "bg-[#1E3A5F] text-slate-100 border border-[#2B4E7C]" : "bg-[#242B38] text-slate-100 border border-slate-700/80" : isMine ? "bg-[#DCEBFF] text-slate-900 border border-[#C4DEFF]" : "bg-white text-slate-900 border border-slate-200/80"} ${isSearchHighlighted ? "ring-2 ring-amber-400" : ""}`,
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => {
+													const playable = msg.audioBase64 || msg.audioUrl;
+													if (playable) playBase64Audio(`voice_${msg.id}`, playable, msg.audioMimeType || "audio/webm");
+												},
+												"aria-label": t.chatRoom.voiceMessage,
+												className: "w-9 h-9 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors",
+												children: isVoicePlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 ms-0.5" })
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "flex items-center gap-[3px] h-6 px-1",
+												children: WAVE_BARS.map((h, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													style: { height: `${h}%` },
+													className: `w-[3px] rounded-full transition-colors ${isVoicePlaying ? isPrivacyChat ? "bg-sky-300 animate-pulse" : "bg-[#167BE0] animate-pulse" : isPrivacyChat ? "bg-sky-300/65" : isMine ? "bg-[#167BE0]/55" : "bg-[#167BE0]/50"}`
+												}, idx))
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: `flex items-center gap-1.5 text-[11px] tabular-nums shrink-0 pe-1 ${isPrivacyChat ? "text-slate-300" : "text-slate-600"}`,
+												children: [
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "font-semibold",
+														children: formatDuration(msg.durationSec || 1)
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "text-slate-400",
+														children: "·"
+													}),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatTime(msg.createdAt, locale) }),
+													isMine && (msg.pendingSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: `w-3 h-3 ${isPrivacyChat ? "text-sky-300/80" : "text-[#167BE0]/70"}` }) : msg.status === "seen" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: `w-3.5 h-3.5 ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: `w-3.5 h-3.5 ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}` }))
+												]
+											})
+										]
+									}),
+									renderMessageReactions(msg, isMine),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: `mt-1.5 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
-											onClick: () => {
-												const playable = msg.audioBase64 || msg.audioUrl;
-												if (playable) playBase64Audio(`voice_${msg.id}`, playable, msg.audioMimeType || "audio/webm");
-											},
-											"aria-label": t.chatRoom.voiceMessage,
-											className: "w-9 h-9 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors",
-											children: isVoicePlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 ms-0.5" })
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "flex items-center gap-[3px] h-6 px-1",
-											children: WAVE_BARS.map((h, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												style: { height: `${h}%` },
-												className: `w-[3px] rounded-full transition-colors ${isVoicePlaying ? isPrivacyChat ? "bg-sky-300 animate-pulse" : "bg-[#167BE0] animate-pulse" : isPrivacyChat ? "bg-sky-300/65" : isMine ? "bg-[#167BE0]/55" : "bg-[#167BE0]/50"}`
-											}, idx))
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: `flex items-center gap-1.5 text-[11px] tabular-nums shrink-0 pe-1 ${isPrivacyChat ? "text-slate-300" : "text-slate-600"}`,
-											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "font-semibold",
-													children: formatDuration(msg.durationSec || 1)
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-slate-400",
-													children: "·"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatTime(msg.createdAt, locale) }),
-												isMine && (msg.pendingSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: `w-3 h-3 ${isPrivacyChat ? "text-sky-300/80" : "text-[#167BE0]/70"}` }) : msg.status === "seen" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: `w-3.5 h-3.5 ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: `w-3.5 h-3.5 ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}` }))
-											]
-										})
-									]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: `mt-1.5 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										disabled: Boolean(voiceTr?.loading),
-										onClick: () => handleTranslateVoice(msg),
-										className: `rounded-full border shadow-xs px-3 py-1 text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-70 ${isTranslatedPlaying ? "bg-[#167BE0] border-[#167BE0] text-white" : isPrivacyChat ? "bg-[#242B38] border-slate-700 text-sky-300 hover:bg-[#2C3444]" : "bg-white/95 border-slate-200/80 text-[#167BE0] hover:bg-blue-50"}`,
-										children: voiceTr?.loading ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3 h-3 animate-spin" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.translatingVoice })] }) : isTranslatedPlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.playTranslatedVoice })] }) : hasReadyTranslatedAudio ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.playTranslatedVoice })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Languages, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.translateVoice })] })
-									}), voiceTr?.error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: `mt-1 px-2 py-0.5 rounded-lg text-[11px] shadow-2xs ${isPrivacyChat ? "bg-[#242B38] text-rose-300" : "bg-white/90 text-rose-600"}`,
-										children: voiceTr.error
-									})]
-								})] })]
+											disabled: Boolean(voiceTr?.loading),
+											onClick: () => handleTranslateVoice(msg),
+											className: `rounded-full border shadow-xs px-3 py-1 text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-70 ${isTranslatedPlaying ? "bg-[#167BE0] border-[#167BE0] text-white" : isPrivacyChat ? "bg-[#242B38] border-slate-700 text-sky-300 hover:bg-[#2C3444]" : "bg-white/95 border-slate-200/80 text-[#167BE0] hover:bg-blue-50"}`,
+											children: voiceTr?.loading ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-3 h-3 animate-spin" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.translatingVoice })] }) : isTranslatedPlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.playTranslatedVoice })] }) : hasReadyTranslatedAudio ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.playTranslatedVoice })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Languages, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.translateVoice })] })
+										}), voiceTr?.error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: `mt-1 px-2 py-0.5 rounded-lg text-[11px] shadow-2xs ${isPrivacyChat ? "bg-[#242B38] text-rose-300" : "bg-white/90 text-rose-600"}`,
+											children: voiceTr.error
+										})]
+									})
+								] })]
 							})]
 						}, msg.id);
 					}
@@ -2527,13 +3043,13 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 							className: "absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-sm pointer-events-none",
 							style: { opacity: Math.min(1, currentSwipeDx / 44) },
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CornerUpLeft, { className: "w-4 h-4" })
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							style: {
 								transform: currentSwipeDx > 0 ? `translateX(${currentSwipeDx}px)` : void 0,
 								transition: currentSwipeDx > 0 ? "none" : "transform 160ms ease-out"
 							},
 							className: `flex flex-col ${isMine ? "items-end" : "items-start"}`,
-							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: `max-w-[85%] sm:max-w-[72%] ${isBorderlessMediaOnly ? "p-0 bg-transparent border-0 rounded-[14px] overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.12)]" : hasFullBleedMediaWithCaption ? `p-0 overflow-hidden ${bubbleColors}` : `px-3.5 py-2.5 ${bubbleColors}`} ${isSearchHighlighted ? "ring-2 ring-amber-400" : ""}`,
 								children: [
 									msg.forwarded && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -2815,7 +3331,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										})]
 									})
 								]
-							})
+							}), renderMessageReactions(msg, isMine)]
 						})]
 					}, msg.id);
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: messagesEndRef })]
@@ -2995,7 +3511,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
 										disabled: translatingSend || sending,
-										onClick: () => dispatchVoiceMessage(pendingVoice.base64, pendingVoice.mimeType, pendingVoice.durationSec, ""),
+										onClick: () => dispatchVoiceMessage(pendingVoice.base64, pendingVoice.mimeType, pendingVoice.durationSec, pendingVoice.transcript || ""),
 										"aria-label": t.chatRoom.send,
 										className: "w-12 h-12 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(11,132,232,0.28)] transition-all disabled:opacity-50",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-5 h-5 rtl:rotate-180" })
@@ -3059,23 +3575,23 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 											rows: 1,
 											defaultValue: draft,
 											onFocus: () => {
+												setComposerFocused(true);
 												if (trayMode === "attachments") setTrayMode("none");
+											},
+											onBlur: () => {
+												setComposerFocused(false);
+												if (textareaRef.current) syncDraftFromEl(textareaRef.current, { allowEmptyDuringComposition: !isComposingRef.current });
 											},
 											onInput: (e) => syncDraftFromEl(e.currentTarget),
 											onChange: (e) => syncDraftFromEl(e.currentTarget),
-											onCompositionStart: (e) => syncDraftFromEl(e.currentTarget),
-											onCompositionUpdate: (e) => {
-												const target = e.currentTarget;
-												const data = e.data;
-												syncDraftFromEl(target, data);
-												requestAnimationFrame(() => {
-													if (textareaRef.current) syncDraftFromEl(textareaRef.current, data);
-												});
+											onKeyUp: (e) => {
+												if (e.key === "Backspace" || e.key === "Delete") {
+													if (!e.currentTarget.value) composingTextRef.current = "";
+													syncDraftFromEl(e.currentTarget, { allowEmptyDuringComposition: true });
+												} else if (e.currentTarget.value.length > 0) syncDraftFromEl(e.currentTarget);
 											},
-											onCompositionEnd: (e) => syncDraftFromEl(e.currentTarget),
-											onKeyUp: (e) => syncDraftFromEl(e.currentTarget),
 											onKeyDown: (e) => {
-												if (e.key === "Enter" && !e.shiftKey && typeof window !== "undefined" && window.matchMedia("(pointer: fine)").matches) {
+												if (e.key === "Enter" && !e.shiftKey && !isComposingRef.current && typeof window !== "undefined" && window.matchMedia("(pointer: fine)").matches) {
 													e.preventDefault();
 													handleSendText();
 												}
@@ -3086,7 +3602,11 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										draft.trim().length > 0 && outboundTranslateEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
 											disabled: translatingSend,
-											onClick: () => setSendMenuOpen((v) => !v),
+											onMouseDown: (e) => e.preventDefault(),
+											onClick: () => {
+												if (textareaRef.current?.value) syncDraftFromEl(textareaRef.current);
+												setSendMenuOpen((v) => !v);
+											},
 											"aria-label": t.chatRoom.translate,
 											className: `w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${sendMenuOpen ? "bg-[#167BE0] text-white" : isPrivacyChat ? "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30" : "bg-blue-50 text-[#167BE0] hover:bg-blue-100"}`,
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Languages, { className: "w-4 h-4" })
@@ -3467,7 +3987,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				]
 			}),
 			addMembersOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4",
+				className: "fixed inset-0 z-[60] bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 					onSubmit: handleAddMembersSubmit,
 					className: "w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[82vh] flex flex-col",
@@ -3494,7 +4014,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "flex-1 overflow-y-auto sur-scroll divide-y divide-slate-100",
-							children: directContacts.map((u) => {
+							children: directContacts.filter((u) => !(isGroup && groupDetails?.memberIds.includes(u.id))).map((u) => {
 								const checked = selectedMemberIds.includes(u.id);
 								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
@@ -3535,17 +4055,34 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			}),
 			wallpaperOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 				className: "fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4",
+				onClick: () => {
+					clearPendingWallpaperChoice();
+					setWallpaperOpen(false);
+				},
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3.5 max-h-[85vh] overflow-y-auto sur-scroll",
+					className: "w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3.5 max-h-[85vh] overflow-y-auto sur-scroll pb-safe",
+					onClick: (e) => e.stopPropagation(),
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center justify-between",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
-								className: "font-display font-bold text-base text-slate-900",
-								children: t.chatRoom.wallpaperTitle
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2 min-w-0",
+								children: [pendingWallpaperChoice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: clearPendingWallpaperChoice,
+									className: "p-1.5 -ms-1 rounded-full hover:bg-slate-100 text-slate-600",
+									"aria-label": t.profilePage.sections.backLabel,
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-4 h-4 rtl:rotate-180" })
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+									className: "font-display font-bold text-base text-slate-900 truncate",
+									children: pendingWallpaperChoice ? t.chatRoom.wallpaperScopeTitle : t.chatRoom.wallpaperTitle
+								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
-								onClick: () => setWallpaperOpen(false),
+								onClick: () => {
+									clearPendingWallpaperChoice();
+									setWallpaperOpen(false);
+								},
 								className: "p-1.5 rounded-full hover:bg-slate-100 text-slate-500",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
 							})]
@@ -3561,7 +4098,73 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 								handlePickChatGalleryWallpaper(file);
 							}
 						}),
-						(() => {
+						pendingWallpaperChoice ? (() => {
+							const previewStyle = pendingWallpaperChoice.kind === "gallery_file" ? getWallpaperDisplayStyle("custom", pendingWallpaperChoice.previewUrl) : getWallpaperDisplayStyle(pendingWallpaperChoice.bg, effectiveCustomWallpaperUrl || customWallpaperUrl);
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "space-y-3",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: `relative w-full h-24 rounded-2xl border border-slate-200/90 overflow-hidden flex items-end justify-between px-3 py-2 ${previewStyle.extraClass}`,
+										style: previewStyle.style,
+										children: [
+											previewStyle.hasCustomPhoto && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-0 bg-slate-950/15 pointer-events-none" }),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "relative z-10 px-2.5 py-1 rounded-xl rounded-es-xs bg-white/95 text-[11px] font-medium text-slate-800 shadow-xs max-w-[60%] truncate",
+												children: peer.name
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "relative z-10 px-2.5 py-1 rounded-xl rounded-ee-xs bg-[#DCEBFF] text-[11px] font-medium text-slate-900 shadow-xs",
+												children: "SUR"
+											})
+										]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "space-y-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											disabled: applyingWallpaper,
+											onClick: () => void handleApplyWallpaperWithScope("this_chat"),
+											className: "w-full p-3.5 rounded-2xl border border-[#167BE0]/30 bg-blue-50/45 hover:bg-blue-50 active:scale-[0.99] text-start flex items-center justify-between gap-3 transition-all disabled:opacity-60",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "text-sm font-bold text-slate-900",
+													children: t.chatRoom.wallpaperOnlyThisChat
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "text-xs text-slate-600 mt-0.5",
+													children: t.chatRoom.wallpaperOnlyThisChatSub
+												})]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0",
+												children: applyingWallpaper ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-4 h-4 animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4" })
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											disabled: applyingWallpaper,
+											onClick: () => void handleApplyWallpaperWithScope("all_chats"),
+											className: "w-full p-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.99] text-start flex items-center justify-between gap-3 transition-all disabled:opacity-60",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "text-sm font-bold text-slate-900",
+													children: t.chatRoom.wallpaperAllChats
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "text-xs text-slate-600 mt-0.5",
+													children: t.chatRoom.wallpaperAllChatsSub
+												})]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "w-8 h-8 rounded-full bg-slate-100 text-[#167BE0] flex items-center justify-center shrink-0",
+												children: applyingWallpaper ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-4 h-4 animate-spin" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-4 h-4" })
+											})]
+										})]
+									}),
+									wallpaperError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-[11px] text-rose-600 px-1",
+										children: wallpaperError
+									})
+								]
+							});
+						})() : (() => {
 							const s = t.profilePage.sections;
 							const bgLabelMap = {
 								default: s.bgDefault,
@@ -3579,6 +4182,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 								floral_lavender: s.bgFloralLavender,
 								floral_rose: s.bgFloralRose
 							};
+							const previewCustomUrl = effectiveCustomWallpaperUrl || customWallpaperUrl;
 							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "space-y-3",
 								children: [
@@ -3590,13 +4194,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 											className: "grid grid-cols-4 gap-1.5",
 											children: SOFT_WALLPAPERS.map((wp) => {
-												const active = chatBackground === wp.id;
+												const active = effectiveChatBackground === wp.id;
 												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 													type: "button",
-													onClick: () => {
-														handleChangeWallpaper(wp.id);
-														setWallpaperOpen(false);
-													},
+													onClick: () => handleSelectWallpaperOption(wp.id),
 													className: `p-1.5 rounded-xl border text-center space-y-1 transition-all ${active ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30" : "border-slate-200 hover:bg-slate-50"}`,
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 														className: "w-full h-7 rounded-lg border border-slate-200/80 flex items-center justify-center",
@@ -3618,13 +4219,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 											className: "grid grid-cols-4 gap-1.5",
 											children: SOLID_WALLPAPERS.map((wp) => {
-												const active = chatBackground === wp.id;
+												const active = effectiveChatBackground === wp.id;
 												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 													type: "button",
-													onClick: () => {
-														handleChangeWallpaper(wp.id);
-														setWallpaperOpen(false);
-													},
+													onClick: () => handleSelectWallpaperOption(wp.id),
 													className: `p-1.5 rounded-xl border text-center space-y-1 transition-all ${active ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30" : "border-slate-200 hover:bg-slate-50"}`,
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 														className: "w-full h-7 rounded-lg border border-slate-200/50 flex items-center justify-center",
@@ -3646,13 +4244,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 											className: "grid grid-cols-4 gap-1.5",
 											children: FLORAL_WALLPAPERS.map((wp) => {
-												const active = chatBackground === wp.id;
+												const active = effectiveChatBackground === wp.id;
 												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 													type: "button",
-													onClick: () => {
-														handleChangeWallpaper(wp.id);
-														setWallpaperOpen(false);
-													},
+													onClick: () => handleSelectWallpaperOption(wp.id),
 													className: `p-1.5 rounded-xl border text-center space-y-1 transition-all ${active ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30" : "border-slate-200 hover:bg-slate-50"}`,
 													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 														className: "w-full h-10 rounded-lg border border-slate-200/80 bg-cover bg-center flex items-center justify-center",
@@ -3674,17 +4269,14 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "pt-1 space-y-1.5",
-										children: [customWallpaperUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: `p-1.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${chatBackground === "custom" ? "border-[#167BE0] bg-blue-50/40" : "border-slate-200/80 bg-slate-50/70"}`,
+										children: [previewCustomUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: `p-1.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${effectiveChatBackground === "custom" ? "border-[#167BE0] bg-blue-50/40" : "border-slate-200/80 bg-slate-50/70"}`,
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 												type: "button",
-												onClick: () => {
-													handleChangeWallpaper("custom", customWallpaperName || currentUser.preferences?.customWallpaperName || s.customWallpaperLabel);
-													setWallpaperOpen(false);
-												},
+												onClick: () => handleSelectWallpaperOption("custom", effectiveCustomWallpaperName || s.customWallpaperLabel),
 												className: "flex-1 min-w-0 flex items-center gap-2.5 text-start",
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-													src: customWallpaperUrl,
+													src: previewCustomUrl,
 													alt: s.customWallpaperLabel,
 													className: "w-9 h-9 rounded-lg object-cover border border-slate-200/80 shrink-0"
 												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -3694,10 +4286,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 															className: "truncate",
 															children: s.customWallpaperLabel
-														}), chatBackground === "custom" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3.5 h-3.5 text-[#167BE0] shrink-0" })]
+														}), effectiveChatBackground === "custom" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3.5 h-3.5 text-[#167BE0] shrink-0" })]
 													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 														className: "text-[10.5px] text-slate-500 truncate",
-														children: currentUser.preferences?.customWallpaperName || customWallpaperName || s.customWallpaperLabel
+														children: effectiveCustomWallpaperName || s.customWallpaperLabel
 													})]
 												})]
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -3719,6 +4311,334 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 								]
 							});
 						})()
+					]
+				})
+			}),
+			isGroup && groupProfileOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "fixed inset-0 z-50 bg-[#F5F7FB] flex flex-col",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+						className: "h-[58px] px-3 bg-[#167BE0] text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2 min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setGroupProfileOpen(false),
+								"aria-label": t.profilePage.sections.backLabel,
+								className: "min-h-[42px] min-w-[42px] rounded-full hover:bg-white/15 flex items-center justify-center shrink-0",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-5 h-5 rtl:rotate-180" })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "font-display font-bold text-[16.5px] truncate",
+								children: t.chatRoom.groupInfoTitle
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setGroupProfileOpen(false),
+							"aria-label": t.profilePage.sections.closeLabel,
+							className: "min-h-[42px] min-w-[42px] rounded-full hover:bg-white/15 flex items-center justify-center shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+						ref: groupPhotoInputRef,
+						type: "file",
+						accept: "image/*",
+						onChange: handleUpdateGroupPhoto,
+						className: "hidden"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "flex-1 overflow-y-auto sur-scroll pb-safe",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "max-w-lg mx-auto p-4 space-y-4",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs flex flex-col items-center text-center space-y-3",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "relative",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											disabled: groupActionLoading,
+											onClick: () => groupPhotoInputRef.current?.click(),
+											"aria-label": t.chatRoom.groupChangePhoto,
+											className: "w-24 h-24 rounded-full bg-[#167BE0] text-white overflow-hidden flex items-center justify-center shadow-md border-4 border-blue-50 active:scale-95 transition-transform",
+											children: groupAvatar ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: groupAvatar,
+												alt: groupDetails?.name || peer.name,
+												className: "w-full h-full object-cover"
+											}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-10 h-10" })
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											disabled: groupActionLoading,
+											onClick: () => groupPhotoInputRef.current?.click(),
+											"aria-label": t.chatRoom.groupChangePhoto,
+											className: "absolute bottom-0 end-0 w-8 h-8 rounded-full bg-[#167BE0] text-white border-2 border-white shadow-sm flex items-center justify-center hover:bg-[#1268C4]",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-4 h-4" })
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "space-y-1",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+											className: "font-display font-bold text-xl text-slate-900",
+											children: groupDetails?.name || peer.name
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+											className: "text-xs font-medium text-slate-500",
+											children: [
+												groupDetails?.memberIds.length ?? 1,
+												" ",
+												t.chats.membersCountLabel,
+												groupDetails?.createdAt || peer.createdAt ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+													" · ",
+													t.chatRoom.groupCreatedOn,
+													" ",
+													new Date(groupDetails?.createdAt || peer.createdAt).toLocaleDateString(locale, {
+														day: "numeric",
+														month: "short",
+														year: "numeric"
+													})
+												] }) : null
+											]
+										})]
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden shadow-xs",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => void toggleMuteConversation(),
+										className: "w-full px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition-colors",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-3 min-w-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: `w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${isMuted ? "bg-[#167BE0] text-white" : "bg-blue-50 text-[#167BE0]"}`,
+												children: isMuted ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-5 h-5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Bell, { className: "w-5 h-5" })
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "text-sm font-semibold text-slate-900",
+													children: t.chatRoom.groupSilenceToggle
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "text-xs text-slate-500",
+													children: t.chatRoom.groupSilenceDesc
+												})]
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: `w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${isMuted ? "bg-[#167BE0] justify-end" : "bg-slate-200 justify-start"}`,
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "w-5 h-5 rounded-full bg-white shadow-xs block" })
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											setSelectedMemberIds([]);
+											setAddMembersOpen(true);
+										},
+										className: "w-full px-4 py-3.5 flex items-center gap-3 text-start hover:bg-slate-50 transition-colors",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "w-10 h-10 rounded-full bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-5 h-5" })
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-sm font-semibold text-slate-900",
+											children: t.chatRoom.addMembersTitle
+										})]
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "bg-white rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "px-4 py-3 border-b border-slate-100 flex items-center justify-between",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-xs font-bold text-slate-500 uppercase tracking-wide",
+											children: t.chatRoom.groupMembersTitle
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-xs font-bold text-[#167BE0] tabular-nums",
+											children: groupDetails?.members.length ?? groupDetails?.memberIds.length ?? 0
+										})]
+									}), groupDetailsLoading && !groupDetails ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "p-6 flex items-center justify-center text-slate-400",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-5 h-5 animate-spin" })
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "divide-y divide-slate-100",
+										children: (groupDetails?.members || [currentUser]).map((member) => {
+											const isSelf = member.id === currentUser.id;
+											const isCreator = Boolean(groupDetails?.createdBy && member.id === groupDetails.createdBy);
+											const canRemoveThisMember = !isSelf && (!groupDetails?.createdBy || groupDetails.createdBy === currentUser.id);
+											return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "px-4 py-3 flex items-center justify-between gap-3",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex items-center gap-3 min-w-0",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
+														name: member.name,
+														src: member.avatar,
+														size: "sm",
+														online: member.online
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "min-w-0",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+															className: "flex items-center gap-1.5 flex-wrap",
+															children: [
+																/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	className: "text-sm font-semibold text-slate-900 truncate",
+																	children: member.name
+																}),
+																isSelf && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	className: "text-[10.5px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600",
+																	children: t.chatRoom.groupYouBadge
+																}),
+																isCreator && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	className: "text-[10.5px] font-bold px-1.5 py-0.5 rounded-md bg-blue-50 text-[#167BE0]",
+																	children: t.chatRoom.groupAdminBadge
+																})
+															]
+														}), member.phone && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+															className: "text-xs text-slate-500 tabular-nums ltr-isolate truncate",
+															dir: "ltr",
+															children: member.phone
+														})]
+													})]
+												}), canRemoveThisMember && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													disabled: groupActionLoading,
+													onClick: () => setRemoveMemberTarget(member),
+													className: "min-h-[34px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors disabled:opacity-50",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserMinus, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.groupRemoveMember })]
+												})]
+											}, member.id);
+										})
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden shadow-xs",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										disabled: groupActionLoading,
+										onClick: () => setLeaveGroupConfirmOpen(true),
+										className: "w-full px-4 py-3.5 flex items-center gap-3 text-start text-amber-700 hover:bg-amber-50/70 transition-colors disabled:opacity-50",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "w-10 h-10 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center shrink-0",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LogOut, { className: "w-5 h-5" })
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-sm font-semibold",
+											children: t.chatRoom.groupLeaveAction
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										disabled: groupActionLoading,
+										onClick: () => setDeleteGroupConfirmOpen(true),
+										className: "w-full px-4 py-3.5 flex items-center gap-3 text-start text-rose-600 hover:bg-rose-50/70 transition-colors disabled:opacity-50",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "w-10 h-10 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-5 h-5" })
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-sm font-semibold",
+											children: t.chatRoom.groupDeleteAction
+										})]
+									})]
+								})
+							]
+						})
+					})
+				]
+			}),
+			removeMemberTarget && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-5",
+				onClick: () => setRemoveMemberTarget(null),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-4 shadow-xl",
+					onClick: (e) => e.stopPropagation(),
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserMinus, { className: "w-6 h-6" })
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "font-display font-bold text-base text-slate-900",
+								children: removeMemberTarget.name
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-xs text-slate-500 leading-relaxed",
+								children: t.chatRoom.groupRemoveConfirm
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setRemoveMemberTarget(null),
+								className: "min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold",
+								children: t.profilePage.sections.cancelLabel
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled: groupActionLoading,
+								onClick: () => void handleConfirmRemoveMember(),
+								className: "min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold disabled:opacity-60",
+								children: t.chatRoom.groupRemoveMember
+							})]
+						})
+					]
+				})
+			}),
+			leaveGroupConfirmOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-5",
+				onClick: () => setLeaveGroupConfirmOpen(false),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-4 shadow-xl",
+					onClick: (e) => e.stopPropagation(),
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LogOut, { className: "w-6 h-6" })
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-display font-bold text-base text-slate-900",
+							children: t.chatRoom.groupLeaveConfirm
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setLeaveGroupConfirmOpen(false),
+								className: "min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold",
+								children: t.profilePage.sections.cancelLabel
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled: groupActionLoading,
+								onClick: () => void handleConfirmLeaveGroup(),
+								className: "min-h-[42px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold disabled:opacity-60",
+								children: t.chatRoom.groupLeaveAction
+							})]
+						})
+					]
+				})
+			}),
+			deleteGroupConfirmOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-5",
+				onClick: () => setDeleteGroupConfirmOpen(false),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-4 shadow-xl",
+					onClick: (e) => e.stopPropagation(),
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-6 h-6" })
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "font-display font-bold text-base text-slate-900",
+							children: t.chatRoom.groupDeleteConfirm
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setDeleteGroupConfirmOpen(false),
+								className: "min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold",
+								children: t.profilePage.sections.cancelLabel
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled: groupActionLoading,
+								onClick: () => void handleConfirmDeleteGroup(),
+								className: "min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold disabled:opacity-60",
+								children: t.chatRoom.deleteContactConfirmBtn
+							})]
+						})
 					]
 				})
 			}),
@@ -4253,9 +5173,45 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-4 space-y-2 pb-safe shadow-2xl",
 					onClick: (e) => e.stopPropagation(),
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						className: "px-2 py-1.5 rounded-xl bg-slate-50 text-xs text-slate-600 truncate",
-						children: buildReplySnippet(contextMenuMsg)
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "rounded-2xl bg-slate-50 px-2 py-2 space-y-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between gap-1",
+							children: [QUICK_REACTION_EMOJIS.map((emoji) => {
+								const selected = (messageReactions[contextMenuMsg.id]?.[currentUser.id] ?? contextMenuMsg.reactions?.[currentUser.id]) === emoji;
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									"aria-label": emoji,
+									onClick: () => {
+										handleToggleMessageReaction(contextMenuMsg.id, emoji);
+										setContextMenuMsg(null);
+									},
+									className: `w-10 h-10 rounded-full flex items-center justify-center text-[22px] leading-none transition-all active:scale-125 ${selected ? "bg-[#167BE0]/12 ring-2 ring-[#167BE0] scale-105" : "hover:bg-slate-200/70"}`,
+									children: emoji
+								}, emoji);
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								"aria-label": "+",
+								onClick: () => setReactionPickerExpanded((prev) => !prev),
+								className: `w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${reactionPickerExpanded ? "bg-[#167BE0] text-white" : "bg-slate-200/80 text-slate-600 hover:bg-slate-300/80"}`,
+								children: reactionPickerExpanded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronUp, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, { className: "w-4 h-4" })
+							})]
+						}), reactionPickerExpanded && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "flex items-center justify-between gap-1 pt-1.5 border-t border-slate-200/70",
+							children: EXTRA_REACTION_EMOJIS.map((emoji) => {
+								const selected = (messageReactions[contextMenuMsg.id]?.[currentUser.id] ?? contextMenuMsg.reactions?.[currentUser.id]) === emoji;
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									"aria-label": emoji,
+									onClick: () => {
+										handleToggleMessageReaction(contextMenuMsg.id, emoji);
+										setContextMenuMsg(null);
+									},
+									className: `w-9 h-9 rounded-full flex items-center justify-center text-[20px] leading-none transition-all active:scale-125 ${selected ? "bg-[#167BE0]/12 ring-2 ring-[#167BE0] scale-105" : "hover:bg-slate-200/70"}`,
+									children: emoji
+								}, emoji);
+							})
+						})]
 					}), contextMenuMsg.viewOnce ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						className: "divide-y divide-slate-100",
 						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {

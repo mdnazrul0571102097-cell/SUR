@@ -1,7 +1,10 @@
 package com.sur.messaging;
 
+import android.app.PictureInPictureParams;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.Rational;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 
@@ -11,6 +14,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(SurBackPlugin.class);
+        registerPlugin(SurSpeechPlugin.class);
         super.onCreate(savedInstanceState);
 
         // Paint native window, status bar, and WebView SUR blue immediately so no white flash ever appears
@@ -36,5 +40,20 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (SurBackPlugin.isCallActive() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            try {
+                PictureInPictureParams params = new PictureInPictureParams.Builder()
+                    .setAspectRatio(new Rational(9, 16))
+                    .build();
+                enterPictureInPictureMode(params);
+            } catch (Exception ignored) {
+                // Device or OS policy disallowed PiP; in-app floating PiP still remains active
+            }
+        }
     }
 }

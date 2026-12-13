@@ -83,6 +83,8 @@ export interface TranslationStrings {
     selectMembers: string;
     createGroup: string;
     creatingGroup: string;
+    addGroupPhoto: string;
+    changeGroupPhoto: string;
     myBarcodeTitle: string;
     scanBarcodeHint: string;
     enterPhoneBarcode: string;
@@ -218,7 +220,38 @@ export interface TranslationStrings {
     mute: string;
     speaker: string;
     camera: string;
+    cameraOff: string;
     endCall: string;
+    incomingCall: string;
+    incomingVideoCall: string;
+    surAudioCall: string;
+    surVideoCall: string;
+    accept: string;
+    decline: string;
+    message: string;
+    quickReplyTitle: string;
+    quickReply1: string;
+    quickReply2: string;
+    quickReply3: string;
+    quickReply4: string;
+    writeCustomMessage: string;
+    flipCamera: string;
+    filter: string;
+    filterNatural: string;
+    filterBright: string;
+    filterSmooth: string;
+    filterWarmGlow: string;
+    bluetooth: string;
+    earpiece: string;
+    audioOutput: string;
+    minimize: string;
+    expand: string;
+    ringing: string;
+    connected: string;
+    permissionDenied: string;
+    cameraUnavailable: string;
+    retry: string;
+    cancel: string;
   };
   chatRoom: {
     typeMessage: string;
@@ -295,7 +328,28 @@ export interface TranslationStrings {
     selectContactToShare: string;
     addMembersTitle: string;
     addSelected: string;
+    groupInfoTitle: string;
+    groupCreatedOn: string;
+    groupMembersTitle: string;
+    groupAdminBadge: string;
+    groupYouBadge: string;
+    groupSilenceToggle: string;
+    groupSilenceDesc: string;
+    groupRemoveMember: string;
+    groupRemoveConfirm: string;
+    groupLeaveAction: string;
+    groupLeaveConfirm: string;
+    groupDeleteAction: string;
+    groupDeleteConfirm: string;
+    groupChangePhoto: string;
+    groupPhotoUpdated: string;
+    groupMemberRemovedToast: string;
     wallpaperTitle: string;
+    wallpaperScopeTitle: string;
+    wallpaperOnlyThisChat: string;
+    wallpaperOnlyThisChatSub: string;
+    wallpaperAllChats: string;
+    wallpaperAllChatsSub: string;
     bgOceanWave: string;
     bgSoftDots: string;
     downloadFile: string;
@@ -754,6 +808,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectMembers: "Select members",
       createGroup: "Create",
       creatingGroup: "Creating...",
+      addGroupPhoto: "Add photo",
+      changeGroupPhoto: "Change photo",
       myBarcodeTitle: "My SUR QR Code",
       scanBarcodeHint:
         "Show this QR Code or share your User ID to connect without sharing your phone number.",
@@ -891,7 +947,38 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       mute: "Mute",
       speaker: "Speaker",
       camera: "Camera",
+      cameraOff: "Camera Off",
       endCall: "End Call",
+      incomingCall: "Incoming call...",
+      incomingVideoCall: "Incoming video call...",
+      surAudioCall: "SUR Audio Call",
+      surVideoCall: "SUR VIDEO CALL",
+      accept: "Accept",
+      decline: "Decline",
+      message: "Message",
+      quickReplyTitle: "Decline with message",
+      quickReply1: "Can't talk right now.",
+      quickReply2: "I'll call you back soon.",
+      quickReply3: "Please send me a message.",
+      quickReply4: "Busy right now, talk later.",
+      writeCustomMessage: "Write a message...",
+      flipCamera: "Flip",
+      filter: "Filter",
+      filterNatural: "Natural",
+      filterBright: "Bright",
+      filterSmooth: "Smooth",
+      filterWarmGlow: "Warm Glow",
+      bluetooth: "Bluetooth",
+      earpiece: "Phone",
+      audioOutput: "Audio Output",
+      minimize: "Minimize",
+      expand: "Full Screen",
+      ringing: "Ringing...",
+      connected: "Connected",
+      permissionDenied: "Please allow camera & microphone access",
+      cameraUnavailable: "Camera unavailable — audio active",
+      retry: "Retry",
+      cancel: "Cancel",
     },
     chatRoom: {
       typeMessage: "Write a message...",
@@ -968,7 +1055,28 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectContactToShare: "Share a SUR Contact",
       addMembersTitle: "Add Members",
       addSelected: "Add",
+      groupInfoTitle: "Group Info",
+      groupCreatedOn: "Created",
+      groupMembersTitle: "Members",
+      groupAdminBadge: "Admin",
+      groupYouBadge: "You",
+      groupSilenceToggle: "Silence Group",
+      groupSilenceDesc: "Mute notifications & sounds for this group",
+      groupRemoveMember: "Remove",
+      groupRemoveConfirm: "Remove this member from the group?",
+      groupLeaveAction: "Leave Group",
+      groupLeaveConfirm: "Are you sure you want to leave this group?",
+      groupDeleteAction: "Delete Group",
+      groupDeleteConfirm: "Delete this entire group and all its messages permanently?",
+      groupChangePhoto: "Change Group Photo",
+      groupPhotoUpdated: "Group photo updated",
+      groupMemberRemovedToast: "Member removed",
       wallpaperTitle: "Wallpaper",
+      wallpaperScopeTitle: "Set wallpaper for",
+      wallpaperOnlyThisChat: "Only this chat",
+      wallpaperOnlyThisChatSub: "Change wallpaper only in this conversation",
+      wallpaperAllChats: "All chats",
+      wallpaperAllChatsSub: "Apply to every chat across the whole app",
       bgOceanWave: "Ocean",
       bgSoftDots: "Dots",
       downloadFile: "Download",
@@ -1391,6 +1499,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectMembers: "সদস্য নির্বাচন করুন",
       createGroup: "তৈরি করুন",
       creatingGroup: "তৈরি হচ্ছে...",
+      addGroupPhoto: "ফটো দিন",
+      changeGroupPhoto: "ফটো বদলান",
       myBarcodeTitle: "আমার SUR QR কোড",
       scanBarcodeHint:
         "ফোন নাম্বার ছাড়াই যুক্ত হতে বন্ধুকে এই QR কোড দেখান অথবা আপনার ইউজার আইডি দিন।",
@@ -1528,7 +1638,38 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       mute: "মিউট",
       speaker: "স্পিকার",
       camera: "ক্যামেরা",
+      cameraOff: "ক্যামেরা বন্ধ",
       endCall: "কল কাটুন",
+      incomingCall: "কল আসছে...",
+      incomingVideoCall: "ভিডিও কল আসছে...",
+      surAudioCall: "SUR অডিও কল",
+      surVideoCall: "SUR ভিডিও কল",
+      accept: "রিসিভ",
+      decline: "কেটে দিন",
+      message: "মেসেজ",
+      quickReplyTitle: "মেসেজ দিয়ে কল কাটুন",
+      quickReply1: "এখন কথা বলতে পারছি না।",
+      quickReply2: "আমি একটু পর কল দিচ্ছি।",
+      quickReply3: "দয়া করে মেসেজ দিন।",
+      quickReply4: "ব্যস্ত আছি, পরে কথা বলব।",
+      writeCustomMessage: "নিজে মেসেজ লিখুন...",
+      flipCamera: "ঘোরান",
+      filter: "ফিল্টার",
+      filterNatural: "স্বাভাবিক",
+      filterBright: "ফর্সা ও উজ্জ্বল",
+      filterSmooth: "ত্বক মসৃণ",
+      filterWarmGlow: "সুন্দর ও উষ্ণ আভা",
+      bluetooth: "ব্লুটুথ",
+      earpiece: "ফোন",
+      audioOutput: "অডিও আউটপুট",
+      minimize: "ছোট করুন",
+      expand: "বড় করুন",
+      ringing: "রিং হচ্ছে...",
+      connected: "সংযুক্ত",
+      permissionDenied: "ক্যামেরা ও মাইক্রোফোন পারমিশন দিন",
+      cameraUnavailable: "ক্যামেরা পাওয়া যায়নি — অডিও চালু",
+      retry: "আবার চেষ্টা",
+      cancel: "বাতিল",
     },
     chatRoom: {
       typeMessage: "মেসেজ লিখুন...",
@@ -1605,7 +1746,28 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectContactToShare: "শেয়ার করার জন্য কন্টাক্ট বাছুন",
       addMembersTitle: "সদস্য যোগ করুন",
       addSelected: "যোগ করুন",
+      groupInfoTitle: "গ্রুপের তথ্য",
+      groupCreatedOn: "তৈরির তারিখ",
+      groupMembersTitle: "সদস্যবৃন্দ",
+      groupAdminBadge: "অ্যাডমিন",
+      groupYouBadge: "আপনি",
+      groupSilenceToggle: "গ্রুপ সাইলেন্ট রাখুন",
+      groupSilenceDesc: "এই গ্রুপের নোটিফিকেশন ও সাউন্ড বন্ধ রাখুন",
+      groupRemoveMember: "রিমুভ",
+      groupRemoveConfirm: "এই সদস্যকে গ্রুপ থেকে রিমুভ করবেন?",
+      groupLeaveAction: "গ্রুপ থেকে লিভ নিন",
+      groupLeaveConfirm: "আপনি কি নিশ্চিত যে এই গ্রুপ থেকে বের হয়ে যেতে চান?",
+      groupDeleteAction: "সম্পূর্ণ গ্রুপ ডিলিট করুন",
+      groupDeleteConfirm: "সম্পূর্ণ গ্রুপ ও সব মেসেজ স্থায়ীভাবে ডিলিট করবেন?",
+      groupChangePhoto: "গ্রুপের ফটো পরিবর্তন করুন",
+      groupPhotoUpdated: "গ্রুপের ফটো আপডেট হয়েছে",
+      groupMemberRemovedToast: "সদস্য রিমুভ করা হয়েছে",
       wallpaperTitle: "ওয়ালপেপার",
+      wallpaperScopeTitle: "ওয়ালপেপার কোথায় সেট করবেন?",
+      wallpaperOnlyThisChat: "শুধু এই চ্যাটে",
+      wallpaperOnlyThisChatSub: "শুধু এই ব্যক্তির চ্যাট স্ক্রিনে ওয়ালপেপার যুক্ত হবে",
+      wallpaperAllChats: "পুরো ফোনে (সব চ্যাটে)",
+      wallpaperAllChatsSub: "সবার চ্যাট লিস্টেই এই ওয়ালপেপার পরিবর্তন হয়ে যাবে",
       bgOceanWave: "নীল ঢেউ",
       bgSoftDots: "ডট প্যাটার্ন",
       downloadFile: "ডাউনলোড",
@@ -2027,6 +2189,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectMembers: "اختر الأعضاء",
       createGroup: "إنشاء",
       creatingGroup: "جارٍ الإنشاء...",
+      addGroupPhoto: "إضافة صورة",
+      changeGroupPhoto: "تغيير الصورة",
       myBarcodeTitle: "رمز QR الخاص بي في SUR",
       scanBarcodeHint:
         "اعرض رمز QR أو شارك معرّف المستخدم للتواصل دون مشاركة رقم هاتفك.",
@@ -2164,7 +2328,38 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       mute: "كتم",
       speaker: "مكبر الصوت",
       camera: "الكاميرا",
+      cameraOff: "إيقاف الكاميرا",
       endCall: "إنهاء",
+      incomingCall: "مكالمة واردة...",
+      incomingVideoCall: "مكالمة فيديو واردة...",
+      surAudioCall: "مكالمة صوتية SUR",
+      surVideoCall: "مكالمة فيديو SUR",
+      accept: "رد",
+      decline: "رفض",
+      message: "رسالة",
+      quickReplyTitle: "رفض مع رسالة",
+      quickReply1: "لا أستطيع التحدث الآن.",
+      quickReply2: "سأتصل بك لاحقاً.",
+      quickReply3: "يرجى إرسال رسالة.",
+      quickReply4: "مشغول حالياً، نتحدث لاحقاً.",
+      writeCustomMessage: "اكتب رسالة...",
+      flipCamera: "تبديل",
+      filter: "فلتر",
+      filterNatural: "طبيعي",
+      filterBright: "مشرق",
+      filterSmooth: "ناعم",
+      filterWarmGlow: "إشراقة دافئة",
+      bluetooth: "بلوتوث",
+      earpiece: "الهاتف",
+      audioOutput: "مخرج الصوت",
+      minimize: "تصغير",
+      expand: "ملء الشاشة",
+      ringing: "يرن...",
+      connected: "متصل",
+      permissionDenied: "يرجى السماح بصلاحية الكاميرا والميكروفون",
+      cameraUnavailable: "الكاميرا غير متاحة — الصوت يعمل",
+      retry: "إعادة المحاولة",
+      cancel: "إلغاء",
     },
     chatRoom: {
       typeMessage: "اكتب رسالة...",
@@ -2241,7 +2436,28 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectContactToShare: "مشاركة جهة اتصال SUR",
       addMembersTitle: "إضافة أعضاء",
       addSelected: "إضافة",
+      groupInfoTitle: "معلومات المجموعة",
+      groupCreatedOn: "تم الإنشاء",
+      groupMembersTitle: "الأعضاء",
+      groupAdminBadge: "مشرف",
+      groupYouBadge: "أنت",
+      groupSilenceToggle: "كتم المجموعة",
+      groupSilenceDesc: "كتم الإشعارات والأصوات لهذه المجموعة",
+      groupRemoveMember: "إزالة",
+      groupRemoveConfirm: "هل تريد إزالة هذا العضو من المجموعة؟",
+      groupLeaveAction: "مغادرة المجموعة",
+      groupLeaveConfirm: "هل أنت متأكد من مغادرة هذه المجموعة؟",
+      groupDeleteAction: "حذف المجموعة بالكامل",
+      groupDeleteConfirm: "هل تريد حذف هذه المجموعة وجميع رسائلها نهائياً؟",
+      groupChangePhoto: "تغيير صورة المجموعة",
+      groupPhotoUpdated: "تم تحديث صورة المجموعة",
+      groupMemberRemovedToast: "تمت إزالة العضو",
       wallpaperTitle: "الخلفية",
+      wallpaperScopeTitle: "تعيين الخلفية لـ",
+      wallpaperOnlyThisChat: "لهذه المحادثة فقط",
+      wallpaperOnlyThisChatSub: "تغيير الخلفية في هذه المحادثة فقط",
+      wallpaperAllChats: "لكل المحادثات",
+      wallpaperAllChatsSub: "تطبيق الخلفية على جميع المحادثات في التطبيق",
       bgOceanWave: "موج أزرق",
       bgSoftDots: "نقاط ناعمة",
       downloadFile: "تنزيل",
@@ -2663,6 +2879,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectMembers: "اراکین منتخب کریں",
       createGroup: "بنائیں",
       creatingGroup: "بن رہا ہے...",
+      addGroupPhoto: "تصویر لگائیں",
+      changeGroupPhoto: "تصویر بدلیں",
       myBarcodeTitle: "میرا SUR QR کوڈ",
       scanBarcodeHint:
         "فون نمبر بتائے بغیر رابطہ کرنے کے لیے یہ QR کوڈ دکھائیں یا اپنی یوزر آئی ڈی شیئر کریں۔",
@@ -2800,7 +3018,38 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       mute: "میوٹ",
       speaker: "اسپیکر",
       camera: "کیمرہ",
+      cameraOff: "کیمرہ بند",
       endCall: "کال ختم",
+      incomingCall: "کال آ رہی ہے...",
+      incomingVideoCall: "ویڈیو کال آ رہی ہے...",
+      surAudioCall: "SUR آڈیو کال",
+      surVideoCall: "SUR ویڈیو کال",
+      accept: "قبول کریں",
+      decline: "مسترد",
+      message: "پیغام",
+      quickReplyTitle: "پیغام کے ساتھ کال کاٹیں",
+      quickReply1: "ابھی بات نہیں کر سکتا۔",
+      quickReply2: "میں جلد واپس کال کروں گا۔",
+      quickReply3: "براہ کرم پیغام بھیجیں۔",
+      quickReply4: "ابھی مصروف ہوں، بعد میں بات کرتے ہیں۔",
+      writeCustomMessage: "پیغام لکھیں...",
+      flipCamera: "کیمرہ بدلیں",
+      filter: "فلٹر",
+      filterNatural: "قدرتی",
+      filterBright: "روشن",
+      filterSmooth: "ہموار",
+      filterWarmGlow: "خوبصورت چمک",
+      bluetooth: "بلوٹوتھ",
+      earpiece: "فون",
+      audioOutput: "آڈیو آؤٹ پٹ",
+      minimize: "چھوٹا کریں",
+      expand: "بڑا کریں",
+      ringing: "گھنٹی بج رہی ہے...",
+      connected: "منسلک",
+      permissionDenied: "کیمرہ اور مائیکروفون کی اجازت دیں",
+      cameraUnavailable: "کیمرہ دستیاب نہیں — آڈیو فعال ہے",
+      retry: "دوبارہ کوشش",
+      cancel: "منسوخ",
     },
     chatRoom: {
       typeMessage: "پیغام لکھیں...",
@@ -2877,7 +3126,28 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectContactToShare: "SUR رابطہ شیئر کریں",
       addMembersTitle: "اراکین شامل کریں",
       addSelected: "شامل کریں",
+      groupInfoTitle: "گروپ کی معلومات",
+      groupCreatedOn: "بنایا گیا",
+      groupMembersTitle: "اراکین",
+      groupAdminBadge: "ایڈمن",
+      groupYouBadge: "آپ",
+      groupSilenceToggle: "گروپ سائلنٹ رکھیں",
+      groupSilenceDesc: "اس گروپ کی اطلاعات اور آواز بند کریں",
+      groupRemoveMember: "ہٹائیں",
+      groupRemoveConfirm: "کیا اس رکن کو گروپ سے ہٹانا ہے؟",
+      groupLeaveAction: "گروپ چھوڑیں",
+      groupLeaveConfirm: "کیا آپ واقعی یہ گروپ چھوڑنا چاہتے ہیں؟",
+      groupDeleteAction: "پورا گروپ حذف کریں",
+      groupDeleteConfirm: "کیا پورا گروپ اور اس کے تمام پیغامات ہمیشہ کے لیے حذف کریں؟",
+      groupChangePhoto: "گروپ کی تصویر بدلیں",
+      groupPhotoUpdated: "گروپ کی تصویر اپ ڈیٹ ہو گئی",
+      groupMemberRemovedToast: "رکن کو ہٹا دیا گیا",
       wallpaperTitle: "وال پیپر",
+      wallpaperScopeTitle: "وال پیپر کہاں سیٹ کریں؟",
+      wallpaperOnlyThisChat: "صرف اس چیٹ کے لیے",
+      wallpaperOnlyThisChatSub: "وال پیپر صرف اس چیٹ میں تبدیل ہوگا",
+      wallpaperAllChats: "تمام چیٹس کے لیے",
+      wallpaperAllChatsSub: "پوری ایپ کی سب چیٹس میں وال پیپر تبدیل ہوگا",
       bgOceanWave: "نیلی لہر",
       bgSoftDots: "نرم پیٹرن",
       downloadFile: "ڈاؤن لوڈ",
@@ -3299,6 +3569,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectMembers: "सदस्य चुनें",
       createGroup: "बनाएं",
       creatingGroup: "बन रहा है...",
+      addGroupPhoto: "फ़ोटो जोड़ें",
+      changeGroupPhoto: "फ़ोटो बदलें",
       myBarcodeTitle: "मेरा SUR QR कोड",
       scanBarcodeHint:
         "बिना फ़ोन नंबर साझा किए जुड़ने के लिए यह QR कोड दिखाएं या अपनी यूज़र आईडी साझा करें।",
@@ -3436,7 +3708,38 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       mute: "म्यूट",
       speaker: "स्पीकर",
       camera: "कैमरा",
+      cameraOff: "कैमरा बंद",
       endCall: "कॉल काटें",
+      incomingCall: "कॉल आ रही है...",
+      incomingVideoCall: "वीडियो कॉल आ रही है...",
+      surAudioCall: "SUR ऑडियो कॉल",
+      surVideoCall: "SUR वीडियो कॉल",
+      accept: "उठाएं",
+      decline: "काटें",
+      message: "संदेश",
+      quickReplyTitle: "संदेश भेजकर कॉल काटें",
+      quickReply1: "अभी बात नहीं कर सकता।",
+      quickReply2: "मैं थोड़ी देर में कॉल करूंगा।",
+      quickReply3: "कृपया संदेश भेजें।",
+      quickReply4: "अभी व्यस्त हूँ, बाद में बात करते हैं।",
+      writeCustomMessage: "संदेश लिखें...",
+      flipCamera: "पलटें",
+      filter: "फ़िल्टर",
+      filterNatural: "स्वाभाविक",
+      filterBright: "उज्ज्वल",
+      filterSmooth: "स्मूथ",
+      filterWarmGlow: "वॉर्म ग्लो",
+      bluetooth: "ब्लूटूथ",
+      earpiece: "फ़ोन",
+      audioOutput: "ऑडियो आउटपुट",
+      minimize: "छोटा करें",
+      expand: "फुल स्क्रीन",
+      ringing: "रिंग हो रही है...",
+      connected: "जुड़ा हुआ",
+      permissionDenied: "कैमरा और माइक्रोफ़ोन की अनुमति दें",
+      cameraUnavailable: "कैमरा उपलब्ध नहीं — ऑडियो चालू है",
+      retry: "पुनः प्रयास",
+      cancel: "रद्द करें",
     },
     chatRoom: {
       typeMessage: "संदेश लिखें...",
@@ -3514,7 +3817,28 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectContactToShare: "साझा करने के लिए संपर्क चुनें",
       addMembersTitle: "सदस्य जोड़ें",
       addSelected: "जोड़ें",
+      groupInfoTitle: "ग्रुप की जानकारी",
+      groupCreatedOn: "बनाया गया",
+      groupMembersTitle: "सदस्य",
+      groupAdminBadge: "एडमिन",
+      groupYouBadge: "आप",
+      groupSilenceToggle: "ग्रुप साइलेंट करें",
+      groupSilenceDesc: "इस ग्रुप की सूचनाएं और आवाज़ बंद रखें",
+      groupRemoveMember: "हटाएं",
+      groupRemoveConfirm: "क्या इस सदस्य को ग्रुप से हटाना है?",
+      groupLeaveAction: "ग्रुप छोड़ें",
+      groupLeaveConfirm: "क्या आप वाकई यह ग्रुप छोड़ना चाहते हैं?",
+      groupDeleteAction: "पूरा ग्रुप डिलीट करें",
+      groupDeleteConfirm: "क्या पूरा ग्रुप और इसके सभी संदेश हमेशा के लिए डिलीट करें?",
+      groupChangePhoto: "ग्रुप फ़ोटो बदलें",
+      groupPhotoUpdated: "ग्रुप फ़ोटो अपडेट हो गई",
+      groupMemberRemovedToast: "सदस्य को हटा दिया गया",
       wallpaperTitle: "वॉलपेपर",
+      wallpaperScopeTitle: "वॉलपेपर कहाँ सेट करें?",
+      wallpaperOnlyThisChat: "केवल इस चैट में",
+      wallpaperOnlyThisChatSub: "वॉलपेपर केवल इसी चैट में बदलेगा",
+      wallpaperAllChats: "सभी चैट में",
+      wallpaperAllChatsSub: "पूरे ऐप की सभी चैट में यह वॉलपेपर लग जाएगा",
       bgOceanWave: "नीली लहर",
       bgSoftDots: "सॉफ्ट पैटर्न",
       downloadFile: "डाउनलोड",
@@ -3938,6 +4262,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectMembers: "Seleccionar miembros",
       createGroup: "Crear",
       creatingGroup: "Creando...",
+      addGroupPhoto: "Añadir foto",
+      changeGroupPhoto: "Cambiar foto",
       myBarcodeTitle: "Mi código QR de SUR",
       scanBarcodeHint:
         "Muestra este código QR o comparte tu ID de usuario para conectar sin revelar tu teléfono.",
@@ -4075,7 +4401,38 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       mute: "Silenciar",
       speaker: "Altavoz",
       camera: "Cámara",
+      cameraOff: "Sin cámara",
       endCall: "Colgar",
+      incomingCall: "Llamada entrante...",
+      incomingVideoCall: "Videollamada entrante...",
+      surAudioCall: "Llamada de audio SUR",
+      surVideoCall: "VIDEOLLAMADA SUR",
+      accept: "Aceptar",
+      decline: "Rechazar",
+      message: "Mensaje",
+      quickReplyTitle: "Rechazar con mensaje",
+      quickReply1: "No puedo hablar ahora.",
+      quickReply2: "Te devuelvo la llamada pronto.",
+      quickReply3: "Por favor envíame un mensaje.",
+      quickReply4: "Ocupado ahora, hablamos luego.",
+      writeCustomMessage: "Escribir mensaje...",
+      flipCamera: "Voltear",
+      filter: "Filtro",
+      filterNatural: "Natural",
+      filterBright: "Luminoso",
+      filterSmooth: "Suave",
+      filterWarmGlow: "Brillo cálido",
+      bluetooth: "Bluetooth",
+      earpiece: "Teléfono",
+      audioOutput: "Salida de audio",
+      minimize: "Minimizar",
+      expand: "Pantalla completa",
+      ringing: "Sonando...",
+      connected: "Conectado",
+      permissionDenied: "Permite acceso a cámara y micrófono",
+      cameraUnavailable: "Cámara no disponible — solo audio",
+      retry: "Reintentar",
+      cancel: "Cancelar",
     },
     chatRoom: {
       typeMessage: "Escribe un mensaje...",
@@ -4153,7 +4510,28 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       selectContactToShare: "Compartir contacto SUR",
       addMembersTitle: "Añadir miembros",
       addSelected: "Añadir",
+      groupInfoTitle: "Info del grupo",
+      groupCreatedOn: "Creado",
+      groupMembersTitle: "Miembros",
+      groupAdminBadge: "Admin",
+      groupYouBadge: "Tú",
+      groupSilenceToggle: "Silenciar grupo",
+      groupSilenceDesc: "Silenciar notificaciones y sonidos de este grupo",
+      groupRemoveMember: "Quitar",
+      groupRemoveConfirm: "¿Quitar a este miembro del grupo?",
+      groupLeaveAction: "Salir del grupo",
+      groupLeaveConfirm: "¿Seguro que deseas salir de este grupo?",
+      groupDeleteAction: "Eliminar grupo",
+      groupDeleteConfirm: "¿Eliminar todo el grupo y todos sus mensajes permanentemente?",
+      groupChangePhoto: "Cambiar foto del grupo",
+      groupPhotoUpdated: "Foto del grupo actualizada",
+      groupMemberRemovedToast: "Miembro eliminado",
       wallpaperTitle: "Fondo",
+      wallpaperScopeTitle: "Aplicar fondo en",
+      wallpaperOnlyThisChat: "Solo este chat",
+      wallpaperOnlyThisChatSub: "Cambiar el fondo únicamente en esta conversación",
+      wallpaperAllChats: "Todos los chats",
+      wallpaperAllChatsSub: "Aplicar en todos los chats de la aplicación",
       bgOceanWave: "Océano",
       bgSoftDots: "Puntos",
       downloadFile: "Descargar",

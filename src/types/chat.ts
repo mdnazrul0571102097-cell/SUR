@@ -75,6 +75,8 @@ export interface UserPreferences {
   quietHoursEnd?: string;
   chatBackground: ChatBackgroundId;
   customWallpaperName?: string;
+  chatBackgroundByPeer?: Record<string, ChatBackgroundId>;
+  customWallpaperNameByPeer?: Record<string, string>;
   chatFontSize: ChatFontSize;
   weakNetworkMode: boolean;
   autoDownloadMedia?: AutoDownloadMode;
@@ -178,6 +180,7 @@ export interface Message {
   callType?: "audio" | "video";
   replyTo?: ReplyPreview;
   forwarded?: boolean;
+  reactions?: Record<string, string>;
   status: MessageStatus;
   createdAt: number;
   pendingSync?: boolean;
@@ -203,6 +206,16 @@ export interface ContactItem {
     | "createdAt"
   > | null;
   unreadCount: number;
+}
+
+export interface GroupDetails {
+  id: string;
+  name: string;
+  avatar: string;
+  createdBy: string;
+  createdAt: number;
+  memberIds: string[];
+  members: User[];
 }
 
 export type StatusType = "text" | "image" | "video" | "voice";

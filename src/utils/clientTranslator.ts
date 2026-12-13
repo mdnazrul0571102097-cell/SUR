@@ -322,32 +322,35 @@ interface SpeechRecognitionInstanceLike {
 }
 
 export interface LiveSpeechCapturer {
-  stopAndGetTranscript: () => string;
+  stopAndGetTranscript: () => Promise<string>;
   abort: () => void;
 }
 
 /**
- * Starts non-blocking native speech recognition alongside MediaRecorder so
- * recorded voice messages carry an accurate transcript for standalone translation.
+ * Starts non-blocking native speech recognition alongside MediaRecorder ONLY
+ * when needed in standalone mode without mic conflict.
  */
 export function startLiveSpeechCapture(language: LanguageCode): LiveSpeechCapturer {
   let finalText = "";
   let interimText = "";
   let rec: SpeechRecognitionInstanceLike | null = null;
+  let ended = false;
+  let endResolver: (() => void) | null = null;
 
   try {
     if (typeof window !== "undefined") {
       const win = window as unknown as {
-        SpeechRecognition?: new () => SpeechRecognitionInstanceLike;
-        webkitSpeechRecognition?: new () => SpeechRecognitionInstanceLike;
+        SpeechRecognition?: new () => SpeechRecognitionInstanceLike & { onend?: (() => void) | null };
+        webkitSpeechRecognition?: new () => SpeechRecognitionInstanceLike & { onend?: (() => void) | null };
       };
       const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
       if (Ctor) {
-        rec = new Ctor();
-        rec.continuous = true;
-        rec.interimResults = true;
-        rec.lang = SPEECH_LOCALE_MAP[language] || "en-US";
-        rec.onresult = (event) => {
+        const instance = new Ctor();
+        rec = instance;
+        instance.continuous = true;
+        instance.interimResults = true;
+        instance.lang = SPEECH_LOCALE_MAP[language] || "en-US";
+        instance.onresult = (event) => {
           const results = event.results;
           if (!results) return;
           let builtFinal = "";
@@ -365,10 +368,15 @@ export function startLiveSpeechCapture(language: LanguageCode): LiveSpeechCaptur
           if (builtFinal.trim()) finalText = builtFinal.trim();
           interimText = builtInterim.trim();
         };
-        rec.onerror = () => {
-          // Silently ignore unsupported / permission / offline speech capture errors
+        instance.onerror = () => {
+          ended = true;
+          endResolver?.();
         };
-        rec.start();
+        instance.onend = () => {
+          ended = true;
+          endResolver?.();
+        };
+        instance.start();
       }
     }
   } catch {
@@ -376,11 +384,18 @@ export function startLiveSpeechCapture(language: LanguageCode): LiveSpeechCaptur
   }
 
   return {
-    stopAndGetTranscript: () => {
+    stopAndGetTranscript: async () => {
+      if (!rec) return `${finalText} ${interimText}`.trim();
       try {
-        rec?.stop();
+        rec.stop();
       } catch {
         // Ignore stop errors
+      }
+      if (!ended) {
+        await new Promise<void>((resolve) => {
+          endResolver = resolve;
+          setTimeout(resolve, 350);
+        });
       }
       return `${finalText} ${interimText}`.trim();
     },
@@ -392,4 +407,188 @@ export function startLiveSpeechCapture(language: LanguageCode): LiveSpeechCaptur
       }
     },
   };
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunk = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunk) {
+    const slice = bytes.subarray(i, Math.min(i + chunk, bytes.length));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function base64ToArrayBuffer(base64: string): ArrayBuffer {
+  const clean = base64.includes(",") ? base64.split(",")[1] : base64;
+  const bin = atob(clean.trim());
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
+function buildWavFromPcm16(pcmBytes: Uint8Array, sampleRate: number): Uint8Array {
+  const wav = new Uint8Array(44 + pcmBytes.length);
+  const view = new DataView(wav.buffer);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      wav[offset + i] = str.charCodeAt(i);
+    }
+  };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + pcmBytes.length, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, "data");
+  view.setUint32(40, pcmBytes.length, true);
+  wav.set(pcmBytes, 44);
+  return wav;
+}
+
+/**
+ * Decodes recorded/received voice audio into clean, peak-normalized 16kHz mono
+ * PCM WAV so speech detection handles quiet voices and Android/WebM headers cleanly.
+ */
+export async function normalizeAudioForSpeech(
+  audioBase64: string,
+  mimeType: string
+): Promise<{
+  base64: string;
+  mimeType: string;
+  pcm16kBase64?: string;
+}> {
+  const cleanOriginal = audioBase64.includes(",")
+    ? audioBase64.split(",")[1].trim()
+    : audioBase64.trim();
+  const cleanMime = (mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+
+  if (!cleanOriginal || typeof window === "undefined") {
+    return { base64: cleanOriginal, mimeType: cleanMime };
+  }
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) {
+    return { base64: cleanOriginal, mimeType: cleanMime };
+  }
+
+  let ctx: AudioContext | null = null;
+  try {
+    ctx = new AudioCtx();
+    const rawBuf = base64ToArrayBuffer(cleanOriginal);
+    const decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+    const targetRate = 16000;
+    const totalSamples = Math.max(1, Math.round(decoded.duration * targetRate));
+    // Guard against ultra-long recordings exceeding ~90s WAV payload budget
+    const cappedSamples = Math.min(totalSamples, targetRate * 90);
+
+    // Downmix to mono Float32
+    const numChannels = decoded.numberOfChannels;
+    const srcLen = decoded.length;
+    const monoSrc = new Float32Array(srcLen);
+    for (let ch = 0; ch < numChannels; ch++) {
+      const chData = decoded.getChannelData(ch);
+      for (let i = 0; i < srcLen; i++) {
+        monoSrc[i] += chData[i] / numChannels;
+      }
+    }
+
+    // Linear resample to 16kHz + compute DC offset and peak
+    const ratio = srcLen / totalSamples;
+    const resampled = new Float32Array(cappedSamples);
+    let mean = 0;
+    for (let i = 0; i < cappedSamples; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = monoSrc[Math.min(idx, srcLen - 1)];
+      const s1 = monoSrc[Math.min(idx + 1, srcLen - 1)];
+      const val = s0 + (s1 - s0) * frac;
+      resampled[i] = val;
+      mean += val;
+    }
+    mean /= cappedSamples;
+
+    let peak = 0;
+    for (let i = 0; i < cappedSamples; i++) {
+      const centered = resampled[i] - mean;
+      resampled[i] = centered;
+      const abs = Math.abs(centered);
+      if (abs > peak) peak = abs;
+    }
+
+    // Gently boost soft speech while avoiding amplifying pure digital silence
+    const gain = peak > 0.002 ? Math.min(8, 0.85 / peak) : 1;
+    const pcmBytes = new Uint8Array(cappedSamples * 2);
+    const pcmView = new DataView(pcmBytes.buffer);
+    for (let i = 0; i < cappedSamples; i++) {
+      const sample = Math.max(-1, Math.min(1, resampled[i] * gain));
+      pcmView.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    }
+
+    const wavBytes = buildWavFromPcm16(pcmBytes, targetRate);
+    return {
+      base64: uint8ToBase64(wavBytes),
+      mimeType: "audio/wav",
+      pcm16kBase64: uint8ToBase64(pcmBytes),
+    };
+  } catch {
+    return { base64: cleanOriginal, mimeType: cleanMime };
+  } finally {
+    if (ctx) {
+      ctx.close().catch(() => {});
+    }
+  }
+}
+
+interface SurSpeechPluginLike {
+  transcribePcm: (opts: {
+    pcmBase64: string;
+    locale: string;
+  }) => Promise<{ transcript?: string; supported?: boolean }>;
+}
+
+/**
+ * Uses the native Android 13+ SpeechRecognizer audio-source plugin (SurSpeech)
+ * to transcribe recorded/received 16kHz PCM voice messages in standalone APK mode.
+ */
+export async function transcribeAudioOnNativeAndroid(
+  pcm16kBase64: string,
+  preferredLanguage: LanguageCode
+): Promise<string> {
+  if (!pcm16kBase64 || typeof window === "undefined") return "";
+  const cap = (
+    window as unknown as {
+      Capacitor?: { Plugins?: { SurSpeech?: SurSpeechPluginLike } };
+    }
+  ).Capacitor;
+  const plugin = cap?.Plugins?.SurSpeech;
+  if (!plugin || typeof plugin.transcribePcm !== "function") return "";
+
+  const preferredLocale = SPEECH_LOCALE_MAP[preferredLanguage] || "en-US";
+  const localesToTry = Array.from(
+    new Set([preferredLocale, "bn-BD", "en-US", "ar-SA", "hi-IN", "ur-PK"])
+  ).slice(0, 3);
+
+  for (const locale of localesToTry) {
+    try {
+      const res = await plugin.transcribePcm({ pcmBase64: pcm16kBase64, locale });
+      if (res?.supported === false) return "";
+      const text = (res?.transcript || "").trim();
+      if (text) return text;
+    } catch {
+      return "";
+    }
+  }
+  return "";
 }

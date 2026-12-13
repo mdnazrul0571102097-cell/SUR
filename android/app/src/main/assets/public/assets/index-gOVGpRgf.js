@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-VRkoPyCN.js","assets/music-CplLGWNj.js","assets/share-2-Ex3IMESj.js","assets/mediaCompress-DBN4TQzG.js","assets/volume-2-BjqaEB6n.js","assets/SearchContactsTab-HE1FhQTx.js","assets/user-plus-DdPQkONY.js","assets/ChatRoom-DKdTVgw4.js","assets/copy-Dw5VP8_W.js","assets/wallpaperPresets-DKCfVbRd.js","assets/shield-alert-CAYvSyIn.js","assets/PlusActionSheet-CUj2AfTA.js","assets/VoiceCallModal-Bjz4z5Hc.js","assets/wifi-wE-bER25.js","assets/ProfileModal-D3-pHbRW.js","assets/AppLockScreen-1MNhKkCs.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CvJ2djtd.js","assets/music-DxkKM5PY.js","assets/share-2-Ci2XBKqB.js","assets/mediaCompress-CNNxalWB.js","assets/volume-2-CtPNzQ7X.js","assets/SearchContactsTab-Biqji9ck.js","assets/user-plus-DGbt3hjU.js","assets/ChatRoom-BvwKc1k7.js","assets/copy-oSUL-UYU.js","assets/wallpaperPresets-CubbhF24.js","assets/shield-alert-C6Ekl7TM.js","assets/audioClarity-Dtw1oaPE.js","assets/PlusActionSheet-BcOop6_J.js","assets/VoiceCallModal-DVrqBkVp.js","assets/smartphone-tMolpTpq.js","assets/ProfileModal-BaDhL3Kr.js","assets/AppLockScreen-pLYuRdgy.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -12462,6 +12462,8 @@ var TRANSLATIONS = {
 			selectMembers: "Select members",
 			createGroup: "Create",
 			creatingGroup: "Creating...",
+			addGroupPhoto: "Add photo",
+			changeGroupPhoto: "Change photo",
 			myBarcodeTitle: "My SUR QR Code",
 			scanBarcodeHint: "Show this QR Code or share your User ID to connect without sharing your phone number.",
 			enterPhoneBarcode: "Enter User ID or SUR QR code",
@@ -12597,7 +12599,38 @@ var TRANSLATIONS = {
 			mute: "Mute",
 			speaker: "Speaker",
 			camera: "Camera",
-			endCall: "End Call"
+			cameraOff: "Camera Off",
+			endCall: "End Call",
+			incomingCall: "Incoming call...",
+			incomingVideoCall: "Incoming video call...",
+			surAudioCall: "SUR Audio Call",
+			surVideoCall: "SUR VIDEO CALL",
+			accept: "Accept",
+			decline: "Decline",
+			message: "Message",
+			quickReplyTitle: "Decline with message",
+			quickReply1: "Can't talk right now.",
+			quickReply2: "I'll call you back soon.",
+			quickReply3: "Please send me a message.",
+			quickReply4: "Busy right now, talk later.",
+			writeCustomMessage: "Write a message...",
+			flipCamera: "Flip",
+			filter: "Filter",
+			filterNatural: "Natural",
+			filterBright: "Bright",
+			filterSmooth: "Smooth",
+			filterWarmGlow: "Warm Glow",
+			bluetooth: "Bluetooth",
+			earpiece: "Phone",
+			audioOutput: "Audio Output",
+			minimize: "Minimize",
+			expand: "Full Screen",
+			ringing: "Ringing...",
+			connected: "Connected",
+			permissionDenied: "Please allow camera & microphone access",
+			cameraUnavailable: "Camera unavailable — audio active",
+			retry: "Retry",
+			cancel: "Cancel"
 		},
 		chatRoom: {
 			typeMessage: "Write a message...",
@@ -12674,7 +12707,28 @@ var TRANSLATIONS = {
 			selectContactToShare: "Share a SUR Contact",
 			addMembersTitle: "Add Members",
 			addSelected: "Add",
+			groupInfoTitle: "Group Info",
+			groupCreatedOn: "Created",
+			groupMembersTitle: "Members",
+			groupAdminBadge: "Admin",
+			groupYouBadge: "You",
+			groupSilenceToggle: "Silence Group",
+			groupSilenceDesc: "Mute notifications & sounds for this group",
+			groupRemoveMember: "Remove",
+			groupRemoveConfirm: "Remove this member from the group?",
+			groupLeaveAction: "Leave Group",
+			groupLeaveConfirm: "Are you sure you want to leave this group?",
+			groupDeleteAction: "Delete Group",
+			groupDeleteConfirm: "Delete this entire group and all its messages permanently?",
+			groupChangePhoto: "Change Group Photo",
+			groupPhotoUpdated: "Group photo updated",
+			groupMemberRemovedToast: "Member removed",
 			wallpaperTitle: "Wallpaper",
+			wallpaperScopeTitle: "Set wallpaper for",
+			wallpaperOnlyThisChat: "Only this chat",
+			wallpaperOnlyThisChatSub: "Change wallpaper only in this conversation",
+			wallpaperAllChats: "All chats",
+			wallpaperAllChatsSub: "Apply to every chat across the whole app",
 			bgOceanWave: "Ocean",
 			bgSoftDots: "Dots",
 			downloadFile: "Download",
@@ -13087,6 +13141,8 @@ var TRANSLATIONS = {
 			selectMembers: "সদস্য নির্বাচন করুন",
 			createGroup: "তৈরি করুন",
 			creatingGroup: "তৈরি হচ্ছে...",
+			addGroupPhoto: "ফটো দিন",
+			changeGroupPhoto: "ফটো বদলান",
 			myBarcodeTitle: "আমার SUR QR কোড",
 			scanBarcodeHint: "ফোন নাম্বার ছাড়াই যুক্ত হতে বন্ধুকে এই QR কোড দেখান অথবা আপনার ইউজার আইডি দিন।",
 			enterPhoneBarcode: "ইউজার আইডি বা QR কোড লিখুন",
@@ -13222,7 +13278,38 @@ var TRANSLATIONS = {
 			mute: "মিউট",
 			speaker: "স্পিকার",
 			camera: "ক্যামেরা",
-			endCall: "কল কাটুন"
+			cameraOff: "ক্যামেরা বন্ধ",
+			endCall: "কল কাটুন",
+			incomingCall: "কল আসছে...",
+			incomingVideoCall: "ভিডিও কল আসছে...",
+			surAudioCall: "SUR অডিও কল",
+			surVideoCall: "SUR ভিডিও কল",
+			accept: "রিসিভ",
+			decline: "কেটে দিন",
+			message: "মেসেজ",
+			quickReplyTitle: "মেসেজ দিয়ে কল কাটুন",
+			quickReply1: "এখন কথা বলতে পারছি না।",
+			quickReply2: "আমি একটু পর কল দিচ্ছি।",
+			quickReply3: "দয়া করে মেসেজ দিন।",
+			quickReply4: "ব্যস্ত আছি, পরে কথা বলব।",
+			writeCustomMessage: "নিজে মেসেজ লিখুন...",
+			flipCamera: "ঘোরান",
+			filter: "ফিল্টার",
+			filterNatural: "স্বাভাবিক",
+			filterBright: "ফর্সা ও উজ্জ্বল",
+			filterSmooth: "ত্বক মসৃণ",
+			filterWarmGlow: "সুন্দর ও উষ্ণ আভা",
+			bluetooth: "ব্লুটুথ",
+			earpiece: "ফোন",
+			audioOutput: "অডিও আউটপুট",
+			minimize: "ছোট করুন",
+			expand: "বড় করুন",
+			ringing: "রিং হচ্ছে...",
+			connected: "সংযুক্ত",
+			permissionDenied: "ক্যামেরা ও মাইক্রোফোন পারমিশন দিন",
+			cameraUnavailable: "ক্যামেরা পাওয়া যায়নি — অডিও চালু",
+			retry: "আবার চেষ্টা",
+			cancel: "বাতিল"
 		},
 		chatRoom: {
 			typeMessage: "মেসেজ লিখুন...",
@@ -13299,7 +13386,28 @@ var TRANSLATIONS = {
 			selectContactToShare: "শেয়ার করার জন্য কন্টাক্ট বাছুন",
 			addMembersTitle: "সদস্য যোগ করুন",
 			addSelected: "যোগ করুন",
+			groupInfoTitle: "গ্রুপের তথ্য",
+			groupCreatedOn: "তৈরির তারিখ",
+			groupMembersTitle: "সদস্যবৃন্দ",
+			groupAdminBadge: "অ্যাডমিন",
+			groupYouBadge: "আপনি",
+			groupSilenceToggle: "গ্রুপ সাইলেন্ট রাখুন",
+			groupSilenceDesc: "এই গ্রুপের নোটিফিকেশন ও সাউন্ড বন্ধ রাখুন",
+			groupRemoveMember: "রিমুভ",
+			groupRemoveConfirm: "এই সদস্যকে গ্রুপ থেকে রিমুভ করবেন?",
+			groupLeaveAction: "গ্রুপ থেকে লিভ নিন",
+			groupLeaveConfirm: "আপনি কি নিশ্চিত যে এই গ্রুপ থেকে বের হয়ে যেতে চান?",
+			groupDeleteAction: "সম্পূর্ণ গ্রুপ ডিলিট করুন",
+			groupDeleteConfirm: "সম্পূর্ণ গ্রুপ ও সব মেসেজ স্থায়ীভাবে ডিলিট করবেন?",
+			groupChangePhoto: "গ্রুপের ফটো পরিবর্তন করুন",
+			groupPhotoUpdated: "গ্রুপের ফটো আপডেট হয়েছে",
+			groupMemberRemovedToast: "সদস্য রিমুভ করা হয়েছে",
 			wallpaperTitle: "ওয়ালপেপার",
+			wallpaperScopeTitle: "ওয়ালপেপার কোথায় সেট করবেন?",
+			wallpaperOnlyThisChat: "শুধু এই চ্যাটে",
+			wallpaperOnlyThisChatSub: "শুধু এই ব্যক্তির চ্যাট স্ক্রিনে ওয়ালপেপার যুক্ত হবে",
+			wallpaperAllChats: "পুরো ফোনে (সব চ্যাটে)",
+			wallpaperAllChatsSub: "সবার চ্যাট লিস্টেই এই ওয়ালপেপার পরিবর্তন হয়ে যাবে",
 			bgOceanWave: "নীল ঢেউ",
 			bgSoftDots: "ডট প্যাটার্ন",
 			downloadFile: "ডাউনলোড",
@@ -13712,6 +13820,8 @@ var TRANSLATIONS = {
 			selectMembers: "اختر الأعضاء",
 			createGroup: "إنشاء",
 			creatingGroup: "جارٍ الإنشاء...",
+			addGroupPhoto: "إضافة صورة",
+			changeGroupPhoto: "تغيير الصورة",
 			myBarcodeTitle: "رمز QR الخاص بي في SUR",
 			scanBarcodeHint: "اعرض رمز QR أو شارك معرّف المستخدم للتواصل دون مشاركة رقم هاتفك.",
 			enterPhoneBarcode: "أدخل معرّف المستخدم أو رمز QR",
@@ -13847,7 +13957,38 @@ var TRANSLATIONS = {
 			mute: "كتم",
 			speaker: "مكبر الصوت",
 			camera: "الكاميرا",
-			endCall: "إنهاء"
+			cameraOff: "إيقاف الكاميرا",
+			endCall: "إنهاء",
+			incomingCall: "مكالمة واردة...",
+			incomingVideoCall: "مكالمة فيديو واردة...",
+			surAudioCall: "مكالمة صوتية SUR",
+			surVideoCall: "مكالمة فيديو SUR",
+			accept: "رد",
+			decline: "رفض",
+			message: "رسالة",
+			quickReplyTitle: "رفض مع رسالة",
+			quickReply1: "لا أستطيع التحدث الآن.",
+			quickReply2: "سأتصل بك لاحقاً.",
+			quickReply3: "يرجى إرسال رسالة.",
+			quickReply4: "مشغول حالياً، نتحدث لاحقاً.",
+			writeCustomMessage: "اكتب رسالة...",
+			flipCamera: "تبديل",
+			filter: "فلتر",
+			filterNatural: "طبيعي",
+			filterBright: "مشرق",
+			filterSmooth: "ناعم",
+			filterWarmGlow: "إشراقة دافئة",
+			bluetooth: "بلوتوث",
+			earpiece: "الهاتف",
+			audioOutput: "مخرج الصوت",
+			minimize: "تصغير",
+			expand: "ملء الشاشة",
+			ringing: "يرن...",
+			connected: "متصل",
+			permissionDenied: "يرجى السماح بصلاحية الكاميرا والميكروفون",
+			cameraUnavailable: "الكاميرا غير متاحة — الصوت يعمل",
+			retry: "إعادة المحاولة",
+			cancel: "إلغاء"
 		},
 		chatRoom: {
 			typeMessage: "اكتب رسالة...",
@@ -13924,7 +14065,28 @@ var TRANSLATIONS = {
 			selectContactToShare: "مشاركة جهة اتصال SUR",
 			addMembersTitle: "إضافة أعضاء",
 			addSelected: "إضافة",
+			groupInfoTitle: "معلومات المجموعة",
+			groupCreatedOn: "تم الإنشاء",
+			groupMembersTitle: "الأعضاء",
+			groupAdminBadge: "مشرف",
+			groupYouBadge: "أنت",
+			groupSilenceToggle: "كتم المجموعة",
+			groupSilenceDesc: "كتم الإشعارات والأصوات لهذه المجموعة",
+			groupRemoveMember: "إزالة",
+			groupRemoveConfirm: "هل تريد إزالة هذا العضو من المجموعة؟",
+			groupLeaveAction: "مغادرة المجموعة",
+			groupLeaveConfirm: "هل أنت متأكد من مغادرة هذه المجموعة؟",
+			groupDeleteAction: "حذف المجموعة بالكامل",
+			groupDeleteConfirm: "هل تريد حذف هذه المجموعة وجميع رسائلها نهائياً؟",
+			groupChangePhoto: "تغيير صورة المجموعة",
+			groupPhotoUpdated: "تم تحديث صورة المجموعة",
+			groupMemberRemovedToast: "تمت إزالة العضو",
 			wallpaperTitle: "الخلفية",
+			wallpaperScopeTitle: "تعيين الخلفية لـ",
+			wallpaperOnlyThisChat: "لهذه المحادثة فقط",
+			wallpaperOnlyThisChatSub: "تغيير الخلفية في هذه المحادثة فقط",
+			wallpaperAllChats: "لكل المحادثات",
+			wallpaperAllChatsSub: "تطبيق الخلفية على جميع المحادثات في التطبيق",
 			bgOceanWave: "موج أزرق",
 			bgSoftDots: "نقاط ناعمة",
 			downloadFile: "تنزيل",
@@ -14337,6 +14499,8 @@ var TRANSLATIONS = {
 			selectMembers: "اراکین منتخب کریں",
 			createGroup: "بنائیں",
 			creatingGroup: "بن رہا ہے...",
+			addGroupPhoto: "تصویر لگائیں",
+			changeGroupPhoto: "تصویر بدلیں",
 			myBarcodeTitle: "میرا SUR QR کوڈ",
 			scanBarcodeHint: "فون نمبر بتائے بغیر رابطہ کرنے کے لیے یہ QR کوڈ دکھائیں یا اپنی یوزر آئی ڈی شیئر کریں۔",
 			enterPhoneBarcode: "یوزر آئی ڈی یا QR کوڈ درج کریں",
@@ -14472,7 +14636,38 @@ var TRANSLATIONS = {
 			mute: "میوٹ",
 			speaker: "اسپیکر",
 			camera: "کیمرہ",
-			endCall: "کال ختم"
+			cameraOff: "کیمرہ بند",
+			endCall: "کال ختم",
+			incomingCall: "کال آ رہی ہے...",
+			incomingVideoCall: "ویڈیو کال آ رہی ہے...",
+			surAudioCall: "SUR آڈیو کال",
+			surVideoCall: "SUR ویڈیو کال",
+			accept: "قبول کریں",
+			decline: "مسترد",
+			message: "پیغام",
+			quickReplyTitle: "پیغام کے ساتھ کال کاٹیں",
+			quickReply1: "ابھی بات نہیں کر سکتا۔",
+			quickReply2: "میں جلد واپس کال کروں گا۔",
+			quickReply3: "براہ کرم پیغام بھیجیں۔",
+			quickReply4: "ابھی مصروف ہوں، بعد میں بات کرتے ہیں۔",
+			writeCustomMessage: "پیغام لکھیں...",
+			flipCamera: "کیمرہ بدلیں",
+			filter: "فلٹر",
+			filterNatural: "قدرتی",
+			filterBright: "روشن",
+			filterSmooth: "ہموار",
+			filterWarmGlow: "خوبصورت چمک",
+			bluetooth: "بلوٹوتھ",
+			earpiece: "فون",
+			audioOutput: "آڈیو آؤٹ پٹ",
+			minimize: "چھوٹا کریں",
+			expand: "بڑا کریں",
+			ringing: "گھنٹی بج رہی ہے...",
+			connected: "منسلک",
+			permissionDenied: "کیمرہ اور مائیکروفون کی اجازت دیں",
+			cameraUnavailable: "کیمرہ دستیاب نہیں — آڈیو فعال ہے",
+			retry: "دوبارہ کوشش",
+			cancel: "منسوخ"
 		},
 		chatRoom: {
 			typeMessage: "پیغام لکھیں...",
@@ -14549,7 +14744,28 @@ var TRANSLATIONS = {
 			selectContactToShare: "SUR رابطہ شیئر کریں",
 			addMembersTitle: "اراکین شامل کریں",
 			addSelected: "شامل کریں",
+			groupInfoTitle: "گروپ کی معلومات",
+			groupCreatedOn: "بنایا گیا",
+			groupMembersTitle: "اراکین",
+			groupAdminBadge: "ایڈمن",
+			groupYouBadge: "آپ",
+			groupSilenceToggle: "گروپ سائلنٹ رکھیں",
+			groupSilenceDesc: "اس گروپ کی اطلاعات اور آواز بند کریں",
+			groupRemoveMember: "ہٹائیں",
+			groupRemoveConfirm: "کیا اس رکن کو گروپ سے ہٹانا ہے؟",
+			groupLeaveAction: "گروپ چھوڑیں",
+			groupLeaveConfirm: "کیا آپ واقعی یہ گروپ چھوڑنا چاہتے ہیں؟",
+			groupDeleteAction: "پورا گروپ حذف کریں",
+			groupDeleteConfirm: "کیا پورا گروپ اور اس کے تمام پیغامات ہمیشہ کے لیے حذف کریں؟",
+			groupChangePhoto: "گروپ کی تصویر بدلیں",
+			groupPhotoUpdated: "گروپ کی تصویر اپ ڈیٹ ہو گئی",
+			groupMemberRemovedToast: "رکن کو ہٹا دیا گیا",
 			wallpaperTitle: "وال پیپر",
+			wallpaperScopeTitle: "وال پیپر کہاں سیٹ کریں؟",
+			wallpaperOnlyThisChat: "صرف اس چیٹ کے لیے",
+			wallpaperOnlyThisChatSub: "وال پیپر صرف اس چیٹ میں تبدیل ہوگا",
+			wallpaperAllChats: "تمام چیٹس کے لیے",
+			wallpaperAllChatsSub: "پوری ایپ کی سب چیٹس میں وال پیپر تبدیل ہوگا",
 			bgOceanWave: "نیلی لہر",
 			bgSoftDots: "نرم پیٹرن",
 			downloadFile: "ڈاؤن لوڈ",
@@ -14962,6 +15178,8 @@ var TRANSLATIONS = {
 			selectMembers: "सदस्य चुनें",
 			createGroup: "बनाएं",
 			creatingGroup: "बन रहा है...",
+			addGroupPhoto: "फ़ोटो जोड़ें",
+			changeGroupPhoto: "फ़ोटो बदलें",
 			myBarcodeTitle: "मेरा SUR QR कोड",
 			scanBarcodeHint: "बिना फ़ोन नंबर साझा किए जुड़ने के लिए यह QR कोड दिखाएं या अपनी यूज़र आईडी साझा करें।",
 			enterPhoneBarcode: "यूज़र आईडी या SUR QR कोड लिखें",
@@ -15097,7 +15315,38 @@ var TRANSLATIONS = {
 			mute: "म्यूट",
 			speaker: "स्पीकर",
 			camera: "कैमरा",
-			endCall: "कॉल काटें"
+			cameraOff: "कैमरा बंद",
+			endCall: "कॉल काटें",
+			incomingCall: "कॉल आ रही है...",
+			incomingVideoCall: "वीडियो कॉल आ रही है...",
+			surAudioCall: "SUR ऑडियो कॉल",
+			surVideoCall: "SUR वीडियो कॉल",
+			accept: "उठाएं",
+			decline: "काटें",
+			message: "संदेश",
+			quickReplyTitle: "संदेश भेजकर कॉल काटें",
+			quickReply1: "अभी बात नहीं कर सकता।",
+			quickReply2: "मैं थोड़ी देर में कॉल करूंगा।",
+			quickReply3: "कृपया संदेश भेजें।",
+			quickReply4: "अभी व्यस्त हूँ, बाद में बात करते हैं।",
+			writeCustomMessage: "संदेश लिखें...",
+			flipCamera: "पलटें",
+			filter: "फ़िल्टर",
+			filterNatural: "स्वाभाविक",
+			filterBright: "उज्ज्वल",
+			filterSmooth: "स्मूथ",
+			filterWarmGlow: "वॉर्म ग्लो",
+			bluetooth: "ब्लूटूथ",
+			earpiece: "फ़ोन",
+			audioOutput: "ऑडियो आउटपुट",
+			minimize: "छोटा करें",
+			expand: "फुल स्क्रीन",
+			ringing: "रिंग हो रही है...",
+			connected: "जुड़ा हुआ",
+			permissionDenied: "कैमरा और माइक्रोफ़ोन की अनुमति दें",
+			cameraUnavailable: "कैमरा उपलब्ध नहीं — ऑडियो चालू है",
+			retry: "पुनः प्रयास",
+			cancel: "रद्द करें"
 		},
 		chatRoom: {
 			typeMessage: "संदेश लिखें...",
@@ -15174,7 +15423,28 @@ var TRANSLATIONS = {
 			selectContactToShare: "साझा करने के लिए संपर्क चुनें",
 			addMembersTitle: "सदस्य जोड़ें",
 			addSelected: "जोड़ें",
+			groupInfoTitle: "ग्रुप की जानकारी",
+			groupCreatedOn: "बनाया गया",
+			groupMembersTitle: "सदस्य",
+			groupAdminBadge: "एडमिन",
+			groupYouBadge: "आप",
+			groupSilenceToggle: "ग्रुप साइलेंट करें",
+			groupSilenceDesc: "इस ग्रुप की सूचनाएं और आवाज़ बंद रखें",
+			groupRemoveMember: "हटाएं",
+			groupRemoveConfirm: "क्या इस सदस्य को ग्रुप से हटाना है?",
+			groupLeaveAction: "ग्रुप छोड़ें",
+			groupLeaveConfirm: "क्या आप वाकई यह ग्रुप छोड़ना चाहते हैं?",
+			groupDeleteAction: "पूरा ग्रुप डिलीट करें",
+			groupDeleteConfirm: "क्या पूरा ग्रुप और इसके सभी संदेश हमेशा के लिए डिलीट करें?",
+			groupChangePhoto: "ग्रुप फ़ोटो बदलें",
+			groupPhotoUpdated: "ग्रुप फ़ोटो अपडेट हो गई",
+			groupMemberRemovedToast: "सदस्य को हटा दिया गया",
 			wallpaperTitle: "वॉलपेपर",
+			wallpaperScopeTitle: "वॉलपेपर कहाँ सेट करें?",
+			wallpaperOnlyThisChat: "केवल इस चैट में",
+			wallpaperOnlyThisChatSub: "वॉलपेपर केवल इसी चैट में बदलेगा",
+			wallpaperAllChats: "सभी चैट में",
+			wallpaperAllChatsSub: "पूरे ऐप की सभी चैट में यह वॉलपेपर लग जाएगा",
 			bgOceanWave: "नीली लहर",
 			bgSoftDots: "सॉफ्ट पैटर्न",
 			downloadFile: "डाउनलोड",
@@ -15587,6 +15857,8 @@ var TRANSLATIONS = {
 			selectMembers: "Seleccionar miembros",
 			createGroup: "Crear",
 			creatingGroup: "Creando...",
+			addGroupPhoto: "Añadir foto",
+			changeGroupPhoto: "Cambiar foto",
 			myBarcodeTitle: "Mi código QR de SUR",
 			scanBarcodeHint: "Muestra este código QR o comparte tu ID de usuario para conectar sin revelar tu teléfono.",
 			enterPhoneBarcode: "Ingresa ID de usuario o código QR",
@@ -15722,7 +15994,38 @@ var TRANSLATIONS = {
 			mute: "Silenciar",
 			speaker: "Altavoz",
 			camera: "Cámara",
-			endCall: "Colgar"
+			cameraOff: "Sin cámara",
+			endCall: "Colgar",
+			incomingCall: "Llamada entrante...",
+			incomingVideoCall: "Videollamada entrante...",
+			surAudioCall: "Llamada de audio SUR",
+			surVideoCall: "VIDEOLLAMADA SUR",
+			accept: "Aceptar",
+			decline: "Rechazar",
+			message: "Mensaje",
+			quickReplyTitle: "Rechazar con mensaje",
+			quickReply1: "No puedo hablar ahora.",
+			quickReply2: "Te devuelvo la llamada pronto.",
+			quickReply3: "Por favor envíame un mensaje.",
+			quickReply4: "Ocupado ahora, hablamos luego.",
+			writeCustomMessage: "Escribir mensaje...",
+			flipCamera: "Voltear",
+			filter: "Filtro",
+			filterNatural: "Natural",
+			filterBright: "Luminoso",
+			filterSmooth: "Suave",
+			filterWarmGlow: "Brillo cálido",
+			bluetooth: "Bluetooth",
+			earpiece: "Teléfono",
+			audioOutput: "Salida de audio",
+			minimize: "Minimizar",
+			expand: "Pantalla completa",
+			ringing: "Sonando...",
+			connected: "Conectado",
+			permissionDenied: "Permite acceso a cámara y micrófono",
+			cameraUnavailable: "Cámara no disponible — solo audio",
+			retry: "Reintentar",
+			cancel: "Cancelar"
 		},
 		chatRoom: {
 			typeMessage: "Escribe un mensaje...",
@@ -15799,7 +16102,28 @@ var TRANSLATIONS = {
 			selectContactToShare: "Compartir contacto SUR",
 			addMembersTitle: "Añadir miembros",
 			addSelected: "Añadir",
+			groupInfoTitle: "Info del grupo",
+			groupCreatedOn: "Creado",
+			groupMembersTitle: "Miembros",
+			groupAdminBadge: "Admin",
+			groupYouBadge: "Tú",
+			groupSilenceToggle: "Silenciar grupo",
+			groupSilenceDesc: "Silenciar notificaciones y sonidos de este grupo",
+			groupRemoveMember: "Quitar",
+			groupRemoveConfirm: "¿Quitar a este miembro del grupo?",
+			groupLeaveAction: "Salir del grupo",
+			groupLeaveConfirm: "¿Seguro que deseas salir de este grupo?",
+			groupDeleteAction: "Eliminar grupo",
+			groupDeleteConfirm: "¿Eliminar todo el grupo y todos sus mensajes permanentemente?",
+			groupChangePhoto: "Cambiar foto del grupo",
+			groupPhotoUpdated: "Foto del grupo actualizada",
+			groupMemberRemovedToast: "Miembro eliminado",
 			wallpaperTitle: "Fondo",
+			wallpaperScopeTitle: "Aplicar fondo en",
+			wallpaperOnlyThisChat: "Solo este chat",
+			wallpaperOnlyThisChatSub: "Cambiar el fondo únicamente en esta conversación",
+			wallpaperAllChats: "Todos los chats",
+			wallpaperAllChatsSub: "Aplicar en todos los chats de la aplicación",
 			bgOceanWave: "Océano",
 			bgSoftDots: "Puntos",
 			downloadFile: "Descargar",
@@ -57718,6 +58042,97 @@ function getDemoStatuses() {
 		}
 	];
 }
+// src/utils/groupPhotoStore.ts
+var GROUP_PHOTOS_STORAGE_KEY = "sur_group_photos_v1";
+var GROUP_PHOTOS_CHANNEL = "sur_group_photos_v1";
+var GROUP_PHOTO_CHANGED_EVENT = "sur:group-photo-changed";
+function readPhotoMap() {
+	try {
+		if (typeof localStorage === "undefined") return {};
+		const raw = localStorage.getItem(GROUP_PHOTOS_STORAGE_KEY);
+		if (!raw) return {};
+		const parsed = JSON.parse(raw);
+		return parsed && typeof parsed === "object" ? parsed : {};
+	} catch {
+		return {};
+	}
+}
+function writePhotoMap(map) {
+	try {
+		if (typeof localStorage === "undefined") return;
+		localStorage.setItem(GROUP_PHOTOS_STORAGE_KEY, JSON.stringify(map));
+	} catch {}
+}
+function notifyGroupPhotoChanged(groupId) {
+	if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(GROUP_PHOTO_CHANGED_EVENT, { detail: { groupId } }));
+	if (typeof BroadcastChannel !== "undefined") try {
+		const ch = new BroadcastChannel(GROUP_PHOTOS_CHANNEL);
+		ch.postMessage({ groupId });
+		ch.close();
+	} catch {}
+}
+function getGroupPhoto(groupId) {
+	if (!groupId) return "";
+	return readPhotoMap()[groupId] || "";
+}
+function saveGroupPhoto(groupId, dataUrl) {
+	if (!groupId) return;
+	const map = readPhotoMap();
+	if (dataUrl) map[groupId] = dataUrl;
+	else delete map[groupId];
+	writePhotoMap(map);
+	notifyGroupPhotoChanged(groupId);
+}
+function removeGroupPhoto(groupId) {
+	if (!groupId) return;
+	const map = readPhotoMap();
+	if (!(groupId in map)) return;
+	delete map[groupId];
+	writePhotoMap(map);
+	notifyGroupPhotoChanged(groupId);
+}
+/**
+* Compresses any picked image file into a crisp square 320x320 JPEG data URL (~18–35 KB)
+* suitable for instant display across Chats list, Group Header, and Group Profile.
+*/
+async function compressGroupPhotoFile(file) {
+	if (!file.type.startsWith("image/") && !/\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(file.name)) throw new Error("Invalid image file");
+	if (file.size > 0xf00000) throw new Error("Image too large");
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onerror = () => reject(/* @__PURE__ */ new Error("Could not read image"));
+		reader.onload = () => {
+			if (typeof reader.result !== "string") {
+				reject(/* @__PURE__ */ new Error("Could not read image"));
+				return;
+			}
+			const img = new Image();
+			img.onerror = () => reject(/* @__PURE__ */ new Error("Invalid image"));
+			img.onload = () => {
+				try {
+					const targetSize = 320;
+					const canvas = document.createElement("canvas");
+					canvas.width = targetSize;
+					canvas.height = targetSize;
+					const ctx = canvas.getContext("2d");
+					if (!ctx) {
+						resolve(reader.result);
+						return;
+					}
+					const srcSide = Math.min(img.width || targetSize, img.height || targetSize);
+					const sx = Math.max(0, Math.round(((img.width || srcSide) - srcSide) / 2));
+					const sy = Math.max(0, Math.round(((img.height || srcSide) - srcSide) / 2));
+					ctx.drawImage(img, sx, sy, srcSide, srcSide, 0, 0, targetSize, targetSize);
+					resolve(canvas.toDataURL("image/jpeg", .82));
+				} catch {
+					resolve(reader.result);
+				}
+			};
+			img.src = reader.result;
+		};
+		reader.readAsDataURL(file);
+	});
+}
 // src/services/localStore.ts
 var LOCAL_STORE_KEY = "sur_local_store_v1";
 var REPORTS_STORAGE_KEY$1 = "sur_user_reports_v1";
@@ -58317,7 +58732,7 @@ var LocalSurStore = class {
 					name: grp.name,
 					phone: `${grp.memberIds.length} members`,
 					countryCode: "",
-					avatar: "",
+					avatar: grp.avatar || getGroupPhoto(grp.id) || "",
 					status: `${grp.memberIds.length} members`,
 					preferredLanguage: "en",
 					createdAt: grp.createdAt,
@@ -58520,19 +58935,22 @@ var LocalSurStore = class {
 		this.deleteMessage(token, messageId);
 		return this.fetchUserFiles(token);
 	}
-	createGroup(token, name, memberIds) {
+	createGroup(token, name, memberIds, avatar) {
 		const data = this.load();
 		const me = this.requireUser(data, token);
 		const id = makeId$1("grp");
 		const uniqueMembers = Array.from(/* @__PURE__ */ new Set([me.id, ...memberIds])).filter((uid) => Boolean(data.users[uid]));
 		const cleanName = name.trim().slice(0, 60) || "SUR Group";
+		const cleanAvatar = (avatar || "").trim();
 		data.groups[id] = {
 			id,
 			name: cleanName,
+			...cleanAvatar ? { avatar: cleanAvatar } : {},
 			memberIds: uniqueMembers,
 			createdBy: me.id,
 			createdAt: Date.now()
 		};
+		if (cleanAvatar) saveGroupPhoto(id, cleanAvatar);
 		data.messages.push({
 			id: makeId$1("msg"),
 			conversationId: id,
@@ -58548,8 +58966,37 @@ var LocalSurStore = class {
 		this.save(data);
 		return {
 			id,
-			name: cleanName
+			name: cleanName,
+			avatar: cleanAvatar
 		};
+	}
+	getGroupDetails(token, groupId) {
+		const data = this.load();
+		this.requireUser(data, token);
+		const grp = data.groups[groupId];
+		if (!grp) return null;
+		const members = grp.memberIds.map((uid) => data.users[uid]).filter(Boolean).map(toPublicUser);
+		return {
+			id: grp.id,
+			name: grp.name,
+			avatar: grp.avatar || getGroupPhoto(grp.id) || "",
+			createdBy: grp.createdBy,
+			createdAt: grp.createdAt,
+			memberIds: [...grp.memberIds],
+			members
+		};
+	}
+	updateGroupPhoto(token, groupId, avatar) {
+		const data = this.load();
+		this.requireUser(data, token);
+		const grp = data.groups[groupId];
+		const cleanAvatar = avatar.trim();
+		if (grp) {
+			grp.avatar = cleanAvatar;
+			this.save(data);
+		}
+		saveGroupPhoto(groupId, cleanAvatar);
+		return cleanAvatar;
 	}
 	addGroupMembers(token, groupId, memberIds) {
 		const data = this.load();
@@ -58582,6 +59029,88 @@ var LocalSurStore = class {
 			group: grp,
 			message: notice
 		};
+	}
+	removeGroupMember(token, groupId, targetUserId) {
+		const data = this.load();
+		const me = this.requireUser(data, token);
+		const grp = data.groups[groupId];
+		if (!grp) throw new Error("Group not found.");
+		if (targetUserId === me.id) throw new Error("Use Leave Group to remove yourself.");
+		const targetName = data.users[targetUserId]?.name || "Member";
+		const existed = grp.memberIds.includes(targetUserId);
+		grp.memberIds = grp.memberIds.filter((uid) => uid !== targetUserId);
+		let notice = null;
+		if (existed) {
+			notice = {
+				id: makeId$1("msg"),
+				conversationId: groupId,
+				senderId: me.id,
+				senderName: me.name,
+				receiverId: groupId,
+				isGroup: true,
+				type: "text",
+				text: `${me.name} removed ${targetName}`,
+				status: "delivered",
+				createdAt: Date.now()
+			};
+			data.messages.push(notice);
+		}
+		this.save(data);
+		return {
+			group: this.getGroupDetails(token, groupId),
+			message: notice
+		};
+	}
+	leaveGroup(token, groupId) {
+		const data = this.load();
+		const me = this.requireUser(data, token);
+		const grp = data.groups[groupId];
+		if (grp) {
+			grp.memberIds = grp.memberIds.filter((uid) => uid !== me.id);
+			if (grp.memberIds.length === 0) {
+				delete data.groups[groupId];
+				data.messages = data.messages.filter((m) => m.conversationId !== groupId);
+				removeGroupPhoto(groupId);
+			} else data.messages.push({
+				id: makeId$1("msg"),
+				conversationId: groupId,
+				senderId: me.id,
+				senderName: me.name,
+				receiverId: groupId,
+				isGroup: true,
+				type: "text",
+				text: `${me.name} left the group`,
+				status: "delivered",
+				createdAt: Date.now()
+			});
+		}
+		const prefs = {
+			...DEFAULT_PREFERENCES$1,
+			...me.preferences || {}
+		};
+		prefs.pinnedConversationIds = (prefs.pinnedConversationIds || []).filter((id) => id !== groupId);
+		prefs.mutedConversationIds = (prefs.mutedConversationIds || []).filter((id) => id !== groupId);
+		prefs.privacyConversationIds = (prefs.privacyConversationIds || []).filter((id) => id !== groupId);
+		prefs.hiddenConversationIds = (prefs.hiddenConversationIds || []).filter((id) => id !== groupId);
+		me.preferences = prefs;
+		this.save(data);
+	}
+	deleteGroup(token, groupId) {
+		const data = this.load();
+		const me = this.requireUser(data, token);
+		delete data.groups[groupId];
+		data.messages = data.messages.filter((m) => m.conversationId !== groupId);
+		removeGroupPhoto(groupId);
+		const prefs = {
+			...DEFAULT_PREFERENCES$1,
+			...me.preferences || {}
+		};
+		prefs.pinnedConversationIds = (prefs.pinnedConversationIds || []).filter((id) => id !== groupId);
+		prefs.mutedConversationIds = (prefs.mutedConversationIds || []).filter((id) => id !== groupId);
+		prefs.privacyConversationIds = (prefs.privacyConversationIds || []).filter((id) => id !== groupId);
+		prefs.hiddenConversationIds = (prefs.hiddenConversationIds || []).filter((id) => id !== groupId);
+		me.preferences = prefs;
+		this.save(data);
 	}
 	fetchStatuses(token) {
 		const data = this.load();
@@ -60703,7 +61232,14 @@ var ChatsTab = (0, import_react.memo)(function ChatsTab({ token, currentUser, co
 			},
 			className: `w-full min-h-[70px] px-4 py-2.5 flex items-center gap-3 cursor-pointer select-none transition-colors ${isSelected ? "bg-blue-50/70" : "hover:bg-slate-50 active:bg-slate-100"}`,
 			children: [
-				item.isGroup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				item.isGroup ? item.user.avatar ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "w-12 h-12 rounded-full overflow-hidden bg-[#167BE0] shrink-0 border border-slate-200/70",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: item.user.avatar,
+						alt: item.user.name,
+						className: "w-full h-full object-cover"
+					})
+				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "w-12 h-12 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-5 h-5" })
 				}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -60977,9 +61513,9 @@ var ChatsTab = (0, import_react.memo)(function ChatsTab({ token, currentUser, co
 					type: "button",
 					"aria-label": t.chats.newChatAria,
 					onClick: onOpenPlusMenu,
-					className: "fixed bottom-[62px] end-4 md:absolute md:bottom-5 md:end-4 z-30 w-14 h-14 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white shadow-lg shadow-[#167BE0]/28 flex items-center justify-center transition-all",
+					className: "fixed bottom-[62px] end-4 md:absolute md:bottom-5 md:end-4 z-30 w-[45px] h-[45px] rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white shadow-lg shadow-[#167BE0]/28 flex items-center justify-center transition-all",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, {
-						className: "w-7 h-7",
+						className: "w-[22px] h-[22px]",
 						strokeWidth: 2.4
 					})
 				})
@@ -60996,7 +61532,14 @@ var ChatsTab = (0, import_react.memo)(function ChatsTab({ token, currentUser, co
 							className: "px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-center gap-3 min-w-0",
-								children: [contextTarget.item.isGroup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								children: [contextTarget.item.isGroup ? contextTarget.item.user.avatar ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "w-10 h-10 rounded-full overflow-hidden bg-[#167BE0] shrink-0",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+										src: contextTarget.item.user.avatar,
+										alt: contextTarget.item.user.name,
+										className: "w-full h-full object-cover"
+									})
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "w-10 h-10 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-4.5 h-4.5" })
 								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Avatar, {
@@ -61454,23 +61997,26 @@ function stopLocalSpeechPlayback() {
 	} catch {}
 }
 /**
-* Starts non-blocking native speech recognition alongside MediaRecorder so
-* recorded voice messages carry an accurate transcript for standalone translation.
+* Starts non-blocking native speech recognition alongside MediaRecorder ONLY
+* when needed in standalone mode without mic conflict.
 */
 function startLiveSpeechCapture(language) {
 	let finalText = "";
 	let interimText = "";
 	let rec = null;
+	let ended = false;
+	let endResolver = null;
 	try {
 		if (typeof window !== "undefined") {
 			const win = window;
 			const Ctor = win.SpeechRecognition || win.webkitSpeechRecognition;
 			if (Ctor) {
-				rec = new Ctor();
-				rec.continuous = true;
-				rec.interimResults = true;
-				rec.lang = SPEECH_LOCALE_MAP[language] || "en-US";
-				rec.onresult = (event) => {
+				const instance = new Ctor();
+				rec = instance;
+				instance.continuous = true;
+				instance.interimResults = true;
+				instance.lang = SPEECH_LOCALE_MAP[language] || "en-US";
+				instance.onresult = (event) => {
 					const results = event.results;
 					if (!results) return;
 					let builtFinal = "";
@@ -61485,18 +62031,30 @@ function startLiveSpeechCapture(language) {
 					if (builtFinal.trim()) finalText = builtFinal.trim();
 					interimText = builtInterim.trim();
 				};
-				rec.onerror = () => {};
-				rec.start();
+				instance.onerror = () => {
+					ended = true;
+					endResolver?.();
+				};
+				instance.onend = () => {
+					ended = true;
+					endResolver?.();
+				};
+				instance.start();
 			}
 		}
 	} catch {
 		rec = null;
 	}
 	return {
-		stopAndGetTranscript: () => {
+		stopAndGetTranscript: async () => {
+			if (!rec) return `${finalText} ${interimText}`.trim();
 			try {
-				rec?.stop();
+				rec.stop();
 			} catch {}
+			if (!ended) await new Promise((resolve) => {
+				endResolver = resolve;
+				setTimeout(resolve, 350);
+			});
 			return `${finalText} ${interimText}`.trim();
 		},
 		abort: () => {
@@ -61505,6 +62063,146 @@ function startLiveSpeechCapture(language) {
 			} catch {}
 		}
 	};
+}
+function uint8ToBase64(bytes) {
+	const chunk = 32768;
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += chunk) {
+		const slice = bytes.subarray(i, Math.min(i + chunk, bytes.length));
+		binary += String.fromCharCode(...slice);
+	}
+	return btoa(binary);
+}
+function base64ToArrayBuffer(base64) {
+	const clean = base64.includes(",") ? base64.split(",")[1] : base64;
+	const bin = atob(clean.trim());
+	const bytes = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+	return bytes.buffer;
+}
+function buildWavFromPcm16(pcmBytes, sampleRate) {
+	const wav = new Uint8Array(44 + pcmBytes.length);
+	const view = new DataView(wav.buffer);
+	const writeStr = (offset, str) => {
+		for (let i = 0; i < str.length; i++) wav[offset + i] = str.charCodeAt(i);
+	};
+	writeStr(0, "RIFF");
+	view.setUint32(4, 36 + pcmBytes.length, true);
+	writeStr(8, "WAVE");
+	writeStr(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, sampleRate, true);
+	view.setUint32(28, sampleRate * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
+	writeStr(36, "data");
+	view.setUint32(40, pcmBytes.length, true);
+	wav.set(pcmBytes, 44);
+	return wav;
+}
+/**
+* Decodes recorded/received voice audio into clean, peak-normalized 16kHz mono
+* PCM WAV so speech detection handles quiet voices and Android/WebM headers cleanly.
+*/
+async function normalizeAudioForSpeech(audioBase64, mimeType) {
+	const cleanOriginal = audioBase64.includes(",") ? audioBase64.split(",")[1].trim() : audioBase64.trim();
+	const cleanMime = (mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+	if (!cleanOriginal || typeof window === "undefined") return {
+		base64: cleanOriginal,
+		mimeType: cleanMime
+	};
+	const AudioCtx = window.AudioContext || window.webkitAudioContext;
+	if (!AudioCtx) return {
+		base64: cleanOriginal,
+		mimeType: cleanMime
+	};
+	let ctx = null;
+	try {
+		ctx = new AudioCtx();
+		const rawBuf = base64ToArrayBuffer(cleanOriginal);
+		const decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+		const targetRate = 16e3;
+		const totalSamples = Math.max(1, Math.round(decoded.duration * targetRate));
+		const cappedSamples = Math.min(totalSamples, targetRate * 90);
+		const numChannels = decoded.numberOfChannels;
+		const srcLen = decoded.length;
+		const monoSrc = new Float32Array(srcLen);
+		for (let ch = 0; ch < numChannels; ch++) {
+			const chData = decoded.getChannelData(ch);
+			for (let i = 0; i < srcLen; i++) monoSrc[i] += chData[i] / numChannels;
+		}
+		const ratio = srcLen / totalSamples;
+		const resampled = new Float32Array(cappedSamples);
+		let mean = 0;
+		for (let i = 0; i < cappedSamples; i++) {
+			const pos = i * ratio;
+			const idx = Math.floor(pos);
+			const frac = pos - idx;
+			const s0 = monoSrc[Math.min(idx, srcLen - 1)];
+			const val = s0 + (monoSrc[Math.min(idx + 1, srcLen - 1)] - s0) * frac;
+			resampled[i] = val;
+			mean += val;
+		}
+		mean /= cappedSamples;
+		let peak = 0;
+		for (let i = 0; i < cappedSamples; i++) {
+			const centered = resampled[i] - mean;
+			resampled[i] = centered;
+			const abs = Math.abs(centered);
+			if (abs > peak) peak = abs;
+		}
+		const gain = peak > .002 ? Math.min(8, .85 / peak) : 1;
+		const pcmBytes = new Uint8Array(cappedSamples * 2);
+		const pcmView = new DataView(pcmBytes.buffer);
+		for (let i = 0; i < cappedSamples; i++) {
+			const sample = Math.max(-1, Math.min(1, resampled[i] * gain));
+			pcmView.setInt16(i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+		}
+		return {
+			base64: uint8ToBase64(buildWavFromPcm16(pcmBytes, targetRate)),
+			mimeType: "audio/wav",
+			pcm16kBase64: uint8ToBase64(pcmBytes)
+		};
+	} catch {
+		return {
+			base64: cleanOriginal,
+			mimeType: cleanMime
+		};
+	} finally {
+		if (ctx) ctx.close().catch(() => {});
+	}
+}
+/**
+* Uses the native Android 13+ SpeechRecognizer audio-source plugin (SurSpeech)
+* to transcribe recorded/received 16kHz PCM voice messages in standalone APK mode.
+*/
+async function transcribeAudioOnNativeAndroid(pcm16kBase64, preferredLanguage) {
+	if (!pcm16kBase64 || typeof window === "undefined") return "";
+	const plugin = window.Capacitor?.Plugins?.SurSpeech;
+	if (!plugin || typeof plugin.transcribePcm !== "function") return "";
+	const preferredLocale = SPEECH_LOCALE_MAP[preferredLanguage] || "en-US";
+	const localesToTry = Array.from(/* @__PURE__ */ new Set([
+		preferredLocale,
+		"bn-BD",
+		"en-US",
+		"ar-SA",
+		"hi-IN",
+		"ur-PK"
+	])).slice(0, 3);
+	for (const locale of localesToTry) try {
+		const res = await plugin.transcribePcm({
+			pcmBase64: pcm16kBase64,
+			locale
+		});
+		if (res?.supported === false) return "";
+		const text = (res?.transcript || "").trim();
+		if (text) return text;
+	} catch {
+		return "";
+	}
+	return "";
 }
 // src/services/dbService.ts
 var MEDIA_EXPIRY_MS = 2592e6;
@@ -61775,7 +62473,7 @@ var SurDatabaseService = class {
 					name: grp.name,
 					phone: `${grp.memberIds.length} members`,
 					countryCode: "",
-					avatar: "",
+					avatar: getGroupPhoto(grp.id) || "",
 					status: `${grp.memberIds.length} members`,
 					preferredLanguage: "en",
 					createdAt: grp.createdAt,
@@ -62080,14 +62778,15 @@ var SurDatabaseService = class {
 		await this.deleteMessage(token, messageId);
 		return this.fetchUserFiles(token);
 	}
-	async createGroup(token, name, memberIds) {
-		if (token.startsWith("local_tok_")) return localStore.createGroup(token, name, memberIds);
+	async createGroup(token, name, memberIds, avatar) {
+		if (token.startsWith("local_tok_")) return localStore.createGroup(token, name, memberIds, avatar);
 		const uid = requireFirebaseUid();
 		const mySnap = await getDoc(doc(firebaseDb, "users", uid));
 		const myName = mySnap.exists() ? mySnap.data().name : "SUR User";
 		const groupId = makeId("grp");
 		const uniqueMembers = Array.from(/* @__PURE__ */ new Set([uid, ...memberIds])).slice(0, 100);
 		const cleanName = name.trim().slice(0, 60) || "SUR Group";
+		const cleanAvatar = (avatar || "").trim();
 		const now = Date.now();
 		const firstMsg = {
 			id: makeId("msg"),
@@ -62118,13 +62817,68 @@ var SurDatabaseService = class {
 				updatedAt: now
 			});
 			await setDoc(doc(firebaseDb, "conversations", groupId, "messages", firstMsg.id), firstMsg);
+			if (cleanAvatar) saveGroupPhoto(groupId, cleanAvatar);
 			return {
 				id: groupId,
-				name: cleanName
+				name: cleanName,
+				avatar: cleanAvatar
 			};
 		} catch (err) {
 			handleFirestoreError(err, OperationType.CREATE, `groups/${groupId}`);
 		}
+	}
+	async getGroupDetails(token, groupId) {
+		if (token.startsWith("local_tok_")) return localStore.getGroupDetails(token, groupId);
+		const uid = requireFirebaseUid();
+		try {
+			const grpSnap = await getDoc(doc(firebaseDb, "groups", groupId));
+			if (!grpSnap.exists()) return null;
+			const grp = grpSnap.data();
+			const members = [];
+			for (const mId of grp.memberIds) {
+				try {
+					const uSnap = await getDoc(doc(firebaseDb, "users", mId));
+					if (uSnap.exists()) {
+						const u = uSnap.data();
+						members.push({
+							...u,
+							avatar: u.avatar || ""
+						});
+						continue;
+					}
+				} catch {}
+				const demoPeer = getDemoUserById(mId);
+				if (demoPeer) members.push(demoPeer);
+				else if (mId === uid) members.push({
+					id: uid,
+					name: "SUR User",
+					phone: "",
+					countryCode: "",
+					avatar: "",
+					status: "",
+					preferredLanguage: "en",
+					createdAt: grp.createdAt,
+					lastSeenAt: Date.now()
+				});
+			}
+			return {
+				id: grp.id,
+				name: grp.name,
+				avatar: getGroupPhoto(grp.id) || "",
+				createdBy: grp.createdBy,
+				createdAt: grp.createdAt,
+				memberIds: [...grp.memberIds],
+				members
+			};
+		} catch {
+			return null;
+		}
+	}
+	async updateGroupPhoto(token, groupId, avatar) {
+		if (token.startsWith("local_tok_")) return localStore.updateGroupPhoto(token, groupId, avatar);
+		const cleanAvatar = avatar.trim();
+		saveGroupPhoto(groupId, cleanAvatar);
+		return cleanAvatar;
 	}
 	async addGroupMembers(token, groupId, memberIds) {
 		if (token.startsWith("local_tok_")) return localStore.addGroupMembers(token, groupId, memberIds);
@@ -62189,6 +62943,131 @@ var SurDatabaseService = class {
 		} catch (err) {
 			handleFirestoreError(err, OperationType.UPDATE, `groups/${groupId}`);
 		}
+	}
+	async removeGroupMember(token, groupId, targetUserId) {
+		if (token.startsWith("local_tok_")) return localStore.removeGroupMember(token, groupId, targetUserId);
+		const uid = requireFirebaseUid();
+		try {
+			const grpRef = doc(firebaseDb, "groups", groupId);
+			const grpSnap = await getDoc(grpRef);
+			if (!grpSnap.exists()) throw new Error("Group not found.");
+			const nextMembers = grpSnap.data().memberIds.filter((id) => id !== targetUserId);
+			if (nextMembers.length === 0) throw new Error("Group must have at least one member.");
+			let targetName = "Member";
+			try {
+				const tSnap = await getDoc(doc(firebaseDb, "users", targetUserId));
+				if (tSnap.exists()) targetName = tSnap.data().name;
+				else {
+					const demo = getDemoUserById(targetUserId);
+					if (demo) targetName = demo.name;
+				}
+			} catch {
+				const demo = getDemoUserById(targetUserId);
+				if (demo) targetName = demo.name;
+			}
+			const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+			const myName = mySnap.exists() ? mySnap.data().name : "SUR User";
+			const now = Date.now();
+			await updateDoc(grpRef, { memberIds: nextMembers });
+			await updateDoc(doc(firebaseDb, "conversations", groupId), {
+				participantIds: nextMembers,
+				updatedAt: now
+			});
+			const noticeRec = {
+				id: makeId("msg"),
+				conversationId: groupId,
+				senderId: uid,
+				senderName: myName,
+				receiverId: groupId,
+				isGroup: true,
+				type: "text",
+				text: `${myName} removed ${targetName}`,
+				status: "delivered",
+				createdAt: now
+			};
+			await setDoc(doc(firebaseDb, "conversations", groupId, "messages", noticeRec.id), noticeRec);
+			await updateDoc(doc(firebaseDb, "conversations", groupId), {
+				lastMessage: toLastMessageSummary(noticeRec),
+				updatedAt: now
+			});
+			return {
+				group: await this.getGroupDetails(token, groupId),
+				message: noticeRec
+			};
+		} catch (err) {
+			handleFirestoreError(err, OperationType.UPDATE, `groups/${groupId}`);
+		}
+	}
+	async leaveGroup(token, groupId) {
+		if (token.startsWith("local_tok_")) {
+			localStore.leaveGroup(token, groupId);
+			return;
+		}
+		const uid = requireFirebaseUid();
+		try {
+			const grpRef = doc(firebaseDb, "groups", groupId);
+			const grpSnap = await getDoc(grpRef);
+			if (grpSnap.exists()) {
+				const nextMembers = grpSnap.data().memberIds.filter((id) => id !== uid);
+				const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+				const myName = mySnap.exists() ? mySnap.data().name : "SUR User";
+				const now = Date.now();
+				if (nextMembers.length >= 1) {
+					try {
+						const noticeRec = {
+							id: makeId("msg"),
+							conversationId: groupId,
+							senderId: uid,
+							senderName: myName,
+							receiverId: groupId,
+							isGroup: true,
+							type: "text",
+							text: `${myName} left the group`,
+							status: "delivered",
+							createdAt: now
+						};
+						await setDoc(doc(firebaseDb, "conversations", groupId, "messages", noticeRec.id), noticeRec);
+						await updateDoc(doc(firebaseDb, "conversations", groupId), {
+							lastMessage: toLastMessageSummary(noticeRec),
+							participantIds: nextMembers,
+							updatedAt: now
+						});
+					} catch {
+						await updateDoc(doc(firebaseDb, "conversations", groupId), {
+							participantIds: nextMembers,
+							updatedAt: now
+						});
+					}
+					await updateDoc(grpRef, { memberIds: nextMembers });
+				} else {
+					await this.clearChatHistory(token, groupId);
+					try {
+						await deleteDoc(doc(firebaseDb, "conversations", groupId));
+					} catch {}
+					removeGroupPhoto(groupId);
+				}
+			}
+		} catch {}
+		await this.deleteContact(token, groupId);
+	}
+	async deleteGroup(token, groupId) {
+		if (token.startsWith("local_tok_")) {
+			localStore.deleteGroup(token, groupId);
+			return;
+		}
+		const uid = requireFirebaseUid();
+		try {
+			await this.clearChatHistory(token, groupId);
+		} catch {}
+		try {
+			await deleteDoc(doc(firebaseDb, "conversations", groupId));
+		} catch {}
+		try {
+			const grpRef = doc(firebaseDb, "groups", groupId);
+			if ((await getDoc(grpRef)).exists()) await updateDoc(grpRef, { memberIds: [uid] });
+		} catch {}
+		removeGroupPhoto(groupId);
+		await this.deleteContact(token, groupId);
 	}
 	async fetchStatuses(token) {
 		if (token.startsWith("local_tok_")) return localStore.fetchStatuses(token);
@@ -62785,23 +63664,47 @@ var SurDatabaseService = class {
 		return fetchUrlAsBase64(audioUrl);
 	}
 	async translateVoice(token, audioBase64, mimeType, targetLanguage, includeAudio = true, voiceGender = "female", fallbackTranscript) {
-		if (!isStandaloneNative() && !token.startsWith("local_tok_")) try {
-			const headers = await this.getFreshAuthHeaders(token);
-			const res = await fetch(apiUrl("/api/translate/voice"), {
-				method: "POST",
-				credentials: "include",
-				headers,
-				body: JSON.stringify({
-					audioBase64,
-					mimeType,
-					targetLanguage,
-					includeAudio,
-					voiceGender
-				})
-			});
-			if (res.ok) return await parseJsonResponse(res, "Voice translation failed.");
-		} catch {}
+		const normalized = audioBase64 ? await normalizeAudioForSpeech(audioBase64, mimeType) : {
+			base64: "",
+			mimeType: mimeType || "audio/webm",
+			pcm16kBase64: void 0
+		};
+		let serverErrorMessage = "";
+		if (!isStandaloneNative() && !token.startsWith("local_tok_") && normalized.base64) {
+			const sendToServer = async (forceRefreshToken) => {
+				let resolvedToken = token;
+				if (firebaseAuth.currentUser) try {
+					resolvedToken = await firebaseAuth.currentUser.getIdToken(forceRefreshToken);
+				} catch {}
+				return fetch(apiUrl("/api/translate/voice"), {
+					method: "POST",
+					credentials: "include",
+					headers: this.authHeaders(resolvedToken),
+					body: JSON.stringify({
+						audioBase64: normalized.base64,
+						mimeType: normalized.mimeType,
+						targetLanguage,
+						includeAudio,
+						voiceGender
+					})
+				});
+			};
+			try {
+				let res = await sendToServer(false);
+				if (res.status === 401 && firebaseAuth.currentUser) res = await sendToServer(true);
+				if (res.ok) return await parseJsonResponse(res, "Voice translation failed.");
+				try {
+					const errPayload = await res.json();
+					if (typeof errPayload?.error === "string" && errPayload.error.trim()) serverErrorMessage = errPayload.error.trim();
+				} catch {}
+			} catch {}
+		}
 		if (fallbackTranscript && fallbackTranscript.trim()) return translateVoiceFromTranscriptDirect(fallbackTranscript, targetLanguage);
+		if (normalized.pcm16kBase64) {
+			const nativeTranscript = await transcribeAudioOnNativeAndroid(normalized.pcm16kBase64, targetLanguage);
+			if (nativeTranscript) return translateVoiceFromTranscriptDirect(nativeTranscript, targetLanguage);
+		}
+		if (serverErrorMessage) throw new Error(serverErrorMessage);
 		throw new Error("Could not detect clear speech in this voice message.");
 	}
 	async speakText(token, text, targetLanguage, voiceGender = "female") {
@@ -62870,14 +63773,14 @@ var sur_default_notification_default = "/assets/sur_default_notification-Cz5ldkw
 // src/utils/customToneStore.ts
 var DB_NAME$1 = "sur_custom_tones_db";
 var STORE_NAME$1 = "tones";
-var META_STORAGE_KEY$1 = "sur_custom_tones_meta_v1";
-var FALLBACK_DATA_PREFIX = "sur_custom_tone_data_v1_";
+var META_STORAGE_KEY = "sur_custom_tones_meta_v1";
+var FALLBACK_DATA_PREFIX$1 = "sur_custom_tone_data_v1_";
 var cachedUrls = {};
-var preloadPromise$1 = null;
+var preloadPromise = null;
 function readMetaMap() {
 	try {
 		if (typeof localStorage === "undefined") return {};
-		const raw = localStorage.getItem(META_STORAGE_KEY$1);
+		const raw = localStorage.getItem(META_STORAGE_KEY);
 		if (!raw) return {};
 		return JSON.parse(raw);
 	} catch {
@@ -62889,7 +63792,7 @@ function writeMeta$1(kind, meta) {
 		if (typeof localStorage === "undefined") return;
 		const map = readMetaMap();
 		map[kind] = meta;
-		localStorage.setItem(META_STORAGE_KEY$1, JSON.stringify(map));
+		localStorage.setItem(META_STORAGE_KEY, JSON.stringify(map));
 	} catch {}
 }
 function openToneDb() {
@@ -62946,7 +63849,7 @@ function getCustomToneUrlSync(kind) {
 	if (cached?.url) return cached.url;
 	try {
 		if (typeof localStorage !== "undefined") {
-			const dataUrl = localStorage.getItem(FALLBACK_DATA_PREFIX + kind);
+			const dataUrl = localStorage.getItem(FALLBACK_DATA_PREFIX$1 + kind);
 			if (dataUrl) return dataUrl;
 		}
 	} catch {}
@@ -62972,14 +63875,14 @@ async function getCustomToneUrl(kind) {
 		}
 	} catch {}
 	try {
-		if (typeof localStorage !== "undefined") return localStorage.getItem(FALLBACK_DATA_PREFIX + kind);
+		if (typeof localStorage !== "undefined") return localStorage.getItem(FALLBACK_DATA_PREFIX$1 + kind);
 	} catch {}
 	return null;
 }
 async function preloadCustomTones() {
-	if (preloadPromise$1) return preloadPromise$1;
-	preloadPromise$1 = Promise.all([getCustomToneUrl("call"), getCustomToneUrl("message")]).then(() => void 0).catch(() => void 0);
-	return preloadPromise$1;
+	if (preloadPromise) return preloadPromise;
+	preloadPromise = Promise.all([getCustomToneUrl("call"), getCustomToneUrl("message")]).then(() => void 0).catch(() => void 0);
+	return preloadPromise;
 }
 async function saveCustomTone(kind, file) {
 	const mimeType = file.type || "audio/mpeg";
@@ -63012,10 +63915,10 @@ async function saveCustomTone(kind, file) {
 	});
 	if (!savedToDb || file.size <= 15e5) try {
 		const dataUrl = await fileToDataUrl(file);
-		if (typeof localStorage !== "undefined") localStorage.setItem(FALLBACK_DATA_PREFIX + kind, dataUrl);
+		if (typeof localStorage !== "undefined") localStorage.setItem(FALLBACK_DATA_PREFIX$1 + kind, dataUrl);
 	} catch {}
 	else try {
-		if (typeof localStorage !== "undefined") localStorage.removeItem(FALLBACK_DATA_PREFIX + kind);
+		if (typeof localStorage !== "undefined") localStorage.removeItem(FALLBACK_DATA_PREFIX$1 + kind);
 	} catch {}
 	return {
 		fileName,
@@ -63836,30 +64739,40 @@ function startCallRingback(ringtoneId, callSoundEnabled, vibrationEnabled) {
 // src/utils/customWallpaperStore.ts
 var DB_NAME = "sur_custom_wallpapers_db";
 var STORE_NAME = "wallpapers";
-var RECORD_KEY = "chat_bg";
-var META_STORAGE_KEY = "sur_custom_wallpaper_meta_v1";
-var FALLBACK_DATA_KEY = "sur_custom_wallpaper_data_v1";
+var GLOBAL_RECORD_KEY = "chat_bg";
+var META_STORAGE_PREFIX = "sur_custom_wallpaper_meta_v1";
+var FALLBACK_DATA_PREFIX = "sur_custom_wallpaper_data_v1";
 var CUSTOM_WALLPAPER_EVENT = "sur:wallpaper-changed";
-var cachedWallpaper = null;
-var preloadPromise = null;
-function notifyWallpaperChanged() {
-	if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(CUSTOM_WALLPAPER_EVENT));
+var cachedWallpapers = /* @__PURE__ */ new Map();
+var preloadPromises = /* @__PURE__ */ new Map();
+function recordKeyFor(peerId) {
+	return peerId ? `chat_bg_peer_${peerId}` : GLOBAL_RECORD_KEY;
 }
-function readMeta() {
+function metaStorageKeyFor(peerId) {
+	return peerId ? `${META_STORAGE_PREFIX}_peer_${peerId}` : META_STORAGE_PREFIX;
+}
+function fallbackDataKeyFor(peerId) {
+	return peerId ? `${FALLBACK_DATA_PREFIX}_peer_${peerId}` : FALLBACK_DATA_PREFIX;
+}
+function notifyWallpaperChanged(peerId) {
+	if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(CUSTOM_WALLPAPER_EVENT, { detail: { peerId: peerId || null } }));
+}
+function readMeta(peerId) {
 	try {
 		if (typeof localStorage === "undefined") return null;
-		const raw = localStorage.getItem(META_STORAGE_KEY);
+		const raw = localStorage.getItem(metaStorageKeyFor(peerId));
 		if (!raw) return null;
 		return JSON.parse(raw);
 	} catch {
 		return null;
 	}
 }
-function writeMeta(meta) {
+function writeMeta(meta, peerId) {
 	try {
 		if (typeof localStorage === "undefined") return;
-		if (meta) localStorage.setItem(META_STORAGE_KEY, JSON.stringify(meta));
-		else localStorage.removeItem(META_STORAGE_KEY);
+		const key = metaStorageKeyFor(peerId);
+		if (meta) localStorage.setItem(key, JSON.stringify(meta));
+		else localStorage.removeItem(key);
 	} catch {}
 }
 function openWallpaperDb() {
@@ -63911,43 +64824,47 @@ async function optimizeWallpaperFile(file) {
 		return file;
 	}
 }
-function setCachedObjectUrl(fileName, blob) {
-	if (cachedWallpaper?.url && cachedWallpaper.url.startsWith("blob:")) try {
-		URL.revokeObjectURL(cachedWallpaper.url);
+function setCachedObjectUrl(recordKey, fileName, blob) {
+	const prev = cachedWallpapers.get(recordKey);
+	if (prev?.url && prev.url.startsWith("blob:")) try {
+		URL.revokeObjectURL(prev.url);
 	} catch {}
 	const url = URL.createObjectURL(blob);
-	cachedWallpaper = {
+	cachedWallpapers.set(recordKey, {
 		fileName,
 		url
-	};
+	});
 	return url;
 }
-function getCustomWallpaperMeta() {
-	const meta = readMeta();
+function getCustomWallpaperMeta(peerId) {
+	const meta = readMeta(peerId);
 	if (meta?.fileName) return meta;
-	if (cachedWallpaper?.fileName) return {
-		fileName: cachedWallpaper.fileName,
+	const cached = cachedWallpapers.get(recordKeyFor(peerId));
+	if (cached?.fileName) return {
+		fileName: cached.fileName,
 		updatedAt: Date.now()
 	};
 	return null;
 }
-function getCustomWallpaperUrlSync() {
-	if (cachedWallpaper?.url) return cachedWallpaper.url;
+function getCustomWallpaperUrlSync(peerId) {
+	const cached = cachedWallpapers.get(recordKeyFor(peerId));
+	if (cached?.url) return cached.url;
 	try {
 		if (typeof localStorage !== "undefined") {
-			const dataUrl = localStorage.getItem(FALLBACK_DATA_KEY);
+			const dataUrl = localStorage.getItem(fallbackDataKeyFor(peerId));
 			if (dataUrl) return dataUrl;
 		}
 	} catch {}
 	return null;
 }
-async function getCustomWallpaperUrl() {
-	const syncUrl = getCustomWallpaperUrlSync();
+async function getCustomWallpaperUrl(peerId) {
+	const syncUrl = getCustomWallpaperUrlSync(peerId);
 	if (syncUrl) return syncUrl;
+	const key = recordKeyFor(peerId);
 	try {
 		const db = await openWallpaperDb();
 		const record = await new Promise((resolve, reject) => {
-			const req = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(RECORD_KEY);
+			const req = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(key);
 			req.onsuccess = () => resolve(req.result);
 			req.onerror = () => reject(req.error);
 		});
@@ -63955,30 +64872,34 @@ async function getCustomWallpaperUrl() {
 			writeMeta({
 				fileName: record.fileName,
 				updatedAt: record.updatedAt
-			});
-			const url = setCachedObjectUrl(record.fileName, record.blob);
-			notifyWallpaperChanged();
+			}, peerId);
+			const url = setCachedObjectUrl(key, record.fileName, record.blob);
+			notifyWallpaperChanged(peerId);
 			return url;
 		}
 	} catch {}
 	try {
-		if (typeof localStorage !== "undefined") return localStorage.getItem(FALLBACK_DATA_KEY);
+		if (typeof localStorage !== "undefined") return localStorage.getItem(fallbackDataKeyFor(peerId));
 	} catch {}
 	return null;
 }
-async function preloadCustomWallpaper() {
-	if (preloadPromise) return preloadPromise;
-	preloadPromise = getCustomWallpaperUrl().then(() => void 0).catch(() => void 0);
-	return preloadPromise;
+async function preloadCustomWallpaper(peerId) {
+	const key = recordKeyFor(peerId);
+	const existing = preloadPromises.get(key);
+	if (existing) return existing;
+	const p = getCustomWallpaperUrl(peerId).then(() => void 0).catch(() => void 0);
+	preloadPromises.set(key, p);
+	return p;
 }
-async function saveCustomWallpaper(file) {
+async function saveCustomWallpaper(file, peerId) {
 	if (!file.type.startsWith("image/") && !/\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(file.name)) throw new Error("Invalid image file");
 	if (file.size > 20971520) throw new Error("Image too large");
+	const key = recordKeyFor(peerId);
 	const optimizedBlob = await optimizeWallpaperFile(file);
 	const fileName = file.name.trim() || "Gallery Wallpaper";
 	const updatedAt = Date.now();
 	const record = {
-		key: RECORD_KEY,
+		key,
 		fileName,
 		mimeType: optimizedBlob.type || "image/jpeg",
 		blob: optimizedBlob,
@@ -64000,20 +64921,55 @@ async function saveCustomWallpaper(file) {
 	writeMeta({
 		fileName,
 		updatedAt
-	});
+	}, peerId);
+	const fallbackKey = fallbackDataKeyFor(peerId);
 	if (!savedToDb || optimizedBlob.size <= 14e5) try {
 		const dataUrl = await blobToDataUrl(optimizedBlob);
-		if (typeof localStorage !== "undefined") localStorage.setItem(FALLBACK_DATA_KEY, dataUrl);
+		if (typeof localStorage !== "undefined") localStorage.setItem(fallbackKey, dataUrl);
 	} catch {}
 	else try {
-		if (typeof localStorage !== "undefined") localStorage.removeItem(FALLBACK_DATA_KEY);
+		if (typeof localStorage !== "undefined") localStorage.removeItem(fallbackKey);
 	} catch {}
-	const url = setCachedObjectUrl(fileName, optimizedBlob);
-	notifyWallpaperChanged();
+	const url = setCachedObjectUrl(key, fileName, optimizedBlob);
+	notifyWallpaperChanged(peerId);
 	return {
 		fileName,
 		url
 	};
+}
+async function clearAllPeerCustomWallpapers() {
+	for (const [key, entry] of Array.from(cachedWallpapers.entries())) if (key.startsWith("chat_bg_peer_")) {
+		if (entry.url.startsWith("blob:")) try {
+			URL.revokeObjectURL(entry.url);
+		} catch {}
+		cachedWallpapers.delete(key);
+		preloadPromises.delete(key);
+	}
+	try {
+		if (typeof localStorage !== "undefined") {
+			const toRemove = [];
+			for (let i = 0; i < localStorage.length; i++) {
+				const k = localStorage.key(i);
+				if (k && (k.startsWith(`${META_STORAGE_PREFIX}_peer_`) || k.startsWith(`${FALLBACK_DATA_PREFIX}_peer_`))) toRemove.push(k);
+			}
+			toRemove.forEach((k) => localStorage.removeItem(k));
+		}
+	} catch {}
+	try {
+		const db = await openWallpaperDb();
+		await new Promise((resolve, reject) => {
+			const tx = db.transaction(STORE_NAME, "readwrite");
+			const store = tx.objectStore(STORE_NAME);
+			const req = store.getAllKeys();
+			req.onsuccess = () => {
+				const keys = req.result || [];
+				for (const k of keys) if (typeof k === "string" && k.startsWith("chat_bg_peer_")) store.delete(k);
+			};
+			tx.oncomplete = () => resolve();
+			tx.onerror = () => reject(tx.error);
+		});
+	} catch {}
+	notifyWallpaperChanged();
 }
 // src/utils/storageCache.ts
 var DOWNLOADED_MEDIA_IDS_KEY = "sur_downloaded_media_ids_v1";
@@ -64245,13 +65201,13 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-VRkoPyCN.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-HE1FhQTx.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-DKdTVgw4.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,6,4]));
-var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-CUj2AfTA.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([11,8,6]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-Bjz4z5Hc.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([12,4,13]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-D3-pHbRW.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([14,8,9,1,2,4,13]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-1MNhKkCs.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([15,10]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CvJ2djtd.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-Biqji9ck.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-BvwKc1k7.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
+var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-BcOop6_J.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,8,6]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-DVrqBkVp.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-BaDhL3Kr.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-pLYuRdgy.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -64324,6 +65280,65 @@ function App() {
 	activePeerIdRef.current = activePeerId;
 	const hiddenAtRef = (0, import_react.useRef)(null);
 	const viewingHiddenChatRef = (0, import_react.useRef)(false);
+	const callStateRef = (0, import_react.useRef)(callState);
+	callStateRef.current = callState;
+	const isAppLockedRef = (0, import_react.useRef)(isAppLocked);
+	isAppLockedRef.current = isAppLocked;
+	const startOutgoingCall = (0, import_react.useCallback)((peer, callType = "audio") => {
+		setCallState({
+			peer,
+			callType,
+			direction: "outgoing"
+		});
+		if (typeof BroadcastChannel !== "undefined" && sessionRef.current?.user) try {
+			const ch = new BroadcastChannel("sur_call_signal_v1");
+			ch.postMessage({
+				type: "call:start",
+				caller: sessionRef.current.user,
+				calleeId: peer.id,
+				callType
+			});
+			ch.close();
+		} catch {}
+	}, []);
+	(0, import_react.useEffect)(() => {
+		const triggerIncomingCall = (caller, callType) => {
+			const currentSession = sessionRef.current;
+			if (!currentSession || !caller?.id || caller.id === currentSession.user.id) return;
+			if (isAppLockedRef.current || callStateRef.current) return;
+			if (new Set(prefsRef.current?.hiddenConversationIds || []).has(caller.id)) return;
+			setCallState({
+				peer: caller,
+				callType,
+				direction: "incoming"
+			});
+		};
+		let channel = null;
+		if (typeof BroadcastChannel !== "undefined") try {
+			channel = new BroadcastChannel("sur_call_signal_v1");
+			channel.onmessage = (ev) => {
+				const data = ev.data;
+				if (!data || data.type !== "call:start" || !data.caller) return;
+				const myId = sessionRef.current?.user.id;
+				if (data.calleeId && myId && data.calleeId !== myId) return;
+				triggerIncomingCall(data.caller, data.callType === "video" ? "video" : "audio");
+			};
+		} catch {
+			channel = null;
+		}
+		const handleIncomingEvent = (ev) => {
+			const detail = ev.detail;
+			if (!detail?.peer) return;
+			triggerIncomingCall(detail.peer, detail.callType === "video" ? "video" : "audio");
+		};
+		window.addEventListener("sur:incoming-call", handleIncomingEvent);
+		return () => {
+			window.removeEventListener("sur:incoming-call", handleIncomingEvent);
+			try {
+				channel?.close();
+			} catch {}
+		};
+	}, []);
 	(0, import_react.useEffect)(() => {
 		ensureGlobalBackListener();
 		return subscribeRootBackToast(setShowExitToast);
@@ -64466,6 +65481,14 @@ function App() {
 			if (uid) writeCachedContacts(uid, list);
 		} catch {}
 	}, []);
+	(0, import_react.useEffect)(() => {
+		const handleGroupPhotoChanged = () => {
+			const tok = sessionRef.current?.token;
+			if (tok) loadContacts(tok);
+		};
+		window.addEventListener(GROUP_PHOTO_CHANGED_EVENT, handleGroupPhotoChanged);
+		return () => window.removeEventListener(GROUP_PHOTO_CHANGED_EVENT, handleGroupPhotoChanged);
+	}, [loadContacts]);
 	const loadMessagesForPeer = (0, import_react.useCallback)(async (token, peerId) => {
 		try {
 			const msgs = await dbService.fetchMessages(token, peerId);
@@ -64826,10 +65849,7 @@ function App() {
 								onHiddenFolderOpenChange: handleHiddenFolderOpenChange,
 								language,
 								onSelectChat: handleOpenChat,
-								onStartCall: (peer) => setCallState({
-									peer,
-									callType: "audio"
-								}),
+								onStartCall: (peer) => startOutgoingCall(peer, "audio"),
 								onOpenPlusMenu: () => setPlusMenuOpen(true),
 								onUserUpdated: handleUserUpdated,
 								onDeleteChat: handleDeleteChatFromList
@@ -64855,10 +65875,7 @@ function App() {
 								hiddenIds: session.user.preferences?.hiddenConversationIds,
 								language,
 								onSelectChat: handleOpenChat,
-								onStartCall: (peer) => setCallState({
-									peer,
-									callType: "audio"
-								}),
+								onStartCall: (peer) => startOutgoingCall(peer, "audio"),
 								onRefreshContacts: () => loadContacts(session.token),
 								onBackToChats: () => setActiveTab("chats")
 							})
@@ -64901,10 +65918,7 @@ function App() {
 						translationLanguage: session.user.preferences?.translationLanguage,
 						autoTranslateIncoming: session.user.preferences?.autoTranslateIncoming,
 						onBack: () => setActivePeerId(null),
-						onStartCall: (peer, callType = "audio") => setCallState({
-							peer,
-							callType
-						}),
+						onStartCall: (peer, callType = "audio") => startOutgoingCall(peer, callType),
 						onQueueMessage: handleQueueMessage,
 						onMessageSent: handleMessageSent,
 						onDeleteMessage: (peerId, messageId) => {
@@ -65005,11 +66019,23 @@ function App() {
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VoiceCallModal, {
 					peer: callState.peer,
 					callType: callState.callType,
+					direction: callState.direction ?? "outgoing",
 					language,
 					lowDataMode,
 					callSoundEnabled: (session.user.preferences?.callSoundEnabled ?? true) && !isQuietHoursActive(session.user.preferences) && !(callState.peer.id && hiddenSet.has(callState.peer.id)),
 					callRingtone: session.user.preferences?.callRingtone ?? "sur_chime",
 					vibrationEnabled: (session.user.preferences?.vibrationEnabled ?? true) && !isQuietHoursActive(session.user.preferences) && !(callState.peer.id && hiddenSet.has(callState.peer.id)),
+					onDeclineWithMessage: async (text) => {
+						const currentCall = callState;
+						if (!currentCall || !text.trim() || currentCall.peer.id.startsWith("grp_")) return;
+						try {
+							const saved = await dbService.sendTextMessage(session.token, currentCall.peer.id, text.trim());
+							handleMessageSent(saved);
+						} catch {}
+					},
+					onOpenPeerChat: () => {
+						if (callState?.peer?.id) handleOpenChat(callState.peer.id);
+					},
 					onClose: async (endedAsMissed) => {
 						const currentCall = callState;
 						setCallState(null);
@@ -65160,4 +66186,4 @@ var ErrorBoundary = class extends import_react.Component {
 };
 // src/main.tsx
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { formatPhoneE164 as $, PatternLockGrid as A, __commonJSMin as At, useBackHandler as B, BLOCKED_USERS_CHANGED_EVENT as C, Check as Ct, speakTranslatedVoiceLocally as D, ArrowLeft as Dt, rememberVoiceTranscript as E, BellOff as Et, normalizePatternSequence as F, floral_blossom_bg_1796906072221_default as G, require_jsx_runtime as H, saveLocalAppLock as I, LANGUAGE_LABELS as J, getCurrentDeviceInfo as K, verifyAppLockSecret as L, hashAppLockSecret as M, isValidAppLockPin as N, startLiveSpeechCapture as O, createLucideIcon as Ot, isValidPattern as P, COUNTRY_CODES as Q, Avatar as R, saveCustomTone as S, ChevronDown as St, getRememberedVoiceTranscript as T, Bell as Tt, authService as U, CountryPickerModal as V, floral_botanical_bg_1796906071837_default as W, TRANSLATIONS as X, SUPPORTED_LANGUAGES as Y, getLocaleForLanguage as Z, playRingtonePreview as _, Globe as _t, hasDownloadedMediaOnDevice as a, Trash2 as at, getCustomToneMeta as b, EyeOff as bt, shouldAutoDownloadMedia as c, Plus as ct, getCustomWallpaperUrl as d, PhoneMissed as dt, isValidE164 as et, getCustomWallpaperUrlSync as f, Mic as ft, playMessageSound as g, Image$1 as gt, RINGTONE_IDS as h, Lock as ht, clearSurCache as i, UserCheck as it, clearLocalAppLock as j, __toESM as jt, stopLocalSpeechPlayback as k, require_react as kt, CUSTOM_WALLPAPER_EVENT as l, Pin as lt, MESSAGE_TONE_IDS as m, MapPin as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, Video as nt, markMediaDownloadedOnDevice as o, ShieldCheck as ot, saveCustomWallpaper as p, MessageSquare as pt, getDeviceSessionId as q, calculateRealCacheBytes as r, Users as rt, sessionMediaCache as s, Search as st, isQuietHoursActive as t, X$1 as tt, getCustomWallpaperMeta as u, Phone as ut, startCallRingback as v, FileText as vt, dbService as w, Camera as wt, preloadCustomTones as x, Delete as xt, triggerVibration as y, Eye as yt, setNativeSecureScreen as z };
+export { LANGUAGE_LABELS as $, stopLocalSpeechPlayback as A, Bell as At, setNativeSecureScreen as B, saveCustomTone as C, FileText as Ct, rememberVoiceTranscript as D, ChevronDown as Dt, getRememberedVoiceTranscript as E, Delete as Et, isValidPattern as F, __commonJSMin as Ft, GROUP_PHOTO_CHANGED_EVENT as G, CountryPickerModal as H, normalizePatternSequence as I, __toESM as It, floral_botanical_bg_1796906071837_default as J, compressGroupPhotoFile as K, saveLocalAppLock as L, clearLocalAppLock as M, ArrowLeft as Mt, hashAppLockSecret as N, createLucideIcon as Nt, speakTranslatedVoiceLocally as O, Check as Ot, isValidAppLockPin as P, require_react as Pt, getDeviceSessionId as Q, verifyAppLockSecret as R, preloadCustomTones as S, Globe as St, dbService as T, EyeOff as Tt, require_jsx_runtime as U, useBackHandler as V, authService as W, isStandaloneNative as X, floral_blossom_bg_1796906072221_default as Y, getCurrentDeviceInfo as Z, playMessageSound as _, Mic as _t, hasDownloadedMediaOnDevice as a, isValidE164 as at, triggerVibration as b, Lock as bt, shouldAutoDownloadMedia as c, Users as ct, getCustomWallpaperMeta as d, ShieldCheck as dt, SUPPORTED_LANGUAGES as et, getCustomWallpaperUrl as f, Search as ft, RINGTONE_IDS as g, PhoneMissed as gt, MESSAGE_TONE_IDS as h, Phone as ht, clearSurCache as i, formatPhoneE164 as it, PatternLockGrid as j, BellOff as jt, startLiveSpeechCapture as k, Camera as kt, CUSTOM_WALLPAPER_EVENT as l, UserCheck as lt, saveCustomWallpaper as m, Pin as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, getLocaleForLanguage as nt, markMediaDownloadedOnDevice as o, X$1 as ot, getCustomWallpaperUrlSync as p, Plus as pt, getGroupPhoto as q, calculateRealCacheBytes as r, COUNTRY_CODES as rt, sessionMediaCache as s, Video as st, isQuietHoursActive as t, TRANSLATIONS as tt, clearAllPeerCustomWallpapers as u, Trash2 as ut, playRingtonePreview as v, MessageSquare as vt, BLOCKED_USERS_CHANGED_EVENT as w, Eye as wt, getCustomToneMeta as x, Image$1 as xt, startCallRingback as y, MapPin as yt, Avatar as z };

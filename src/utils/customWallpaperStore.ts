@@ -4,7 +4,7 @@ export interface CustomWallpaperMeta {
 }
 
 interface StoredWallpaperRecord {
-  key: "chat_bg";
+  key: string;
   fileName: string;
   mimeType: string;
   blob: Blob;
@@ -13,24 +13,38 @@ interface StoredWallpaperRecord {
 
 const DB_NAME = "sur_custom_wallpapers_db";
 const STORE_NAME = "wallpapers";
-const RECORD_KEY = "chat_bg" as const;
-const META_STORAGE_KEY = "sur_custom_wallpaper_meta_v1";
-const FALLBACK_DATA_KEY = "sur_custom_wallpaper_data_v1";
+const GLOBAL_RECORD_KEY = "chat_bg";
+const META_STORAGE_PREFIX = "sur_custom_wallpaper_meta_v1";
+const FALLBACK_DATA_PREFIX = "sur_custom_wallpaper_data_v1";
 export const CUSTOM_WALLPAPER_EVENT = "sur:wallpaper-changed";
 
-let cachedWallpaper: { fileName: string; url: string } | null = null;
-let preloadPromise: Promise<void> | null = null;
+const cachedWallpapers = new Map<string, { fileName: string; url: string }>();
+const preloadPromises = new Map<string, Promise<void>>();
 
-function notifyWallpaperChanged(): void {
+function recordKeyFor(peerId?: string): string {
+  return peerId ? `chat_bg_peer_${peerId}` : GLOBAL_RECORD_KEY;
+}
+
+function metaStorageKeyFor(peerId?: string): string {
+  return peerId ? `${META_STORAGE_PREFIX}_peer_${peerId}` : META_STORAGE_PREFIX;
+}
+
+function fallbackDataKeyFor(peerId?: string): string {
+  return peerId ? `${FALLBACK_DATA_PREFIX}_peer_${peerId}` : FALLBACK_DATA_PREFIX;
+}
+
+function notifyWallpaperChanged(peerId?: string): void {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(CUSTOM_WALLPAPER_EVENT));
+    window.dispatchEvent(
+      new CustomEvent(CUSTOM_WALLPAPER_EVENT, { detail: { peerId: peerId || null } })
+    );
   }
 }
 
-function readMeta(): CustomWallpaperMeta | null {
+function readMeta(peerId?: string): CustomWallpaperMeta | null {
   try {
     if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(META_STORAGE_KEY);
+    const raw = localStorage.getItem(metaStorageKeyFor(peerId));
     if (!raw) return null;
     return JSON.parse(raw) as CustomWallpaperMeta;
   } catch {
@@ -38,13 +52,14 @@ function readMeta(): CustomWallpaperMeta | null {
   }
 }
 
-function writeMeta(meta: CustomWallpaperMeta | null): void {
+function writeMeta(meta: CustomWallpaperMeta | null, peerId?: string): void {
   try {
     if (typeof localStorage === "undefined") return;
+    const key = metaStorageKeyFor(peerId);
     if (meta) {
-      localStorage.setItem(META_STORAGE_KEY, JSON.stringify(meta));
+      localStorage.setItem(key, JSON.stringify(meta));
     } else {
-      localStorage.removeItem(META_STORAGE_KEY);
+      localStorage.removeItem(key);
     }
   } catch {
     // Ignore storage restriction
@@ -110,33 +125,36 @@ async function optimizeWallpaperFile(file: File): Promise<Blob> {
   }
 }
 
-function setCachedObjectUrl(fileName: string, blob: Blob): string {
-  if (cachedWallpaper?.url && cachedWallpaper.url.startsWith("blob:")) {
+function setCachedObjectUrl(recordKey: string, fileName: string, blob: Blob): string {
+  const prev = cachedWallpapers.get(recordKey);
+  if (prev?.url && prev.url.startsWith("blob:")) {
     try {
-      URL.revokeObjectURL(cachedWallpaper.url);
+      URL.revokeObjectURL(prev.url);
     } catch {
       // Ignore revoke error
     }
   }
   const url = URL.createObjectURL(blob);
-  cachedWallpaper = { fileName, url };
+  cachedWallpapers.set(recordKey, { fileName, url });
   return url;
 }
 
-export function getCustomWallpaperMeta(): CustomWallpaperMeta | null {
-  const meta = readMeta();
+export function getCustomWallpaperMeta(peerId?: string): CustomWallpaperMeta | null {
+  const meta = readMeta(peerId);
   if (meta?.fileName) return meta;
-  if (cachedWallpaper?.fileName) {
-    return { fileName: cachedWallpaper.fileName, updatedAt: Date.now() };
+  const cached = cachedWallpapers.get(recordKeyFor(peerId));
+  if (cached?.fileName) {
+    return { fileName: cached.fileName, updatedAt: Date.now() };
   }
   return null;
 }
 
-export function getCustomWallpaperUrlSync(): string | null {
-  if (cachedWallpaper?.url) return cachedWallpaper.url;
+export function getCustomWallpaperUrlSync(peerId?: string): string | null {
+  const cached = cachedWallpapers.get(recordKeyFor(peerId));
+  if (cached?.url) return cached.url;
   try {
     if (typeof localStorage !== "undefined") {
-      const dataUrl = localStorage.getItem(FALLBACK_DATA_KEY);
+      const dataUrl = localStorage.getItem(fallbackDataKeyFor(peerId));
       if (dataUrl) return dataUrl;
     }
   } catch {
@@ -145,23 +163,24 @@ export function getCustomWallpaperUrlSync(): string | null {
   return null;
 }
 
-export async function getCustomWallpaperUrl(): Promise<string | null> {
-  const syncUrl = getCustomWallpaperUrlSync();
+export async function getCustomWallpaperUrl(peerId?: string): Promise<string | null> {
+  const syncUrl = getCustomWallpaperUrlSync(peerId);
   if (syncUrl) return syncUrl;
 
+  const key = recordKeyFor(peerId);
   try {
     const db = await openWallpaperDb();
     const record = await new Promise<StoredWallpaperRecord | undefined>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
       const store = tx.objectStore(STORE_NAME);
-      const req = store.get(RECORD_KEY);
+      const req = store.get(key);
       req.onsuccess = () => resolve(req.result as StoredWallpaperRecord | undefined);
       req.onerror = () => reject(req.error);
     });
     if (record?.blob) {
-      writeMeta({ fileName: record.fileName, updatedAt: record.updatedAt });
-      const url = setCachedObjectUrl(record.fileName, record.blob);
-      notifyWallpaperChanged();
+      writeMeta({ fileName: record.fileName, updatedAt: record.updatedAt }, peerId);
+      const url = setCachedObjectUrl(key, record.fileName, record.blob);
+      notifyWallpaperChanged(peerId);
       return url;
     }
   } catch {
@@ -170,7 +189,7 @@ export async function getCustomWallpaperUrl(): Promise<string | null> {
 
   try {
     if (typeof localStorage !== "undefined") {
-      return localStorage.getItem(FALLBACK_DATA_KEY);
+      return localStorage.getItem(fallbackDataKeyFor(peerId));
     }
   } catch {
     // Ignore
@@ -178,16 +197,20 @@ export async function getCustomWallpaperUrl(): Promise<string | null> {
   return null;
 }
 
-export async function preloadCustomWallpaper(): Promise<void> {
-  if (preloadPromise) return preloadPromise;
-  preloadPromise = getCustomWallpaperUrl()
+export async function preloadCustomWallpaper(peerId?: string): Promise<void> {
+  const key = recordKeyFor(peerId);
+  const existing = preloadPromises.get(key);
+  if (existing) return existing;
+  const p = getCustomWallpaperUrl(peerId)
     .then(() => undefined)
     .catch(() => undefined);
-  return preloadPromise;
+  preloadPromises.set(key, p);
+  return p;
 }
 
 export async function saveCustomWallpaper(
-  file: File
+  file: File,
+  peerId?: string
 ): Promise<{ fileName: string; url: string }> {
   if (!file.type.startsWith("image/") && !/\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(file.name)) {
     throw new Error("Invalid image file");
@@ -196,11 +219,12 @@ export async function saveCustomWallpaper(
     throw new Error("Image too large");
   }
 
+  const key = recordKeyFor(peerId);
   const optimizedBlob = await optimizeWallpaperFile(file);
   const fileName = file.name.trim() || "Gallery Wallpaper";
   const updatedAt = Date.now();
   const record: StoredWallpaperRecord = {
-    key: RECORD_KEY,
+    key,
     fileName,
     mimeType: optimizedBlob.type || "image/jpeg",
     blob: optimizedBlob,
@@ -222,13 +246,14 @@ export async function saveCustomWallpaper(
     savedToDb = false;
   }
 
-  writeMeta({ fileName, updatedAt });
+  writeMeta({ fileName, updatedAt }, peerId);
 
+  const fallbackKey = fallbackDataKeyFor(peerId);
   if (!savedToDb || optimizedBlob.size <= 1_400_000) {
     try {
       const dataUrl = await blobToDataUrl(optimizedBlob);
       if (typeof localStorage !== "undefined") {
-        localStorage.setItem(FALLBACK_DATA_KEY, dataUrl);
+        localStorage.setItem(fallbackKey, dataUrl);
       }
     } catch {
       // Ignore quota if IndexedDB succeeded
@@ -236,14 +261,75 @@ export async function saveCustomWallpaper(
   } else {
     try {
       if (typeof localStorage !== "undefined") {
-        localStorage.removeItem(FALLBACK_DATA_KEY);
+        localStorage.removeItem(fallbackKey);
       }
     } catch {
       // Ignore
     }
   }
 
-  const url = setCachedObjectUrl(fileName, optimizedBlob);
-  notifyWallpaperChanged();
+  const url = setCachedObjectUrl(key, fileName, optimizedBlob);
+  notifyWallpaperChanged(peerId);
   return { fileName, url };
+}
+
+export async function clearAllPeerCustomWallpapers(): Promise<void> {
+  // Revoke & clear in-memory cached peer wallpapers
+  for (const [key, entry] of Array.from(cachedWallpapers.entries())) {
+    if (key.startsWith("chat_bg_peer_")) {
+      if (entry.url.startsWith("blob:")) {
+        try {
+          URL.revokeObjectURL(entry.url);
+        } catch {
+          // Ignore
+        }
+      }
+      cachedWallpapers.delete(key);
+      preloadPromises.delete(key);
+    }
+  }
+
+  // Clear localStorage peer wallpaper entries
+  try {
+    if (typeof localStorage !== "undefined") {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (
+          k &&
+          (k.startsWith(`${META_STORAGE_PREFIX}_peer_`) ||
+            k.startsWith(`${FALLBACK_DATA_PREFIX}_peer_`))
+        ) {
+          toRemove.push(k);
+        }
+      }
+      toRemove.forEach((k) => localStorage.removeItem(k));
+    }
+  } catch {
+    // Ignore
+  }
+
+  // Clear IndexedDB peer wallpaper records
+  try {
+    const db = await openWallpaperDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, "readwrite");
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        const keys = req.result || [];
+        for (const k of keys) {
+          if (typeof k === "string" && k.startsWith("chat_bg_peer_")) {
+            store.delete(k);
+          }
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Ignore
+  }
+
+  notifyWallpaperChanged();
 }

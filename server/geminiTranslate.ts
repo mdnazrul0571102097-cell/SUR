@@ -1,3 +1,8 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import type { LanguageCode } from "./store.ts";
 
@@ -311,6 +316,184 @@ export async function synthesizeSpeechWithGemini(
   throw formatReadableGeminiError(lastError);
 }
 
+const execFileAsync = promisify(execFile);
+
+function normalizeAudioMimeType(rawMime: string | undefined): string {
+  const base = (rawMime || "audio/webm").split(";")[0].trim().toLowerCase();
+  if (!base) return "audio/webm";
+  if (base === "audio/x-m4a" || base === "audio/m4a" || base === "audio/mp4a-latm") {
+    return "audio/mp4";
+  }
+  if (base === "audio/x-wav" || base === "audio/wave" || base === "audio/vnd.wave") {
+    return "audio/wav";
+  }
+  if (base === "audio/mp3") {
+    return "audio/mpeg";
+  }
+  if (base === "audio/opus") {
+    return "audio/ogg";
+  }
+  if (base.startsWith("video/webm")) {
+    return "audio/webm";
+  }
+  if (base.startsWith("video/mp4")) {
+    return "audio/mp4";
+  }
+  return base;
+}
+
+function extensionForMime(mimeType: string): string {
+  if (mimeType.includes("wav")) return ".wav";
+  if (mimeType.includes("mp4") || mimeType.includes("aac")) return ".m4a";
+  if (mimeType.includes("ogg") || mimeType.includes("opus")) return ".ogg";
+  if (mimeType.includes("mpeg") || mimeType.includes("mp3")) return ".mp3";
+  if (mimeType.includes("3gp")) return ".3gp";
+  return ".webm";
+}
+
+function cleanTranscriptText(raw: string): string {
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:\w+)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .replace(/^["'`]+|["'`]+$/g, "")
+    .trim();
+  if (!trimmed) return "";
+  // Ignore pure non-speech markers like "[silence]" or "(no speech)"
+  if (/^[\[\(]\s*(?:no speech|silence|inaudible|background noise|music|blank_audio|empty)\s*[\]\)]$/i.test(trimmed)) {
+    return "";
+  }
+  if (/^(?:no speech detected\.?|silence\.?|none\.?|empty\.?)$/i.test(trimmed)) {
+    return "";
+  }
+  return trimmed;
+}
+
+function extractTranscriptFromResponse(response: unknown): string {
+  const resp = response as {
+    text?: string;
+    candidates?: Array<{
+      content?: {
+        parts?: Array<{
+          text?: string;
+          audioTranscription?: { text?: string } | string;
+        }>;
+      };
+    }>;
+  };
+  const parts = resp?.candidates?.[0]?.content?.parts;
+  if (Array.isArray(parts) && parts.length > 0) {
+    const collected: string[] = [];
+    for (const part of parts) {
+      if (typeof part?.text === "string" && part.text.trim()) {
+        collected.push(part.text.trim());
+      } else if (typeof part?.audioTranscription === "string" && part.audioTranscription.trim()) {
+        collected.push(part.audioTranscription.trim());
+      } else if (
+        part?.audioTranscription &&
+        typeof part.audioTranscription === "object" &&
+        typeof part.audioTranscription.text === "string" &&
+        part.audioTranscription.text.trim()
+      ) {
+        collected.push(part.audioTranscription.text.trim());
+      }
+    }
+    const joined = cleanTranscriptText(collected.join(" "));
+    if (joined) return joined;
+  }
+  return cleanTranscriptText(typeof resp?.text === "string" ? resp.text : "");
+}
+
+async function transcodeAudioToNormalizedWav(
+  cleanBase64: string,
+  cleanMimeType: string
+): Promise<string | null> {
+  const tmpDir = os.tmpdir();
+  const id = `sur_tr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const inputPath = path.join(tmpDir, `${id}${extensionForMime(cleanMimeType)}`);
+  const outputPath = path.join(tmpDir, `${id}.wav`);
+  try {
+    await fs.writeFile(inputPath, Buffer.from(cleanBase64, "base64"));
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-y",
+        "-i",
+        inputPath,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-af",
+        "highpass=f=70,dynaudnorm=f=150:g=15:m=12",
+        "-c:a",
+        "pcm_s16le",
+        outputPath,
+      ],
+      { timeout: 12000 }
+    );
+    const wavBuf = await fs.readFile(outputPath);
+    if (wavBuf.length <= 44) return null;
+    return wavBuf.toString("base64");
+  } catch {
+    return null;
+  } finally {
+    await fs.rm(inputPath, { force: true }).catch(() => {});
+    await fs.rm(outputPath, { force: true }).catch(() => {});
+  }
+}
+
+async function runTranscriptionAttempts(
+  ai: GoogleGenAI,
+  betaAi: GoogleGenAI,
+  audioPart: { inlineData: { mimeType: string; data: string } }
+): Promise<{ transcript: string; lastErr: unknown }> {
+  let transcript = "";
+  let lastErr: unknown;
+  const promptText =
+    "Listen carefully to this voice message and transcribe every spoken word verbatim in its original spoken language and native script (including Bengali, English, Arabic, Urdu, Hindi, Spanish, or regional dialects). Even if the speaker is quiet, fast, accented, or there is mild background noise, accurately transcribe the spoken words. Output ONLY the spoken words with no extra commentary.";
+
+  const attempts: Array<{ client: GoogleGenAI; model: string }> = [
+    { client: ai, model: "gemini-3.5-transcribe" },
+    { client: ai, model: "gemini-4-hydrogen" },
+    { client: betaAi, model: "gemini-3.5-transcribe" },
+    { client: ai, model: "gemini-3.5-flash-lite" },
+  ];
+
+  for (const attempt of attempts) {
+    try {
+      const transcribeResponse = await withTimeout(
+        attempt.client.models.generateContent({
+          model: attempt.model,
+          contents: {
+            parts: [
+              audioPart,
+              { text: promptText },
+            ],
+          },
+          config: {
+            abortSignal: AbortSignal.timeout(24000),
+            ...(attempt.model.startsWith("gemini-4-")
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : attempt.model === "gemini-3.5-flash-lite"
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+                : {}),
+          },
+        }),
+        25000,
+        "Audio transcription"
+      );
+      transcript = extractTranscriptFromResponse(transcribeResponse);
+      if (transcript) return { transcript, lastErr: undefined };
+    } catch (err) {
+      lastErr = err;
+      await sleep(200);
+    }
+  }
+  return { transcript, lastErr };
+}
+
 export async function translateVoiceWithGemini(params: {
   audioBase64: string;
   mimeType: string;
@@ -325,63 +508,109 @@ export async function translateVoiceWithGemini(params: {
   translatedAudioMimeType?: string;
 }> {
   const ai = getAiClient();
-  const betaAi = getTtsClient(); // v1beta client required by 3.5 audio models
+  const betaAi = getTtsClient();
   const cleanBase64 = params.audioBase64.includes(",")
-    ? params.audioBase64.split(",")[1]
-    : params.audioBase64;
-  const cleanMimeType = (params.mimeType || "audio/webm").split(";")[0].trim() || "audio/webm";
+    ? params.audioBase64.split(",")[1].trim()
+    : params.audioBase64.trim();
+  const cleanMimeType = normalizeAudioMimeType(params.mimeType);
 
-  const audioPart = {
+  let activeAudioPart = {
     inlineData: {
       mimeType: cleanMimeType,
       data: cleanBase64,
     },
   };
 
-  let transcript = "";
-  let lastTranscribeErr: unknown;
-  const transcribeAttempts: Array<{ client: GoogleGenAI; model: string }> = [
-    { client: betaAi, model: "gemini-3.5-transcribe" },
-    { client: ai, model: "gemini-4-hydrogen" },
-  ];
+  let { transcript, lastErr: lastTranscribeErr } = await runTranscriptionAttempts(
+    ai,
+    betaAi,
+    activeAudioPart
+  );
 
-  for (const attempt of transcribeAttempts) {
+  // If raw browser/Android MediaRecorder container had quirky headers or quiet audio,
+  // normalize to clean 16kHz mono PCM WAV with dynamic loudness normalization and retry.
+  if (!transcript) {
+    const normalizedWavBase64 = await transcodeAudioToNormalizedWav(
+      cleanBase64,
+      cleanMimeType
+    );
+    if (normalizedWavBase64) {
+      activeAudioPart = {
+        inlineData: {
+          mimeType: "audio/wav",
+          data: normalizedWavBase64,
+        },
+      };
+      const retry = await runTranscriptionAttempts(ai, betaAi, activeAudioPart);
+      transcript = retry.transcript;
+      if (retry.lastErr) lastTranscribeErr = retry.lastErr;
+    }
+  }
+
+  let detectedLanguage = "Auto";
+  let translatedText = "";
+
+  if (!transcript) {
+    // Final direct multimodal audio-to-translation attempt (transcribe + translate in one pass)
     try {
-      const transcribeResponse = await withTimeout(
-        attempt.client.models.generateContent({
-          model: attempt.model,
+      const targetName = LANGUAGE_NAMES[params.targetLanguage];
+      const directResp = await withTimeout(
+        ai.models.generateContent({
+          model: "gemini-4-hydrogen",
           contents: {
             parts: [
-              audioPart,
+              activeAudioPart,
               {
-                text: "Transcribe all spoken speech in this voice message verbatim in its exact original spoken language and native script (including regional dialects like Bengali, Arabic, Urdu, Hindi, English, or Spanish). Do NOT translate it, do NOT add commentary, and return an empty string if there is no speech.",
+                text: `Listen carefully to this voice message. Transcribe the exact spoken words in their original language, detect the spoken language, and translate the message into natural ${targetName} in native script. Return JSON with transcript, detectedLanguage, and translatedText.`,
               },
             ],
           },
           config: {
-            abortSignal: AbortSignal.timeout(25000),
-            ...(attempt.model.startsWith("gemini-4-")
-              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-              : {}),
+            abortSignal: AbortSignal.timeout(24000),
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                transcript: { type: Type.STRING },
+                detectedLanguage: { type: Type.STRING },
+                translatedText: { type: Type.STRING },
+              },
+              required: ["transcript", "detectedLanguage", "translatedText"],
+            },
           },
         }),
-        26000,
-        "Audio transcription"
+        25000,
+        "Direct voice translation"
       );
-      transcript = (transcribeResponse.text ?? "").trim();
-      if (transcript) break;
-    } catch (err) {
-      lastTranscribeErr = err;
-      await sleep(250);
+      const rawJson = (directResp.text ?? "{}").trim();
+      const parsed = JSON.parse(
+        rawJson.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim() || "{}"
+      ) as {
+        transcript?: string;
+        detectedLanguage?: string;
+        translatedText?: string;
+      };
+      transcript = cleanTranscriptText(parsed.transcript || "");
+      translatedText = cleanTranscriptText(parsed.translatedText || "");
+      detectedLanguage = parsed.detectedLanguage || "Auto";
+    } catch (directErr) {
+      lastTranscribeErr = directErr;
     }
   }
 
-  if (!transcript) {
+  if (!transcript && !translatedText) {
     if (lastTranscribeErr) throw formatReadableGeminiError(lastTranscribeErr);
     throw new Error("Could not detect clear speech in this voice message.");
   }
 
-  const translation = await translateTextWithGemini(transcript, params.targetLanguage);
+  if (!translatedText) {
+    const translation = await translateTextWithGemini(transcript, params.targetLanguage);
+    detectedLanguage = translation.detectedLanguage;
+    translatedText = translation.translatedText;
+  } else if (!transcript) {
+    transcript = translatedText;
+  }
 
   let translatedAudioBase64: string | undefined;
   let translatedAudioMimeType: string | undefined;
@@ -389,7 +618,7 @@ export async function translateVoiceWithGemini(params: {
   if (params.includeAudio !== false) {
     try {
       const speech = await synthesizeSpeechWithGemini(
-        translation.translatedText,
+        translatedText,
         params.targetLanguage,
         params.voiceGender === "male" ? "male" : "female"
       );
@@ -402,8 +631,8 @@ export async function translateVoiceWithGemini(params: {
 
   return {
     transcript,
-    detectedLanguage: translation.detectedLanguage,
-    translatedText: translation.translatedText,
+    detectedLanguage,
+    translatedText,
     translatedAudioBase64,
     translatedAudioMimeType,
   };

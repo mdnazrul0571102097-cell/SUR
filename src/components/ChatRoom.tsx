@@ -25,6 +25,7 @@ import {
   Link2,
   Loader2,
   Lock,
+  LogOut,
   MapPin,
   Mic,
   MoreVertical,
@@ -75,6 +76,7 @@ import {
   shouldAutoDownloadMedia,
 } from "../utils/storageCache";
 import {
+  clearAllPeerCustomWallpapers,
   CUSTOM_WALLPAPER_EVENT,
   getCustomWallpaperMeta,
   getCustomWallpaperUrl,
@@ -82,11 +84,16 @@ import {
   saveCustomWallpaper,
 } from "../utils/customWallpaperStore";
 import {
+  acquireCleanVoiceRecordingStream,
+  getAdaptiveVoiceBitrate,
+} from "../utils/audioClarity";
+import {
   FLORAL_WALLPAPERS,
   getWallpaperDisplayStyle,
   SOFT_WALLPAPERS,
   SOLID_WALLPAPERS,
 } from "../utils/wallpaperPresets";
+import { isStandaloneNative } from "../utils/apiUrl";
 import {
   getRememberedVoiceTranscript,
   rememberVoiceTranscript,
@@ -95,12 +102,18 @@ import {
   stopLocalSpeechPlayback,
   type LiveSpeechCapturer,
 } from "../utils/clientTranslator";
+import {
+  compressGroupPhotoFile,
+  getGroupPhoto,
+  GROUP_PHOTO_CHANGED_EVENT,
+} from "../utils/groupPhotoStore";
 import type {
   AutoDeleteDuration,
   AutoDownloadMode,
   ChatBackgroundId,
   ChatFontSize,
   ContactItem,
+  GroupDetails,
   LanguageCode,
   MediaQuality,
   Message,
@@ -245,6 +258,33 @@ interface PendingMediaBatch {
 type BottomTrayMode = "none" | "attachments" | "emoji" | "sur_ai";
 type MediaTabKey = "album" | "voice" | "files" | "links";
 
+const MESSAGE_REACTIONS_STORAGE_KEY = "sur_msg_reactions_v1";
+const MESSAGE_REACTIONS_CHANNEL = "sur_msg_reactions_v1";
+const QUICK_REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
+const EXTRA_REACTION_EMOJIS = ["🔥", "👏", "🎉", "😍", "💯", "😡", "🤝"] as const;
+
+type MessageReactionMap = Record<string, Record<string, string>>;
+
+function readStoredMessageReactions(): MessageReactionMap {
+  try {
+    const raw = localStorage.getItem(MESSAGE_REACTIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed as MessageReactionMap;
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredMessageReactions(map: MessageReactionMap): void {
+  try {
+    localStorage.setItem(MESSAGE_REACTIONS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function isSameDay(a: Date, b: Date): boolean {
   return (
     a.getDate() === b.getDate() &&
@@ -365,11 +405,23 @@ export function ChatRoom({
   const [newGroupNameDraft, setNewGroupNameDraft] = useState("");
   const [addingMembers, setAddingMembers] = useState(false);
   const [wallpaperOpen, setWallpaperOpen] = useState(false);
+  const [pendingWallpaperChoice, setPendingWallpaperChoice] = useState<
+    | { kind: "preset"; bg: ChatBackgroundId; extraName?: string }
+    | { kind: "gallery_file"; file: File; previewUrl: string }
+    | null
+  >(null);
+  const [applyingWallpaper, setApplyingWallpaper] = useState(false);
   const [customWallpaperUrl, setCustomWallpaperUrl] = useState<string | null>(() =>
     getCustomWallpaperUrlSync()
   );
   const [customWallpaperName, setCustomWallpaperName] = useState<string>(
     () => getCustomWallpaperMeta()?.fileName || ""
+  );
+  const [peerCustomWallpaperUrl, setPeerCustomWallpaperUrl] = useState<string | null>(() =>
+    getCustomWallpaperUrlSync(peer.id)
+  );
+  const [peerCustomWallpaperName, setPeerCustomWallpaperName] = useState<string>(
+    () => getCustomWallpaperMeta(peer.id)?.fileName || ""
   );
   const [wallpaperError, setWallpaperError] = useState("");
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -381,6 +433,19 @@ export function ChatRoom({
   const [isBlockedPeer, setIsBlockedPeer] = useState(false);
   const [menuActionLoading, setMenuActionLoading] = useState(false);
   const [autoDeleteNow, setAutoDeleteNow] = useState(() => Date.now());
+
+  // Group Profile & Management state
+  const [groupProfileOpen, setGroupProfileOpen] = useState(false);
+  const [groupDetails, setGroupDetails] = useState<GroupDetails | null>(null);
+  const [groupDetailsLoading, setGroupDetailsLoading] = useState(false);
+  const [groupAvatar, setGroupAvatar] = useState<string>(
+    () => (isGroup ? peer.avatar || getGroupPhoto(peer.id) : "")
+  );
+  const [groupActionLoading, setGroupActionLoading] = useState(false);
+  const [removeMemberTarget, setRemoveMemberTarget] = useState<User | null>(null);
+  const [leaveGroupConfirmOpen, setLeaveGroupConfirmOpen] = useState(false);
+  const [deleteGroupConfirmOpen, setDeleteGroupConfirmOpen] = useState(false);
+  const groupPhotoInputRef = useRef<HTMLInputElement | null>(null);
 
   // Attachment sub-modals, Auto-Download OFF cache, Swipe-Reply & Menus
   const [contactPickerOpen, setContactPickerOpen] = useState(false);
@@ -406,6 +471,10 @@ export function ChatRoom({
 
   const [replyTo, setReplyTo] = useState<ReplyPreview | null>(null);
   const [contextMenuMsg, setContextMenuMsg] = useState<Message | null>(null);
+  const [reactionPickerExpanded, setReactionPickerExpanded] = useState(false);
+  const [messageReactions, setMessageReactions] = useState<MessageReactionMap>(() =>
+    readStoredMessageReactions()
+  );
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   const [forwardingToId, setForwardingToId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState("");
@@ -438,6 +507,7 @@ export function ChatRoom({
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [micError, setMicError] = useState("");
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingCleanupRef = useRef<(() => void) | null>(null);
   const speechCapturerRef = useRef<LiveSpeechCapturer | null>(null);
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -500,14 +570,45 @@ export function ChatRoom({
     return visibleMessages.slice(visibleMessages.length - messageRenderCount);
   }, [visibleMessages, messageRenderCount, searchOpen]);
 
-  const syncDraftFromEl = (el: HTMLTextAreaElement, fallbackData?: string) => {
-    const val = el.value || fallbackData || "";
-    setDraft(val);
+  const composingTextRef = useRef("");
+  const isComposingRef = useRef(false);
+  const lastDraftRef = useRef("");
+  const [composerFocused, setComposerFocused] = useState(false);
+
+  const getLiveComposerText = () => {
+    const domVal = textareaRef.current?.value ?? "";
+    if (domVal.length > 0) return domVal;
+    if (composingTextRef.current.length > 0) return composingTextRef.current;
+    return draft;
+  };
+
+  const syncDraftFromEl = (
+    el: HTMLTextAreaElement,
+    options?: { fallbackData?: string; allowEmptyDuringComposition?: boolean }
+  ) => {
+    const domVal = el.value;
+    const fallback = options?.fallbackData ?? composingTextRef.current;
+    const nextVal =
+      domVal.length > 0
+        ? domVal
+        : isComposingRef.current && !options?.allowEmptyDuringComposition && fallback
+          ? fallback
+          : domVal;
+
+    if (nextVal !== lastDraftRef.current) {
+      lastDraftRef.current = nextVal;
+      setDraft(nextVal);
+    }
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    if (nextVal) {
+      el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
+    }
   };
 
   const setComposerDraft = (nextText: string) => {
+    composingTextRef.current = "";
+    isComposingRef.current = false;
+    lastDraftRef.current = nextText;
     if (textareaRef.current) {
       textareaRef.current.value = nextText;
       textareaRef.current.style.height = "auto";
@@ -517,6 +618,143 @@ export function ChatRoom({
     }
     setDraft(nextText);
   };
+
+  // Native DOM IME listeners + lightweight focus sync so typing even 1 character
+  // in Bengali, Arabic, Urdu, Hindi, Spanish, or English (without space or dot)
+  // immediately reveals the Translate and Send buttons on Android Gboard/Ridmik/Samsung IMEs.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+
+    const handleBeforeInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      const inputType = ie.inputType || "";
+      if (inputType.startsWith("delete")) {
+        if (inputType !== "deleteCompositionText") {
+          composingTextRef.current = "";
+        }
+        requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            if (!textareaRef.current.value) {
+              composingTextRef.current = "";
+            }
+            syncDraftFromEl(textareaRef.current, { allowEmptyDuringComposition: true });
+          }
+        });
+        return;
+      }
+
+      if (typeof ie.data === "string" && ie.data.length > 0) {
+        if (inputType.includes("Composition")) {
+          isComposingRef.current = true;
+        }
+        composingTextRef.current = el.value.length > 0 ? el.value : ie.data;
+        syncDraftFromEl(el, { fallbackData: composingTextRef.current });
+        requestAnimationFrame(() => {
+          if (textareaRef.current) {
+            syncDraftFromEl(textareaRef.current, { fallbackData: composingTextRef.current });
+          }
+        });
+      }
+    };
+
+    const handleNativeInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      const inputType = ie.inputType || "";
+      if (ie.isComposing) {
+        isComposingRef.current = true;
+      }
+      if (typeof ie.data === "string" && ie.data.length > 0 && !el.value) {
+        composingTextRef.current = ie.data;
+      } else if (el.value.length > 0) {
+        composingTextRef.current = ie.isComposing ? el.value : "";
+      } else if (inputType.startsWith("delete") || !ie.isComposing) {
+        composingTextRef.current = "";
+      }
+      syncDraftFromEl(el, {
+        fallbackData: composingTextRef.current,
+        allowEmptyDuringComposition: inputType.startsWith("delete") && !el.value,
+      });
+    };
+
+    const handleTextInput = (ev: Event) => {
+      const data = (ev as { data?: string }).data;
+      if (typeof data === "string" && data.length > 0) {
+        composingTextRef.current = el.value.length > 0 ? el.value : data;
+        syncDraftFromEl(el, { fallbackData: composingTextRef.current });
+      }
+    };
+
+    const handleCompStart = () => {
+      isComposingRef.current = true;
+    };
+
+    const handleCompUpdate = (ev: CompositionEvent) => {
+      isComposingRef.current = true;
+      if (typeof ev.data === "string") {
+        composingTextRef.current = ev.data;
+      }
+      syncDraftFromEl(el, {
+        fallbackData: composingTextRef.current,
+        allowEmptyDuringComposition: ev.data === "",
+      });
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          syncDraftFromEl(textareaRef.current, {
+            fallbackData: composingTextRef.current,
+            allowEmptyDuringComposition: ev.data === "",
+          });
+        }
+      });
+    };
+
+    const handleCompEnd = () => {
+      isComposingRef.current = false;
+      composingTextRef.current = "";
+      syncDraftFromEl(el, { allowEmptyDuringComposition: true });
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          syncDraftFromEl(textareaRef.current, { allowEmptyDuringComposition: true });
+        }
+      });
+    };
+
+    el.addEventListener("beforeinput", handleBeforeInput);
+    el.addEventListener("input", handleNativeInput);
+    el.addEventListener("textInput", handleTextInput);
+    el.addEventListener("compositionstart", handleCompStart);
+    el.addEventListener("compositionupdate", handleCompUpdate);
+    el.addEventListener("compositionend", handleCompEnd);
+    return () => {
+      el.removeEventListener("beforeinput", handleBeforeInput);
+      el.removeEventListener("input", handleNativeInput);
+      el.removeEventListener("textInput", handleTextInput);
+      el.removeEventListener("compositionstart", handleCompStart);
+      el.removeEventListener("compositionupdate", handleCompUpdate);
+      el.removeEventListener("compositionend", handleCompEnd);
+    };
+    // Re-bind when switching back from recording/pendingVoice restores the textarea node
+  }, [recording, Boolean(pendingVoice), peer.id]);
+
+  useEffect(() => {
+    if (!composerFocused) return;
+    const timer = window.setInterval(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      const domVal = el.value;
+      if (domVal.length > 0 && domVal !== lastDraftRef.current) {
+        syncDraftFromEl(el);
+      } else if (
+        domVal.length === 0 &&
+        !isComposingRef.current &&
+        !composingTextRef.current &&
+        lastDraftRef.current.length > 0
+      ) {
+        syncDraftFromEl(el, { allowEmptyDuringComposition: true });
+      }
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [composerFocused]);
 
   const autoTranslatedIdsRef = useRef<Set<string>>(new Set());
 
@@ -528,18 +766,97 @@ export function ChatRoom({
     const syncWallpaper = () => {
       setCustomWallpaperUrl(getCustomWallpaperUrlSync());
       setCustomWallpaperName(getCustomWallpaperMeta()?.fileName || "");
+      setPeerCustomWallpaperUrl(getCustomWallpaperUrlSync(peer.id));
+      setPeerCustomWallpaperName(getCustomWallpaperMeta(peer.id)?.fileName || "");
     };
+    syncWallpaper();
     void getCustomWallpaperUrl().then((url) => {
-      if (url) setCustomWallpaperUrl(url);
+      setCustomWallpaperUrl(url);
       setCustomWallpaperName(getCustomWallpaperMeta()?.fileName || "");
+    });
+    void getCustomWallpaperUrl(peer.id).then((url) => {
+      setPeerCustomWallpaperUrl(url);
+      setPeerCustomWallpaperName(getCustomWallpaperMeta(peer.id)?.fileName || "");
     });
     window.addEventListener(CUSTOM_WALLPAPER_EVENT, syncWallpaper);
     return () => window.removeEventListener(CUSTOM_WALLPAPER_EVENT, syncWallpaper);
-  }, []);
+  }, [peer.id]);
+
+  useEffect(() => {
+    if (!wallpaperOpen && pendingWallpaperChoice) {
+      if (pendingWallpaperChoice.kind === "gallery_file") {
+        try {
+          URL.revokeObjectURL(pendingWallpaperChoice.previewUrl);
+        } catch {
+          // Ignore
+        }
+      }
+      setPendingWallpaperChoice(null);
+    }
+  }, [wallpaperOpen, pendingWallpaperChoice]);
 
   useEffect(() => {
     autoTranslatedIdsRef.current.clear();
   }, [peer.id, translateTarget]);
+
+  // Sync group photo & close group profile when switching chats
+  useEffect(() => {
+    setGroupProfileOpen(false);
+    setGroupDetails(null);
+    setRemoveMemberTarget(null);
+    setLeaveGroupConfirmOpen(false);
+    setDeleteGroupConfirmOpen(false);
+    if (!isGroup) {
+      setGroupAvatar("");
+      return;
+    }
+    const syncGroupPhoto = () => {
+      setGroupAvatar(getGroupPhoto(peer.id) || peer.avatar || "");
+    };
+    syncGroupPhoto();
+    window.addEventListener(GROUP_PHOTO_CHANGED_EVENT, syncGroupPhoto);
+    return () => window.removeEventListener(GROUP_PHOTO_CHANGED_EVENT, syncGroupPhoto);
+  }, [isGroup, peer.id, peer.avatar]);
+
+  // Keep message reactions synced across tabs and reloads
+  useEffect(() => {
+    const syncFromStorage = () => {
+      setMessageReactions(readStoredMessageReactions());
+    };
+    const handleStorage = (ev: StorageEvent) => {
+      if (ev.key === MESSAGE_REACTIONS_STORAGE_KEY) {
+        syncFromStorage();
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+
+    let channel: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        channel = new BroadcastChannel(MESSAGE_REACTIONS_CHANNEL);
+        channel.onmessage = () => {
+          syncFromStorage();
+        };
+      } catch {
+        channel = null;
+      }
+    }
+
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      try {
+        channel?.close();
+      } catch {
+        // Ignore
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!contextMenuMsg) {
+      setReactionPickerExpanded(false);
+    }
+  }, [contextMenuMsg]);
 
   useEffect(() => {
     if (isGroup) {
@@ -607,6 +924,9 @@ export function ChatRoom({
   }, [visibleMessages.length, peer.id, searchOpen]);
 
   useEffect(() => {
+    composingTextRef.current = "";
+    isComposingRef.current = false;
+    lastDraftRef.current = "";
     if (textareaRef.current) {
       textareaRef.current.value = "";
       textareaRef.current.style.height = "auto";
@@ -1091,12 +1411,99 @@ export function ChatRoom({
     }
   };
 
+  const handleToggleMessageReaction = (msgId: string, emoji: string) => {
+    setMessageReactions((prev) => {
+      const existingForMsg = { ...(prev[msgId] || {}) };
+      if (existingForMsg[currentUser.id] === emoji) {
+        delete existingForMsg[currentUser.id];
+      } else {
+        existingForMsg[currentUser.id] = emoji;
+      }
+      const next: MessageReactionMap = { ...prev };
+      if (Object.keys(existingForMsg).length === 0) {
+        delete next[msgId];
+      } else {
+        next[msgId] = existingForMsg;
+      }
+      saveStoredMessageReactions(next);
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel(MESSAGE_REACTIONS_CHANNEL);
+          ch.postMessage({ msgId });
+          ch.close();
+        } catch {
+          // Ignore
+        }
+      }
+      return next;
+    });
+  };
+
+  const renderMessageReactions = (msg: Message, isMine: boolean) => {
+    const combined: Record<string, string> = {
+      ...(msg.reactions || {}),
+      ...(messageReactions[msg.id] || {}),
+    };
+    const entries = Object.entries(combined).filter(([, em]) => Boolean(em));
+    if (entries.length === 0) return null;
+
+    const counts = new Map<string, { count: number; reactedByMe: boolean }>();
+    for (const [uid, em] of entries) {
+      const cur = counts.get(em) || { count: 0, reactedByMe: false };
+      cur.count += 1;
+      if (uid === currentUser.id) cur.reactedByMe = true;
+      counts.set(em, cur);
+    }
+
+    return (
+      <div
+        className={`relative z-10 -mt-2 mb-1 flex flex-wrap items-center gap-1 ${
+          isMine ? "justify-end me-2" : "justify-start ms-2"
+        }`}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        {Array.from(counts.entries()).map(([em, info]) => (
+          <button
+            key={em}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleToggleMessageReaction(msg.id, em);
+            }}
+            aria-label={em}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[13px] leading-none shadow-xs border transition-transform active:scale-95 ${
+              isPrivacyChat
+                ? info.reactedByMe
+                  ? "bg-[#243B5C] border-sky-400/70 text-white"
+                  : "bg-[#242B38] border-slate-700 text-slate-100"
+                : info.reactedByMe
+                  ? "bg-[#EBF4FF] border-[#167BE0]/45 text-slate-900"
+                  : "bg-white border-slate-200/90 text-slate-800"
+            }`}
+          >
+            <span>{em}</span>
+            {info.count > 1 && (
+              <span className="text-[11px] font-semibold tabular-nums">{info.count}</span>
+            )}
+          </button>
+        ))}
+      </div>
+    );
+  };
+
   const handleDeleteSingleMessage = async (m: Message) => {
     setContextMenuMsg(null);
     if (lightboxMedia?.msg.id === m.id) {
       setLightboxMedia(null);
       setLightboxMenuOpen(false);
     }
+    setMessageReactions((prev) => {
+      if (!prev[m.id]) return prev;
+      const next = { ...prev };
+      delete next[m.id];
+      saveStoredMessageReactions(next);
+      return next;
+    });
     try {
       await dbService.deleteMessage(token, m.id);
       onDeleteMessage(peer.id, m.id);
@@ -1292,13 +1699,13 @@ export function ChatRoom({
 
   const handleSendText = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const trimmed = (textareaRef.current?.value ?? draft).trim();
+    const trimmed = getLiveComposerText().trim();
     if (!trimmed || sending || translatingSend) return;
     await dispatchTextMessage(trimmed);
   };
 
   const handleTranslateAndSendText = async (targetLang: LanguageCode) => {
-    const trimmed = (textareaRef.current?.value ?? draft).trim();
+    const trimmed = getLiveComposerText().trim();
     if (!trimmed || sending || translatingSend) return;
     setTranslatingSend(true);
     setComposerError("");
@@ -1848,18 +2255,26 @@ export function ChatRoom({
     setSendMenuOpen(false);
     setTrayMode("none");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Clean up any stale recording stream before starting a fresh noise-cancelled capture
+      recordingCleanupRef.current?.();
+      recordingCleanupRef.current = null;
+
+      const { stream, cleanup } = await acquireCleanVoiceRecordingStream(lowDataMode);
+      recordingCleanupRef.current = cleanup;
+
       const preferredTypes = [
         "audio/webm;codecs=opus",
         "audio/webm",
         "audio/mp4",
+        "audio/ogg;codecs=opus",
       ];
       const mimeType =
         preferredTypes.find((mt) => MediaRecorder.isTypeSupported(mt)) || "";
 
       const options: MediaRecorderOptions = {};
       if (mimeType) options.mimeType = mimeType;
-      options.audioBitsPerSecond = lowDataMode ? 16000 : 32000;
+      // Adaptive Opus voice bitrate so voice stays crisp yet lightweight on 2G/weak mobile networks
+      options.audioBitsPerSecond = getAdaptiveVoiceBitrate(lowDataMode);
 
       const recorder = new MediaRecorder(stream, options);
 
@@ -1873,14 +2288,18 @@ export function ChatRoom({
       };
 
       recorder.onstop = async () => {
-        stream.getTracks().forEach((track) => track.stop());
+        recordingCleanupRef.current?.();
+        recordingCleanupRef.current = null;
         if (recordTimerRef.current) {
           clearInterval(recordTimerRef.current);
           recordTimerRef.current = null;
         }
-        const capturedTranscript = cancelRecordingRef.current
-          ? (speechCapturerRef.current?.abort(), "")
-          : speechCapturerRef.current?.stopAndGetTranscript() || "";
+        let capturedTranscript = "";
+        if (cancelRecordingRef.current) {
+          speechCapturerRef.current?.abort();
+        } else if (speechCapturerRef.current) {
+          capturedTranscript = await speechCapturerRef.current.stopAndGetTranscript();
+        }
         speechCapturerRef.current = null;
         setRecording(false);
 
@@ -1914,8 +2333,12 @@ export function ChatRoom({
       };
 
       mediaRecorderRef.current = recorder;
-      speechCapturerRef.current = startLiveSpeechCapture(language);
-      recorder.start();
+      // Avoid simultaneous SpeechRecognition mic contention when server speech detection is available.
+      // Only run live browser SpeechRecognition in standalone mode without server speech API.
+      speechCapturerRef.current = isStandaloneNative()
+        ? startLiveSpeechCapture(language)
+        : null;
+      recorder.start(250);
       setRecording(true);
 
       recordTimerRef.current = setInterval(() => {
@@ -1923,11 +2346,28 @@ export function ChatRoom({
         setRecordSeconds(recordSecondsRef.current);
       }, 1000);
     } catch {
+      recordingCleanupRef.current?.();
+      recordingCleanupRef.current = null;
       speechCapturerRef.current?.abort();
       speechCapturerRef.current = null;
       setMicError(t.chatRoom.micDenied);
     }
   };
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+        cancelRecordingRef.current = true;
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      recordingCleanupRef.current?.();
+      recordingCleanupRef.current = null;
+    };
+  }, []);
 
   const stopRecording = () => {
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
@@ -1966,8 +2406,29 @@ export function ChatRoom({
     45
   );
   useBackHandler(mediaModalOpen, () => setMediaModalOpen(false), 50);
-  useBackHandler(addMembersOpen, () => setAddMembersOpen(false), 50);
-  useBackHandler(wallpaperOpen, () => setWallpaperOpen(false), 50);
+  useBackHandler(groupProfileOpen, () => setGroupProfileOpen(false), 48);
+  useBackHandler(Boolean(removeMemberTarget), () => setRemoveMemberTarget(null), 58);
+  useBackHandler(leaveGroupConfirmOpen, () => setLeaveGroupConfirmOpen(false), 58);
+  useBackHandler(deleteGroupConfirmOpen, () => setDeleteGroupConfirmOpen(false), 58);
+  useBackHandler(addMembersOpen, () => setAddMembersOpen(false), 55);
+  useBackHandler(
+    wallpaperOpen,
+    () => {
+      if (pendingWallpaperChoice) {
+        if (pendingWallpaperChoice.kind === "gallery_file") {
+          try {
+            URL.revokeObjectURL(pendingWallpaperChoice.previewUrl);
+          } catch {
+            // Ignore
+          }
+        }
+        setPendingWallpaperChoice(null);
+      } else {
+        setWallpaperOpen(false);
+      }
+    },
+    50
+  );
   useBackHandler(clearConfirmOpen, () => setClearConfirmOpen(false), 50);
   useBackHandler(
     privacyChatModalOpen,
@@ -2261,32 +2722,119 @@ export function ChatRoom({
     }
   };
 
-  const handleChangeWallpaper = async (
+  const clearPendingWallpaperChoice = () => {
+    setPendingWallpaperChoice((prev) => {
+      if (prev?.kind === "gallery_file") {
+        try {
+          URL.revokeObjectURL(prev.previewUrl);
+        } catch {
+          // Ignore
+        }
+      }
+      return null;
+    });
+  };
+
+  const handleSelectWallpaperOption = (
     bg: ChatBackgroundId,
     extraName?: string
   ) => {
-    try {
-      const updated = await authService.updatePreferences(token, {
-        chatBackground: bg,
-        ...(extraName ? { customWallpaperName: extraName } : {}),
-      });
-      onUserUpdated(updated);
-    } catch {
-      // Ignore
-    }
+    setWallpaperError("");
+    clearPendingWallpaperChoice();
+    setPendingWallpaperChoice({ kind: "preset", bg, extraName });
   };
 
-  const handlePickChatGalleryWallpaper = async (file?: File) => {
+  const handlePickChatGalleryWallpaper = (file?: File) => {
     if (!file) return;
     setWallpaperError("");
+    if (
+      !file.type.startsWith("image/") &&
+      !/\.(png|jpe?g|webp|gif|bmp|avif|heic)$/i.test(file.name)
+    ) {
+      setWallpaperError(t.profilePage.sections.customWallpaperError);
+      return;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      setWallpaperError(t.profilePage.sections.customWallpaperError);
+      return;
+    }
+    clearPendingWallpaperChoice();
+    const previewUrl = URL.createObjectURL(file);
+    setPendingWallpaperChoice({ kind: "gallery_file", file, previewUrl });
+  };
+
+  const handleApplyWallpaperWithScope = async (scope: "this_chat" | "all_chats") => {
+    if (!pendingWallpaperChoice || applyingWallpaper) return;
+    setApplyingWallpaper(true);
+    setWallpaperError("");
     try {
-      const saved = await saveCustomWallpaper(file);
-      setCustomWallpaperUrl(saved.url);
-      setCustomWallpaperName(saved.fileName);
-      await handleChangeWallpaper("custom", saved.fileName);
+      const existingByPeer = currentUser.preferences?.chatBackgroundByPeer || {};
+      const existingNamesByPeer = currentUser.preferences?.customWallpaperNameByPeer || {};
+
+      if (pendingWallpaperChoice.kind === "gallery_file") {
+        if (scope === "this_chat") {
+          const saved = await saveCustomWallpaper(pendingWallpaperChoice.file, peer.id);
+          setPeerCustomWallpaperUrl(saved.url);
+          setPeerCustomWallpaperName(saved.fileName);
+          const updated = await authService.updatePreferences(token, {
+            chatBackgroundByPeer: {
+              ...existingByPeer,
+              [peer.id]: "custom",
+            },
+            customWallpaperNameByPeer: {
+              ...existingNamesByPeer,
+              [peer.id]: saved.fileName,
+            },
+          });
+          onUserUpdated(updated);
+        } else {
+          const saved = await saveCustomWallpaper(pendingWallpaperChoice.file);
+          setCustomWallpaperUrl(saved.url);
+          setCustomWallpaperName(saved.fileName);
+          void clearAllPeerCustomWallpapers();
+          const updated = await authService.updatePreferences(token, {
+            chatBackground: "custom",
+            customWallpaperName: saved.fileName,
+            chatBackgroundByPeer: {},
+            customWallpaperNameByPeer: {},
+          });
+          onUserUpdated(updated);
+        }
+      } else {
+        const { bg, extraName } = pendingWallpaperChoice;
+        if (scope === "this_chat") {
+          const nextNamesByPeer = { ...existingNamesByPeer };
+          if (bg === "custom" && extraName) {
+            nextNamesByPeer[peer.id] = extraName;
+          } else {
+            delete nextNamesByPeer[peer.id];
+          }
+          const updated = await authService.updatePreferences(token, {
+            chatBackgroundByPeer: {
+              ...existingByPeer,
+              [peer.id]: bg,
+            },
+            customWallpaperNameByPeer: nextNamesByPeer,
+          });
+          onUserUpdated(updated);
+        } else {
+          void clearAllPeerCustomWallpapers();
+          const updated = await authService.updatePreferences(token, {
+            chatBackground: bg,
+            ...(extraName ? { customWallpaperName: extraName } : {}),
+            chatBackgroundByPeer: {},
+            customWallpaperNameByPeer: {},
+          });
+          onUserUpdated(updated);
+        }
+      }
+
+      clearPendingWallpaperChoice();
       setWallpaperOpen(false);
     } catch {
       setWallpaperError(t.profilePage.sections.customWallpaperError);
+    } finally {
+      setApplyingWallpaper(false);
     }
   };
 
@@ -2303,6 +2851,103 @@ export function ChatRoom({
     }
   };
 
+  const loadGroupDetails = async () => {
+    if (!isGroup) return;
+    setGroupDetailsLoading(true);
+    try {
+      const details = await dbService.getGroupDetails(token, peer.id);
+      if (details) {
+        setGroupDetails(details);
+        if (details.avatar) {
+          setGroupAvatar(details.avatar);
+        }
+      }
+    } catch {
+      // Ignore
+    } finally {
+      setGroupDetailsLoading(false);
+    }
+  };
+
+  const openGroupProfile = () => {
+    if (!isGroup) return;
+    setMenuOpen(false);
+    setGroupProfileOpen(true);
+    void loadGroupDetails();
+  };
+
+  const handleUpdateGroupPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !isGroup) return;
+    setGroupActionLoading(true);
+    try {
+      const compressed = await compressGroupPhotoFile(file);
+      await dbService.updateGroupPhoto(token, peer.id, compressed);
+      setGroupAvatar(compressed);
+      setGroupDetails((prev) => (prev ? { ...prev, avatar: compressed } : prev));
+      showToast(t.chatRoom.groupPhotoUpdated);
+    } catch {
+      setComposerError(t.profilePage.sections.customWallpaperError);
+    } finally {
+      setGroupActionLoading(false);
+    }
+  };
+
+  const handleConfirmRemoveMember = async () => {
+    if (!removeMemberTarget || !isGroup || groupActionLoading) return;
+    setGroupActionLoading(true);
+    try {
+      const res = await dbService.removeGroupMember(
+        token,
+        peer.id,
+        removeMemberTarget.id
+      );
+      if (res.message) onMessageSent(res.message);
+      if (res.group) {
+        setGroupDetails(res.group);
+      } else {
+        await loadGroupDetails();
+      }
+      setRemoveMemberTarget(null);
+      showToast(t.chatRoom.groupMemberRemovedToast);
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setGroupActionLoading(false);
+    }
+  };
+
+  const handleConfirmLeaveGroup = async () => {
+    if (!isGroup || groupActionLoading) return;
+    setGroupActionLoading(true);
+    try {
+      await dbService.leaveGroup(token, peer.id);
+      setLeaveGroupConfirmOpen(false);
+      setGroupProfileOpen(false);
+      onContactDeleted?.(peer.id);
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setGroupActionLoading(false);
+    }
+  };
+
+  const handleConfirmDeleteGroup = async () => {
+    if (!isGroup || groupActionLoading) return;
+    setGroupActionLoading(true);
+    try {
+      await dbService.deleteGroup(token, peer.id);
+      setDeleteGroupConfirmOpen(false);
+      setGroupProfileOpen(false);
+      onContactDeleted?.(peer.id);
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setGroupActionLoading(false);
+    }
+  };
+
   const handleAddMembersSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (selectedMemberIds.length === 0 || addingMembers) return;
@@ -2313,6 +2958,9 @@ export function ChatRoom({
         if (res.message) onMessageSent(res.message);
         setAddMembersOpen(false);
         setSelectedMemberIds([]);
+        if (groupProfileOpen) {
+          void loadGroupDetails();
+        }
       } else {
         const gName =
           newGroupNameDraft.trim() || `${currentUser.name.split(" ")[0]} & ${peer.name.split(" ")[0]}`;
@@ -2388,7 +3036,22 @@ export function ChatRoom({
       label: sendLabelMap[code],
     }));
 
-  const wallpaper = getWallpaperDisplayStyle(chatBackground, customWallpaperUrl);
+  const peerBgOverride = currentUser.preferences?.chatBackgroundByPeer?.[peer.id];
+  const effectiveChatBackground: ChatBackgroundId = peerBgOverride || chatBackground;
+  const effectiveCustomWallpaperUrl =
+    peerBgOverride === "custom"
+      ? peerCustomWallpaperUrl || customWallpaperUrl
+      : customWallpaperUrl;
+  const effectiveCustomWallpaperName =
+    peerBgOverride === "custom"
+      ? currentUser.preferences?.customWallpaperNameByPeer?.[peer.id] ||
+        peerCustomWallpaperName ||
+        customWallpaperName
+      : currentUser.preferences?.customWallpaperName || customWallpaperName;
+  const wallpaper = getWallpaperDisplayStyle(
+    effectiveChatBackground,
+    effectiveCustomWallpaperUrl
+  );
   const fontClass = CHAT_FONT_CLASSES[chatFontSize] || CHAT_FONT_CLASSES.medium;
 
   const autoDeleteLabelText =
@@ -2441,42 +3104,92 @@ export function ChatRoom({
           </button>
 
           {isGroup ? (
-            <div className="w-10 h-10 rounded-full bg-white/20 text-white flex items-center justify-center shrink-0">
-              <Users className="w-5 h-5" />
-            </div>
-          ) : (
-            <Avatar name={peer.name} src={peer.avatar} size="sm" />
-          )}
-
-          <div className="min-w-0 ps-0.5">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <h2 className="font-display font-bold text-[15.5px] text-white truncate">
-                {peer.name}
-              </h2>
-              {isPinned && (
-                <Pin className="w-3.5 h-3.5 text-sky-200 shrink-0" aria-label={t.chatRoom.menuPin} />
-              )}
-              {isPrivacyChat && (
-                <Lock className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-label={t.chatRoom.menuPrivacyChat} />
-              )}
-              {isMuted && (
-                <BellOff
-                  className={`w-3.5 h-3.5 shrink-0 ${isPrivacyChat ? "text-slate-300" : "text-blue-200"}`}
-                  aria-label={t.chatRoom.mutedNotice}
-                />
-              )}
-            </div>
-            <p
-              className={`text-[11.5px] truncate flex items-center gap-1.5 ${
-                isPrivacyChat ? "text-slate-300" : "text-blue-100"
-              }`}
+            <button
+              type="button"
+              onClick={openGroupProfile}
+              aria-label={t.chatRoom.groupInfoTitle}
+              className="flex items-center gap-2.5 min-w-0 text-start rounded-xl py-1 pe-2 hover:bg-white/10 active:bg-white/15 transition-colors"
             >
-              {!isGroup && peer.online && (
-                <span className="w-2 h-2 rounded-full bg-[#2EE660] shrink-0" />
+              {groupAvatar ? (
+                <div className="w-10 h-10 rounded-full overflow-hidden bg-white/20 shrink-0 border border-white/25">
+                  <img
+                    src={groupAvatar}
+                    alt={peer.name}
+                    className="w-full h-full object-cover"
+                  />
+                </div>
+              ) : (
+                <div className="w-10 h-10 rounded-full bg-white/20 text-white flex items-center justify-center shrink-0">
+                  <Users className="w-5 h-5" />
+                </div>
               )}
-              <span className="truncate">{statusText}</span>
-            </p>
-          </div>
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h2 className="font-display font-bold text-[15.5px] text-white truncate">
+                    {peer.name}
+                  </h2>
+                  {isPinned && (
+                    <Pin className="w-3.5 h-3.5 text-sky-200 shrink-0" aria-label={t.chatRoom.menuPin} />
+                  )}
+                  {isPrivacyChat && (
+                    <Lock className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-label={t.chatRoom.menuPrivacyChat} />
+                  )}
+                  {isMuted && (
+                    <BellOff
+                      className={`w-3.5 h-3.5 shrink-0 ${isPrivacyChat ? "text-slate-300" : "text-blue-200"}`}
+                      aria-label={t.chatRoom.mutedNotice}
+                    />
+                  )}
+                </div>
+                <p
+                  className={`text-[11.5px] truncate flex items-center gap-1.5 ${
+                    isPrivacyChat ? "text-slate-300" : "text-blue-100"
+                  }`}
+                >
+                  <span className="truncate">
+                    {groupDetails
+                      ? `${groupDetails.memberIds.length} ${t.chats.membersCountLabel}`
+                      : statusText}
+                  </span>
+                </p>
+              </div>
+            </button>
+          ) : (
+            <>
+              <Avatar name={peer.name} src={peer.avatar} size="sm" />
+
+              <div className="min-w-0 ps-0.5">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <h2 className="font-display font-bold text-[15.5px] text-white truncate">
+                    {peer.name}
+                  </h2>
+                  {isPinned && (
+                    <Pin className="w-3.5 h-3.5 text-sky-200 shrink-0" aria-label={t.chatRoom.menuPin} />
+                  )}
+                  {isPrivacyChat && (
+                    <Lock className="w-3.5 h-3.5 text-emerald-300 shrink-0" aria-label={t.chatRoom.menuPrivacyChat} />
+                  )}
+                  {isMuted && (
+                    <BellOff
+                      className={`w-3.5 h-3.5 shrink-0 ${isPrivacyChat ? "text-slate-300" : "text-blue-200"}`}
+                      aria-label={t.chatRoom.mutedNotice}
+                    />
+                  )}
+                </div>
+                <p
+                  className={`text-[11.5px] truncate flex items-center gap-1.5 ${
+                    isPrivacyChat ? "text-slate-300" : "text-blue-100"
+                  }`}
+                >
+                  {peer.online && (
+                    <span className="w-2 h-2 rounded-full bg-[#2EE660] shrink-0" />
+                  )}
+                  <span className="truncate">{statusText}</span>
+                </p>
+              </div>
+            </>
+          )}
         </div>
 
         {/* Right Header Icons: Video Call -> Audio Call -> 3 Dots */}
@@ -2525,6 +3238,19 @@ export function ChatRoom({
                   : "bg-white text-slate-900 border-slate-200/80"
               }`}
             >
+              {isGroup && (
+                <button
+                  type="button"
+                  onClick={openGroupProfile}
+                  className={`w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 text-start ${
+                    isPrivacyChat ? "hover:bg-slate-700/50" : "hover:bg-slate-50"
+                  }`}
+                >
+                  <Users className={`w-4 h-4 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
+                  <span>{t.chatRoom.groupInfoTitle}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -3076,6 +3802,7 @@ export function ChatRoom({
                         ))}
                     </div>
                   </div>
+                  {renderMessageReactions(msg, isMine)}
 
                   {/* Audio-Only Voice Translation Pill (No Transcript or Text Below Voice) */}
                   <div className={`mt-1.5 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`}>
@@ -3731,6 +4458,7 @@ export function ChatRoom({
                   </div>
                 )}
               </div>
+              {renderMessageReactions(msg, isMine)}
               </div>
             </div>
           );
@@ -4004,7 +4732,7 @@ export function ChatRoom({
                       pendingVoice.base64,
                       pendingVoice.mimeType,
                       pendingVoice.durationSec,
-                      ""
+                      pendingVoice.transcript || ""
                     )
                   }
                   aria-label={t.chatRoom.send}
@@ -4122,27 +4850,36 @@ export function ChatRoom({
                   rows={1}
                   defaultValue={draft}
                   onFocus={() => {
+                    setComposerFocused(true);
                     if (trayMode === "attachments") setTrayMode("none");
+                  }}
+                  onBlur={() => {
+                    setComposerFocused(false);
+                    if (textareaRef.current) {
+                      syncDraftFromEl(textareaRef.current, {
+                        allowEmptyDuringComposition: !isComposingRef.current,
+                      });
+                    }
                   }}
                   onInput={(e) => syncDraftFromEl(e.currentTarget)}
                   onChange={(e) => syncDraftFromEl(e.currentTarget)}
-                  onCompositionStart={(e) => syncDraftFromEl(e.currentTarget)}
-                  onCompositionUpdate={(e) => {
-                    const target = e.currentTarget;
-                    const data = e.data;
-                    syncDraftFromEl(target, data);
-                    requestAnimationFrame(() => {
-                      if (textareaRef.current) {
-                        syncDraftFromEl(textareaRef.current, data);
+                  onKeyUp={(e) => {
+                    if (e.key === "Backspace" || e.key === "Delete") {
+                      if (!e.currentTarget.value) {
+                        composingTextRef.current = "";
                       }
-                    });
+                      syncDraftFromEl(e.currentTarget, {
+                        allowEmptyDuringComposition: true,
+                      });
+                    } else if (e.currentTarget.value.length > 0) {
+                      syncDraftFromEl(e.currentTarget);
+                    }
                   }}
-                  onCompositionEnd={(e) => syncDraftFromEl(e.currentTarget)}
-                  onKeyUp={(e) => syncDraftFromEl(e.currentTarget)}
                   onKeyDown={(e) => {
                     if (
                       e.key === "Enter" &&
                       !e.shiftKey &&
+                      !isComposingRef.current &&
                       typeof window !== "undefined" &&
                       window.matchMedia("(pointer: fine)").matches
                     ) {
@@ -4160,7 +4897,13 @@ export function ChatRoom({
                   <button
                     type="button"
                     disabled={translatingSend}
-                    onClick={() => setSendMenuOpen((v) => !v)}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (textareaRef.current?.value) {
+                        syncDraftFromEl(textareaRef.current);
+                      }
+                      setSendMenuOpen((v) => !v);
+                    }}
                     aria-label={t.chatRoom.translate}
                     className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                       sendMenuOpen
@@ -4693,7 +5436,7 @@ export function ChatRoom({
 
       {/* Add Members Modal */}
       {addMembersOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
+        <div className="fixed inset-0 z-[60] bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
           <form
             onSubmit={handleAddMembersSubmit}
             className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[82vh] flex flex-col"
@@ -4723,7 +5466,9 @@ export function ChatRoom({
             )}
 
             <div className="flex-1 overflow-y-auto sur-scroll divide-y divide-slate-100">
-              {directContacts.map((u) => {
+              {directContacts
+                .filter((u) => !(isGroup && groupDetails?.memberIds.includes(u.id)))
+                .map((u) => {
                 const checked = selectedMemberIds.includes(u.id);
                 return (
                   <button
@@ -4776,15 +5521,41 @@ export function ChatRoom({
 
       {/* Wallpaper Picker Modal */}
       {wallpaperOpen && (
-        <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3.5 max-h-[85vh] overflow-y-auto sur-scroll">
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => {
+            clearPendingWallpaperChoice();
+            setWallpaperOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 space-y-3.5 max-h-[85vh] overflow-y-auto sur-scroll pb-safe"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-base text-slate-900">
-                {t.chatRoom.wallpaperTitle}
-              </h3>
+              <div className="flex items-center gap-2 min-w-0">
+                {pendingWallpaperChoice && (
+                  <button
+                    type="button"
+                    onClick={clearPendingWallpaperChoice}
+                    className="p-1.5 -ms-1 rounded-full hover:bg-slate-100 text-slate-600"
+                    aria-label={t.profilePage.sections.backLabel}
+                  >
+                    <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+                  </button>
+                )}
+                <h3 className="font-display font-bold text-base text-slate-900 truncate">
+                  {pendingWallpaperChoice
+                    ? t.chatRoom.wallpaperScopeTitle
+                    : t.chatRoom.wallpaperTitle}
+                </h3>
+              </div>
               <button
                 type="button"
-                onClick={() => setWallpaperOpen(false)}
+                onClick={() => {
+                  clearPendingWallpaperChoice();
+                  setWallpaperOpen(false);
+                }}
                 className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500"
               >
                 <X className="w-5 h-5" />
@@ -4799,218 +5570,660 @@ export function ChatRoom({
               onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = "";
-                void handlePickChatGalleryWallpaper(file);
+                handlePickChatGalleryWallpaper(file);
               }}
             />
 
-            {(() => {
-              const s = t.profilePage.sections;
-              const bgLabelMap: Partial<Record<ChatBackgroundId, string>> = {
-                default: s.bgDefault,
-                soft_blue: s.bgSoftBlue,
-                cool_gray: s.bgCoolGray,
-                mint_tint: s.bgMintTint,
-                warm_sand: s.bgWarmSand,
-                soft_lavender: s.bgSoftLavender,
-                solid_blue: s.bgSolidBlue,
-                solid_teal: s.bgSolidTeal,
-                solid_plum: s.bgSolidPlum,
-                solid_slate: s.bgSolidSlate,
-                floral_blossom: s.bgFloralBlossom,
-                floral_botanical: s.bgFloralBotanical,
-                floral_lavender: s.bgFloralLavender,
-                floral_rose: s.bgFloralRose,
-              };
+            {pendingWallpaperChoice ? (
+              (() => {
+                const previewStyle =
+                  pendingWallpaperChoice.kind === "gallery_file"
+                    ? getWallpaperDisplayStyle("custom", pendingWallpaperChoice.previewUrl)
+                    : getWallpaperDisplayStyle(
+                        pendingWallpaperChoice.bg,
+                        effectiveCustomWallpaperUrl || customWallpaperUrl
+                      );
 
-              return (
-                <div className="space-y-3">
-                  {/* Soft / Pastel Colors (4) */}
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      {s.wallpaperSoftGroup}
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {SOFT_WALLPAPERS.map((wp) => {
-                        const active = chatBackground === wp.id;
-                        return (
-                          <button
-                            key={wp.id}
-                            type="button"
-                            onClick={() => {
-                              void handleChangeWallpaper(wp.id);
-                              setWallpaperOpen(false);
-                            }}
-                            className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
-                              active
-                                ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
-                                : "border-slate-200 hover:bg-slate-50"
-                            }`}
-                          >
-                            <div
-                              className="w-full h-7 rounded-lg border border-slate-200/80 flex items-center justify-center"
-                              style={{ backgroundColor: wp.color }}
-                            >
-                              {active && <Check className="w-3.5 h-3.5 text-[#167BE0]" />}
-                            </div>
-                            <div className="text-[10.5px] font-medium text-slate-800 truncate">
-                              {bgLabelMap[wp.id] || wp.id}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Solid Colors (4) */}
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      {s.wallpaperSolidGroup}
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {SOLID_WALLPAPERS.map((wp) => {
-                        const active = chatBackground === wp.id;
-                        return (
-                          <button
-                            key={wp.id}
-                            type="button"
-                            onClick={() => {
-                              void handleChangeWallpaper(wp.id);
-                              setWallpaperOpen(false);
-                            }}
-                            className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
-                              active
-                                ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
-                                : "border-slate-200 hover:bg-slate-50"
-                            }`}
-                          >
-                            <div
-                              className="w-full h-7 rounded-lg border border-slate-200/50 flex items-center justify-center"
-                              style={{ backgroundColor: wp.color }}
-                            >
-                              {active && <Check className="w-3.5 h-3.5 text-white" />}
-                            </div>
-                            <div className="text-[10.5px] font-medium text-slate-800 truncate">
-                              {bgLabelMap[wp.id] || wp.id}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Floral Backgrounds (4) */}
-                  <div className="space-y-1">
-                    <div className="text-[11px] font-semibold text-slate-500">
-                      {s.wallpaperFloralGroup}
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5">
-                      {FLORAL_WALLPAPERS.map((wp) => {
-                        const active = chatBackground === wp.id;
-                        return (
-                          <button
-                            key={wp.id}
-                            type="button"
-                            onClick={() => {
-                              void handleChangeWallpaper(wp.id);
-                              setWallpaperOpen(false);
-                            }}
-                            className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
-                              active
-                                ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
-                                : "border-slate-200 hover:bg-slate-50"
-                            }`}
-                          >
-                            <div
-                              className="w-full h-10 rounded-lg border border-slate-200/80 bg-cover bg-center flex items-center justify-center"
-                              style={{
-                                backgroundColor: wp.color,
-                                backgroundImage: wp.imageUrl
-                                  ? `url("${wp.imageUrl}")`
-                                  : undefined,
-                              }}
-                            >
-                              {active && (
-                                <span className="w-4 h-4 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-xs">
-                                  <Check className="w-2.5 h-2.5" />
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10.5px] font-medium text-slate-800 truncate">
-                              {bgLabelMap[wp.id] || wp.id}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Custom Photo from Phone Gallery */}
-                  <div className="pt-1 space-y-1.5">
-                    {customWallpaperUrl ? (
-                      <div
-                        className={`p-1.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
-                          chatBackground === "custom"
-                            ? "border-[#167BE0] bg-blue-50/40"
-                            : "border-slate-200/80 bg-slate-50/70"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void handleChangeWallpaper(
-                              "custom",
-                              customWallpaperName ||
-                                currentUser.preferences?.customWallpaperName ||
-                                s.customWallpaperLabel
-                            );
-                            setWallpaperOpen(false);
-                          }}
-                          className="flex-1 min-w-0 flex items-center gap-2.5 text-start"
-                        >
-                          <img
-                            src={customWallpaperUrl}
-                            alt={s.customWallpaperLabel}
-                            className="w-9 h-9 rounded-lg object-cover border border-slate-200/80 shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                              <span className="truncate">{s.customWallpaperLabel}</span>
-                              {chatBackground === "custom" && (
-                                <Check className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
-                              )}
-                            </div>
-                            <div className="text-[10.5px] text-slate-500 truncate">
-                              {currentUser.preferences?.customWallpaperName ||
-                                customWallpaperName ||
-                                s.customWallpaperLabel}
-                            </div>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => chatWallpaperInputRef.current?.click()}
-                          className="min-h-[32px] px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[#167BE0] text-[11px] font-semibold shrink-0 transition-colors"
-                        >
-                          {s.changeWallpaperFromGallery}
-                        </button>
+                return (
+                  <div className="space-y-3">
+                    {/* Compact visual preview of chosen wallpaper */}
+                    <div
+                      className={`relative w-full h-24 rounded-2xl border border-slate-200/90 overflow-hidden flex items-end justify-between px-3 py-2 ${previewStyle.extraClass}`}
+                      style={previewStyle.style}
+                    >
+                      {previewStyle.hasCustomPhoto && (
+                        <div className="absolute inset-0 bg-slate-950/15 pointer-events-none" />
+                      )}
+                      <div className="relative z-10 px-2.5 py-1 rounded-xl rounded-es-xs bg-white/95 text-[11px] font-medium text-slate-800 shadow-xs max-w-[60%] truncate">
+                        {peer.name}
                       </div>
-                    ) : (
+                      <div className="relative z-10 px-2.5 py-1 rounded-xl rounded-ee-xs bg-[#DCEBFF] text-[11px] font-medium text-slate-900 shadow-xs">
+                        SUR
+                      </div>
+                    </div>
+
+                    {/* Two Scope Options: Only This Chat vs All Chats (Whole Phone) */}
+                    <div className="space-y-2">
                       <button
                         type="button"
-                        onClick={() => chatWallpaperInputRef.current?.click()}
-                        className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-[#167BE0] text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                        disabled={applyingWallpaper}
+                        onClick={() => void handleApplyWallpaperWithScope("this_chat")}
+                        className="w-full p-3.5 rounded-2xl border border-[#167BE0]/30 bg-blue-50/45 hover:bg-blue-50 active:scale-[0.99] text-start flex items-center justify-between gap-3 transition-all disabled:opacity-60"
                       >
-                        <ImageIcon className="w-4 h-4 shrink-0" />
-                        <span>{s.chooseWallpaperFromGallery}</span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900">
+                            {t.chatRoom.wallpaperOnlyThisChat}
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5">
+                            {t.chatRoom.wallpaperOnlyThisChatSub}
+                          </div>
+                        </div>
+                        <span className="w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0">
+                          {applyingWallpaper ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Check className="w-4 h-4" />
+                          )}
+                        </span>
                       </button>
-                    )}
+
+                      <button
+                        type="button"
+                        disabled={applyingWallpaper}
+                        onClick={() => void handleApplyWallpaperWithScope("all_chats")}
+                        className="w-full p-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 active:scale-[0.99] text-start flex items-center justify-between gap-3 transition-all disabled:opacity-60"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900">
+                            {t.chatRoom.wallpaperAllChats}
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5">
+                            {t.chatRoom.wallpaperAllChatsSub}
+                          </div>
+                        </div>
+                        <span className="w-8 h-8 rounded-full bg-slate-100 text-[#167BE0] flex items-center justify-center shrink-0">
+                          {applyingWallpaper ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Users className="w-4 h-4" />
+                          )}
+                        </span>
+                      </button>
+                    </div>
+
                     {wallpaperError && (
                       <p className="text-[11px] text-rose-600 px-1">{wallpaperError}</p>
                     )}
                   </div>
+                );
+              })()
+            ) : (
+              (() => {
+                const s = t.profilePage.sections;
+                const bgLabelMap: Partial<Record<ChatBackgroundId, string>> = {
+                  default: s.bgDefault,
+                  soft_blue: s.bgSoftBlue,
+                  cool_gray: s.bgCoolGray,
+                  mint_tint: s.bgMintTint,
+                  warm_sand: s.bgWarmSand,
+                  soft_lavender: s.bgSoftLavender,
+                  solid_blue: s.bgSolidBlue,
+                  solid_teal: s.bgSolidTeal,
+                  solid_plum: s.bgSolidPlum,
+                  solid_slate: s.bgSolidSlate,
+                  floral_blossom: s.bgFloralBlossom,
+                  floral_botanical: s.bgFloralBotanical,
+                  floral_lavender: s.bgFloralLavender,
+                  floral_rose: s.bgFloralRose,
+                };
+                const previewCustomUrl = effectiveCustomWallpaperUrl || customWallpaperUrl;
+
+                return (
+                  <div className="space-y-3">
+                    {/* Soft / Pastel Colors (4) */}
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-500">
+                        {s.wallpaperSoftGroup}
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {SOFT_WALLPAPERS.map((wp) => {
+                          const active = effectiveChatBackground === wp.id;
+                          return (
+                            <button
+                              key={wp.id}
+                              type="button"
+                              onClick={() => handleSelectWallpaperOption(wp.id)}
+                              className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
+                                active
+                                  ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
+                                  : "border-slate-200 hover:bg-slate-50"
+                              }`}
+                            >
+                              <div
+                                className="w-full h-7 rounded-lg border border-slate-200/80 flex items-center justify-center"
+                                style={{ backgroundColor: wp.color }}
+                              >
+                                {active && <Check className="w-3.5 h-3.5 text-[#167BE0]" />}
+                              </div>
+                              <div className="text-[10.5px] font-medium text-slate-800 truncate">
+                                {bgLabelMap[wp.id] || wp.id}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Solid Colors (4) */}
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-500">
+                        {s.wallpaperSolidGroup}
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {SOLID_WALLPAPERS.map((wp) => {
+                          const active = effectiveChatBackground === wp.id;
+                          return (
+                            <button
+                              key={wp.id}
+                              type="button"
+                              onClick={() => handleSelectWallpaperOption(wp.id)}
+                              className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
+                                active
+                                  ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
+                                  : "border-slate-200 hover:bg-slate-50"
+                              }`}
+                            >
+                              <div
+                                className="w-full h-7 rounded-lg border border-slate-200/50 flex items-center justify-center"
+                                style={{ backgroundColor: wp.color }}
+                              >
+                                {active && <Check className="w-3.5 h-3.5 text-white" />}
+                              </div>
+                              <div className="text-[10.5px] font-medium text-slate-800 truncate">
+                                {bgLabelMap[wp.id] || wp.id}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Floral Backgrounds (4) */}
+                    <div className="space-y-1">
+                      <div className="text-[11px] font-semibold text-slate-500">
+                        {s.wallpaperFloralGroup}
+                      </div>
+                      <div className="grid grid-cols-4 gap-1.5">
+                        {FLORAL_WALLPAPERS.map((wp) => {
+                          const active = effectiveChatBackground === wp.id;
+                          return (
+                            <button
+                              key={wp.id}
+                              type="button"
+                              onClick={() => handleSelectWallpaperOption(wp.id)}
+                              className={`p-1.5 rounded-xl border text-center space-y-1 transition-all ${
+                                active
+                                  ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
+                                  : "border-slate-200 hover:bg-slate-50"
+                              }`}
+                            >
+                              <div
+                                className="w-full h-10 rounded-lg border border-slate-200/80 bg-cover bg-center flex items-center justify-center"
+                                style={{
+                                  backgroundColor: wp.color,
+                                  backgroundImage: wp.imageUrl
+                                    ? `url("${wp.imageUrl}")`
+                                    : undefined,
+                                }}
+                              >
+                                {active && (
+                                  <span className="w-4 h-4 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-xs">
+                                    <Check className="w-2.5 h-2.5" />
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10.5px] font-medium text-slate-800 truncate">
+                                {bgLabelMap[wp.id] || wp.id}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Custom Photo from Phone Gallery */}
+                    <div className="pt-1 space-y-1.5">
+                      {previewCustomUrl ? (
+                        <div
+                          className={`p-1.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+                            effectiveChatBackground === "custom"
+                              ? "border-[#167BE0] bg-blue-50/40"
+                              : "border-slate-200/80 bg-slate-50/70"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleSelectWallpaperOption(
+                                "custom",
+                                effectiveCustomWallpaperName || s.customWallpaperLabel
+                              )
+                            }
+                            className="flex-1 min-w-0 flex items-center gap-2.5 text-start"
+                          >
+                            <img
+                              src={previewCustomUrl}
+                              alt={s.customWallpaperLabel}
+                              className="w-9 h-9 rounded-lg object-cover border border-slate-200/80 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                                <span className="truncate">{s.customWallpaperLabel}</span>
+                                {effectiveChatBackground === "custom" && (
+                                  <Check className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
+                                )}
+                              </div>
+                              <div className="text-[10.5px] text-slate-500 truncate">
+                                {effectiveCustomWallpaperName || s.customWallpaperLabel}
+                              </div>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => chatWallpaperInputRef.current?.click()}
+                            className="min-h-[32px] px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[#167BE0] text-[11px] font-semibold shrink-0 transition-colors"
+                          >
+                            {s.changeWallpaperFromGallery}
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => chatWallpaperInputRef.current?.click()}
+                          className="w-full min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-[#167BE0] text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                        >
+                          <ImageIcon className="w-4 h-4 shrink-0" />
+                          <span>{s.chooseWallpaperFromGallery}</span>
+                        </button>
+                      )}
+                      {wallpaperError && (
+                        <p className="text-[11px] text-rose-600 px-1">{wallpaperError}</p>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Group Profile & Info Screen (Members, Photo, Silence, Remove, Leave, Delete) */}
+      {isGroup && groupProfileOpen && (
+        <div className="fixed inset-0 z-50 bg-[#F5F7FB] flex flex-col">
+          <header className="h-[58px] px-3 bg-[#167BE0] text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setGroupProfileOpen(false)}
+                aria-label={t.profilePage.sections.backLabel}
+                className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/15 flex items-center justify-center shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
+              </button>
+              <h3 className="font-display font-bold text-[16.5px] truncate">
+                {t.chatRoom.groupInfoTitle}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGroupProfileOpen(false)}
+              aria-label={t.profilePage.sections.closeLabel}
+              className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/15 flex items-center justify-center shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </header>
+
+          <input
+            ref={groupPhotoInputRef}
+            type="file"
+            accept="image/*"
+            onChange={handleUpdateGroupPhoto}
+            className="hidden"
+          />
+
+          <div className="flex-1 overflow-y-auto sur-scroll pb-safe">
+            <div className="max-w-lg mx-auto p-4 space-y-4">
+              {/* Group Identity Card: Photo + Name + Meta */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs flex flex-col items-center text-center space-y-3">
+                <div className="relative">
+                  <button
+                    type="button"
+                    disabled={groupActionLoading}
+                    onClick={() => groupPhotoInputRef.current?.click()}
+                    aria-label={t.chatRoom.groupChangePhoto}
+                    className="w-24 h-24 rounded-full bg-[#167BE0] text-white overflow-hidden flex items-center justify-center shadow-md border-4 border-blue-50 active:scale-95 transition-transform"
+                  >
+                    {groupAvatar ? (
+                      <img
+                        src={groupAvatar}
+                        alt={groupDetails?.name || peer.name}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Users className="w-10 h-10" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={groupActionLoading}
+                    onClick={() => groupPhotoInputRef.current?.click()}
+                    aria-label={t.chatRoom.groupChangePhoto}
+                    className="absolute bottom-0 end-0 w-8 h-8 rounded-full bg-[#167BE0] text-white border-2 border-white shadow-sm flex items-center justify-center hover:bg-[#1268C4]"
+                  >
+                    <Camera className="w-4 h-4" />
+                  </button>
                 </div>
-              );
-            })()}
+
+                <div className="space-y-1">
+                  <h2 className="font-display font-bold text-xl text-slate-900">
+                    {groupDetails?.name || peer.name}
+                  </h2>
+                  <p className="text-xs font-medium text-slate-500">
+                    {(groupDetails?.memberIds.length ?? 1)} {t.chats.membersCountLabel}
+                    {(groupDetails?.createdAt || peer.createdAt) ? (
+                      <>
+                        {" · "}
+                        {t.chatRoom.groupCreatedOn}{" "}
+                        {new Date(groupDetails?.createdAt || peer.createdAt).toLocaleDateString(
+                          locale,
+                          { day: "numeric", month: "short", year: "numeric" }
+                        )}
+                      </>
+                    ) : null}
+                  </p>
+                </div>
+              </div>
+
+              {/* Quick Settings: Silence / Mute + Add Members */}
+              <div className="bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => void toggleMuteConversation()}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                        isMuted
+                          ? "bg-[#167BE0] text-white"
+                          : "bg-blue-50 text-[#167BE0]"
+                      }`}
+                    >
+                      {isMuted ? <BellOff className="w-5 h-5" /> : <Bell className="w-5 h-5" />}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-slate-900">
+                        {t.chatRoom.groupSilenceToggle}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {t.chatRoom.groupSilenceDesc}
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 flex items-center ${
+                      isMuted ? "bg-[#167BE0] justify-end" : "bg-slate-200 justify-start"
+                    }`}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow-xs block" />
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedMemberIds([]);
+                    setAddMembersOpen(true);
+                  }}
+                  className="w-full px-4 py-3.5 flex items-center gap-3 text-start hover:bg-slate-50 transition-colors"
+                >
+                  <span className="w-10 h-10 rounded-full bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0">
+                    <UserPlus className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-semibold text-slate-900">
+                    {t.chatRoom.addMembersTitle}
+                  </span>
+                </button>
+              </div>
+
+              {/* Group Members List + Remove Member */}
+              <div className="bg-white rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs">
+                <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-500 uppercase tracking-wide">
+                    {t.chatRoom.groupMembersTitle}
+                  </span>
+                  <span className="text-xs font-bold text-[#167BE0] tabular-nums">
+                    {groupDetails?.members.length ?? groupDetails?.memberIds.length ?? 0}
+                  </span>
+                </div>
+
+                {groupDetailsLoading && !groupDetails ? (
+                  <div className="p-6 flex items-center justify-center text-slate-400">
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {(groupDetails?.members || [currentUser]).map((member) => {
+                      const isSelf = member.id === currentUser.id;
+                      const isCreator = Boolean(
+                        groupDetails?.createdBy && member.id === groupDetails.createdBy
+                      );
+                      const canRemoveThisMember =
+                        !isSelf &&
+                        (!groupDetails?.createdBy ||
+                          groupDetails.createdBy === currentUser.id);
+                      return (
+                        <div
+                          key={member.id}
+                          className="px-4 py-3 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <Avatar
+                              name={member.name}
+                              src={member.avatar}
+                              size="sm"
+                              online={member.online}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-sm font-semibold text-slate-900 truncate">
+                                  {member.name}
+                                </span>
+                                {isSelf && (
+                                  <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600">
+                                    {t.chatRoom.groupYouBadge}
+                                  </span>
+                                )}
+                                {isCreator && (
+                                  <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded-md bg-blue-50 text-[#167BE0]">
+                                    {t.chatRoom.groupAdminBadge}
+                                  </span>
+                                )}
+                              </div>
+                              {member.phone && (
+                                <div
+                                  className="text-xs text-slate-500 tabular-nums ltr-isolate truncate"
+                                  dir="ltr"
+                                >
+                                  {member.phone}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          {canRemoveThisMember && (
+                            <button
+                              type="button"
+                              disabled={groupActionLoading}
+                              onClick={() => setRemoveMemberTarget(member)}
+                              className="min-h-[34px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors disabled:opacity-50"
+                            >
+                              <UserMinus className="w-3.5 h-3.5" />
+                              <span>{t.chatRoom.groupRemoveMember}</span>
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Danger Zone: Leave Group & Delete Entire Group */}
+              <div className="bg-white rounded-3xl border border-slate-200/80 divide-y divide-slate-100 overflow-hidden shadow-xs">
+                <button
+                  type="button"
+                  disabled={groupActionLoading}
+                  onClick={() => setLeaveGroupConfirmOpen(true)}
+                  className="w-full px-4 py-3.5 flex items-center gap-3 text-start text-amber-700 hover:bg-amber-50/70 transition-colors disabled:opacity-50"
+                >
+                  <span className="w-10 h-10 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                    <LogOut className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-semibold">{t.chatRoom.groupLeaveAction}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={groupActionLoading}
+                  onClick={() => setDeleteGroupConfirmOpen(true)}
+                  className="w-full px-4 py-3.5 flex items-center gap-3 text-start text-rose-600 hover:bg-rose-50/70 transition-colors disabled:opacity-50"
+                >
+                  <span className="w-10 h-10 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-5 h-5" />
+                  </span>
+                  <span className="text-sm font-semibold">{t.chatRoom.groupDeleteAction}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Remove Group Member Confirmation */}
+      {removeMemberTarget && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-5"
+          onClick={() => setRemoveMemberTarget(null)}
+        >
+          <div
+            className="w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <UserMinus className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <p className="font-display font-bold text-base text-slate-900">
+                {removeMemberTarget.name}
+              </p>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                {t.chatRoom.groupRemoveConfirm}
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setRemoveMemberTarget(null)}
+                className="min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold"
+              >
+                {t.profilePage.sections.cancelLabel}
+              </button>
+              <button
+                type="button"
+                disabled={groupActionLoading}
+                onClick={() => void handleConfirmRemoveMember()}
+                className="min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold disabled:opacity-60"
+              >
+                {t.chatRoom.groupRemoveMember}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Leave Group Confirmation */}
+      {leaveGroupConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-5"
+          onClick={() => setLeaveGroupConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+              <LogOut className="w-6 h-6" />
+            </div>
+            <p className="font-display font-bold text-base text-slate-900">
+              {t.chatRoom.groupLeaveConfirm}
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setLeaveGroupConfirmOpen(false)}
+                className="min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold"
+              >
+                {t.profilePage.sections.cancelLabel}
+              </button>
+              <button
+                type="button"
+                disabled={groupActionLoading}
+                onClick={() => void handleConfirmLeaveGroup()}
+                className="min-h-[42px] rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold disabled:opacity-60"
+              >
+                {t.chatRoom.groupLeaveAction}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Entire Group Confirmation */}
+      {deleteGroupConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/45 flex items-center justify-center p-5"
+          onClick={() => setDeleteGroupConfirmOpen(false)}
+        >
+          <div
+            className="w-full max-w-xs bg-white rounded-3xl p-5 text-center space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-6 h-6" />
+            </div>
+            <p className="font-display font-bold text-base text-slate-900">
+              {t.chatRoom.groupDeleteConfirm}
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDeleteGroupConfirmOpen(false)}
+                className="min-h-[42px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-semibold"
+              >
+                {t.profilePage.sections.cancelLabel}
+              </button>
+              <button
+                type="button"
+                disabled={groupActionLoading}
+                onClick={() => void handleConfirmDeleteGroup()}
+                className="min-h-[42px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold disabled:opacity-60"
+              >
+                {t.chatRoom.deleteContactConfirmBtn}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -5639,8 +6852,79 @@ export function ChatRoom({
             className="w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-4 space-y-2 pb-safe shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-2 py-1.5 rounded-xl bg-slate-50 text-xs text-slate-600 truncate">
-              {buildReplySnippet(contextMenuMsg)}
+            {/* Emoji Reaction Bar (replaces redundant preview snippet) */}
+            <div className="rounded-2xl bg-slate-50 px-2 py-2 space-y-2">
+              <div className="flex items-center justify-between gap-1">
+                {QUICK_REACTION_EMOJIS.map((emoji) => {
+                  const currentEmoji =
+                    messageReactions[contextMenuMsg.id]?.[currentUser.id] ??
+                    contextMenuMsg.reactions?.[currentUser.id];
+                  const selected = currentEmoji === emoji;
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      aria-label={emoji}
+                      onClick={() => {
+                        handleToggleMessageReaction(contextMenuMsg.id, emoji);
+                        setContextMenuMsg(null);
+                      }}
+                      className={`w-10 h-10 rounded-full flex items-center justify-center text-[22px] leading-none transition-all active:scale-125 ${
+                        selected
+                          ? "bg-[#167BE0]/12 ring-2 ring-[#167BE0] scale-105"
+                          : "hover:bg-slate-200/70"
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  aria-label="+"
+                  onClick={() => setReactionPickerExpanded((prev) => !prev)}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                    reactionPickerExpanded
+                      ? "bg-[#167BE0] text-white"
+                      : "bg-slate-200/80 text-slate-600 hover:bg-slate-300/80"
+                  }`}
+                >
+                  {reactionPickerExpanded ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <Plus className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+
+              {reactionPickerExpanded && (
+                <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-slate-200/70">
+                  {EXTRA_REACTION_EMOJIS.map((emoji) => {
+                    const currentEmoji =
+                      messageReactions[contextMenuMsg.id]?.[currentUser.id] ??
+                      contextMenuMsg.reactions?.[currentUser.id];
+                    const selected = currentEmoji === emoji;
+                    return (
+                      <button
+                        key={emoji}
+                        type="button"
+                        aria-label={emoji}
+                        onClick={() => {
+                          handleToggleMessageReaction(contextMenuMsg.id, emoji);
+                          setContextMenuMsg(null);
+                        }}
+                        className={`w-9 h-9 rounded-full flex items-center justify-center text-[20px] leading-none transition-all active:scale-125 ${
+                          selected
+                            ? "bg-[#167BE0]/12 ring-2 ring-[#167BE0] scale-105"
+                            : "hover:bg-slate-200/70"
+                        }`}
+                      >
+                        {emoji}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {contextMenuMsg.viewOnce ? (
