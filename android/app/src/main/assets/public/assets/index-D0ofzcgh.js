@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CtYodMrx.js","assets/music-CM9E0i_s.js","assets/share-2-BOSEBG64.js","assets/mediaCompress-CBm17Nj2.js","assets/volume-2-BkVtiMHq.js","assets/SearchContactsTab-DZEkuCB8.js","assets/user-plus-DN2HONJk.js","assets/ChatRoom-A3Ga3Oub.js","assets/copy-AFFWxf64.js","assets/wallpaperPresets-D3pRiw65.js","assets/shield-alert-BzQTrVEi.js","assets/sparkles-Cr9v4or6.js","assets/PlusActionSheet-tIcB--rQ.js","assets/VoiceCallModal-CGPFBRo9.js","assets/smartphone-CeeaZ2T0.js","assets/ProfileModal-DuDGwL3e.js","assets/AppLockScreen-_LzXUumY.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CqF9cco4.js","assets/music-Djmvx4jt.js","assets/share-2-DrbJf-aK.js","assets/mediaCompress-BG6l1kDm.js","assets/volume-2-C6JJkzCS.js","assets/SearchContactsTab-C8D1y11X.js","assets/user-plus-Cr4Nke0c.js","assets/ChatRoom-CJOqPqN4.js","assets/copy-BCNMbqXR.js","assets/wallpaperPresets-DUSbwTeC.js","assets/shield-alert-CIA4dzL7.js","assets/sparkles-DSHUO-2M.js","assets/PlusActionSheet-qSDySzoo.js","assets/VoiceCallModal-C1dau3xr.js","assets/smartphone-yy4oznY0.js","assets/ProfileModal-pCKYN8oX.js","assets/AppLockScreen-BODLJzLE.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -60340,7 +60340,7 @@ var LocalSurStore = class {
 				const convId = getConversationId$1(me.id, peerId);
 				const cutoff = now - durMs;
 				const before = data.messages.length;
-				data.messages = data.messages.filter((m) => !(m.conversationId === convId && m.createdAt <= cutoff));
+				data.messages = data.messages.filter((m) => !(m.conversationId === convId && Boolean(m.isPrivate) && m.createdAt <= cutoff));
 				if (data.messages.length !== before) purgedAny = true;
 			}
 		}
@@ -60824,7 +60824,7 @@ var LocalSurStore = class {
 		if (durMs > 0) {
 			const cutoff = Date.now() - durMs;
 			const before = data.messages.length;
-			data.messages = data.messages.filter((m) => !(m.conversationId === convId && m.createdAt <= cutoff));
+			data.messages = data.messages.filter((m) => !(m.conversationId === convId && Boolean(m.isPrivate) && m.createdAt <= cutoff));
 			if (data.messages.length !== before) changed = true;
 		}
 		if (changed) this.save(data);
@@ -60837,7 +60837,7 @@ var LocalSurStore = class {
 		const convId = getConversationId$1(this.requireUser(data, token).id, peerId);
 		const cutoff = Date.now() - durMs;
 		const before = data.messages.length;
-		data.messages = data.messages.filter((m) => !(m.conversationId === convId && m.createdAt <= cutoff));
+		data.messages = data.messages.filter((m) => !(m.conversationId === convId && Boolean(m.isPrivate) && m.createdAt <= cutoff));
 		const removed = before - data.messages.length;
 		if (removed > 0) this.save(data);
 		return removed;
@@ -60875,6 +60875,14 @@ var LocalSurStore = class {
 		this.requireUser(data, token);
 		data.messages = data.messages.filter((m) => m.id !== messageId);
 		this.save(data);
+	}
+	clearPrivateMessages(token, peerId, extraPrivateIds = []) {
+		const data = this.load();
+		const convId = getConversationId$1(this.requireUser(data, token).id, peerId);
+		const extraSet = new Set(extraPrivateIds);
+		const before = data.messages.length;
+		data.messages = data.messages.filter((m) => !(m.conversationId === convId && (Boolean(m.isPrivate) || extraSet.has(m.id))));
+		if (data.messages.length !== before) this.save(data);
 	}
 	clearChatHistory(token, peerId) {
 		const data = this.load();
@@ -60929,7 +60937,8 @@ var LocalSurStore = class {
 			type: "text",
 			text: text.trim(),
 			replyTo: options?.replyTo,
-			forwarded: Boolean(options?.forwarded)
+			forwarded: Boolean(options?.forwarded),
+			isPrivate: options?.isPrivate ? true : void 0
 		});
 	}
 	sendVoiceMessage(token, receiverId, audioBase64, audioMimeType, durationSec, text, options) {
@@ -60940,7 +60949,8 @@ var LocalSurStore = class {
 			audioMimeType,
 			durationSec,
 			replyTo: options?.replyTo,
-			forwarded: Boolean(options?.forwarded)
+			forwarded: Boolean(options?.forwarded),
+			isPrivate: options?.isPrivate ? true : void 0
 		});
 	}
 	sendMediaMessage(token, receiverId, payload) {
@@ -60954,7 +60964,8 @@ var LocalSurStore = class {
 			fileName: payload.fileName,
 			fileSize: payload.fileSize,
 			replyTo: payload.replyTo,
-			forwarded: Boolean(payload.forwarded)
+			forwarded: Boolean(payload.forwarded),
+			isPrivate: payload.isPrivate ? true : void 0
 		});
 	}
 	sendLocationMessage(token, receiverId, location, options) {
@@ -60963,7 +60974,8 @@ var LocalSurStore = class {
 			text: location.label || "Shared Location",
 			location,
 			replyTo: options?.replyTo,
-			forwarded: Boolean(options?.forwarded)
+			forwarded: Boolean(options?.forwarded),
+			isPrivate: options?.isPrivate ? true : void 0
 		});
 	}
 	sendContactMessage(token, receiverId, sharedContact, options) {
@@ -60972,7 +60984,8 @@ var LocalSurStore = class {
 			text: sharedContact.name,
 			sharedContact,
 			replyTo: options?.replyTo,
-			forwarded: Boolean(options?.forwarded)
+			forwarded: Boolean(options?.forwarded),
+			isPrivate: options?.isPrivate ? true : void 0
 		});
 	}
 	sendMissedCallMessage(token, receiverId, callType) {
@@ -63948,12 +63961,21 @@ function speakTranslatedVoiceLocally(text, targetLanguage, voiceGender = "female
 		window.speechSynthesis.cancel();
 		const utterance = new SpeechSynthesisUtterance(clean);
 		utterance.lang = SPEECH_LOCALE_MAP[targetLanguage] || "en-US";
-		utterance.rate = .98;
-		utterance.pitch = voiceGender === "male" ? .88 : 1.08;
+		utterance.rate = voiceGender === "male" ? .96 : .98;
 		const voices = window.speechSynthesis.getVoices();
 		const langPrefix = targetLanguage.toLowerCase();
 		const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
-		if (matching.length > 0) utterance.voice = matching.find((v) => voiceGender === "male" ? /male|david|mark|daniel|rishi|hemant|tarik|maged|pablo|jorge/i.test(v.name) : /female|zira|samantha|google|kalpana|heera|laila|salma|monica|helena/i.test(v.name)) || matching[0];
+		let matchedExplicitGender = false;
+		if (matching.length > 0) {
+			const maleRe = /male|david|mark|daniel|rishi|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
+			const femaleRe = /female|zira|samantha|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
+			const gendered = matching.find((v) => voiceGender === "male" ? maleRe.test(v.name) && !femaleRe.test(v.name) : femaleRe.test(v.name) && !maleRe.test(v.name));
+			if (gendered) {
+				utterance.voice = gendered;
+				matchedExplicitGender = true;
+			} else utterance.voice = matching[0];
+		}
+		utterance.pitch = voiceGender === "male" ? matchedExplicitGender ? .92 : .68 : matchedExplicitGender ? 1.04 : 1.1;
 		utterance.onstart = () => callbacks?.onStart?.();
 		utterance.onend = () => callbacks?.onEnd?.();
 		utterance.onerror = () => callbacks?.onError?.();
@@ -64119,18 +64141,27 @@ async function normalizeAudioForSpeech(audioBase64, mimeType) {
 		}
 		mean /= cappedSamples;
 		let peak = 0;
+		let sumSq = 0;
 		for (let i = 0; i < cappedSamples; i++) {
 			const centered = resampled[i] - mean;
 			resampled[i] = centered;
 			const abs = Math.abs(centered);
 			if (abs > peak) peak = abs;
+			sumSq += centered * centered;
 		}
-		const gain = peak > .002 ? Math.min(8, .85 / peak) : 1;
-		const pcmBytes = new Uint8Array(cappedSamples * 2);
+		const rms = Math.sqrt(sumSq / Math.max(1, cappedSamples));
+		let gain = 1;
+		if (rms > .0012) gain = Math.min(10, .16 / rms);
+		else if (peak > .002) gain = Math.min(8, .85 / peak);
+		const leadPad = Math.round(targetRate * .15);
+		const trailPad = Math.round(targetRate * .35);
+		const paddedSamples = leadPad + cappedSamples + trailPad;
+		const pcmBytes = new Uint8Array(paddedSamples * 2);
 		const pcmView = new DataView(pcmBytes.buffer);
 		for (let i = 0; i < cappedSamples; i++) {
-			const sample = Math.max(-1, Math.min(1, resampled[i] * gain));
-			pcmView.setInt16(i * 2, sample < 0 ? sample * 32768 : sample * 32767, true);
+			const rawScaled = resampled[i] * gain;
+			const clamped = Math.max(-1, Math.min(1, Math.abs(rawScaled) > .9 ? Math.tanh(rawScaled) : rawScaled));
+			pcmView.setInt16((leadPad + i) * 2, clamped < 0 ? clamped * 32768 : clamped * 32767, true);
 		}
 		return {
 			base64: uint8ToBase64(buildWavFromPcm16(pcmBytes, targetRate)),
@@ -64142,6 +64173,120 @@ async function normalizeAudioForSpeech(audioBase64, mimeType) {
 			base64: cleanOriginal,
 			mimeType: cleanMime
 		};
+	} finally {
+		if (ctx) ctx.close().catch(() => {});
+	}
+}
+var cachedNativeAudioSourceSupport = null;
+async function supportsNativeAudioSourceTranscription() {
+	if (cachedNativeAudioSourceSupport !== null) return cachedNativeAudioSourceSupport;
+	if (typeof window === "undefined") return false;
+	try {
+		const plugin = window.Capacitor?.Plugins?.SurSpeech;
+		if (!plugin || typeof plugin.isAvailable !== "function") {
+			cachedNativeAudioSourceSupport = false;
+			return false;
+		}
+		const res = await plugin.isAvailable();
+		cachedNativeAudioSourceSupport = Boolean(res?.available && res?.supportsAudioSource);
+		return cachedNativeAudioSourceSupport;
+	} catch {
+		cachedNativeAudioSourceSupport = false;
+		return false;
+	}
+}
+/**
+* Lowers pitch & vocal-tract formants into a natural male vocal register while
+* preserving original speaking duration using Hanning-windowed WSOLA + resampling.
+* Used ONLY when male voice is requested but fallback TTS only provides a female voice.
+*/
+async function convertAudioToMaleVoice(audioBase64, mimeType, pitchFactor = .74) {
+	if (!audioBase64 || typeof window === "undefined") return null;
+	const AudioCtx = window.AudioContext || window.webkitAudioContext;
+	if (!AudioCtx) return null;
+	let ctx = null;
+	try {
+		ctx = new AudioCtx();
+		const rawBuf = base64ToArrayBuffer(audioBase64);
+		const decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+		const sr = decoded.sampleRate || 24e3;
+		const srcLen = decoded.length;
+		if (srcLen < Math.round(sr * .12)) return null;
+		const numCh = decoded.numberOfChannels;
+		const mono = new Float32Array(srcLen);
+		for (let c = 0; c < numCh; c++) {
+			const chData = decoded.getChannelData(c);
+			for (let i = 0; i < srcLen; i++) mono[i] += chData[i] / numCh;
+		}
+		const winSize = Math.max(256, Math.round(sr * .028) & -2);
+		const hopOut = winSize >> 1;
+		const hopIn = Math.max(hopOut + 1, Math.round(hopOut / pitchFactor));
+		const searchRadius = Math.max(32, Math.round(sr * .006));
+		const compLen = Math.max(winSize, Math.round(srcLen * pitchFactor));
+		const hann = new Float32Array(winSize);
+		for (let i = 0; i < winSize; i++) hann[i] = .5 * (1 - Math.cos(2 * Math.PI * i / (winSize - 1)));
+		const compressed = new Float32Array(compLen + winSize);
+		const norm = new Float32Array(compLen + winSize);
+		for (let i = 0; i < winSize && i < srcLen; i++) {
+			compressed[i] += mono[i] * hann[i];
+			norm[i] += hann[i];
+		}
+		let outPos = hopOut;
+		let inPos = hopIn;
+		while (outPos + winSize <= compressed.length && inPos + winSize < srcLen) {
+			let bestOffset = 0;
+			let bestCorr = -1e400;
+			const minOff = Math.max(-searchRadius, -inPos);
+			const maxOff = Math.min(searchRadius, srcLen - winSize - inPos);
+			for (let off = minOff; off <= maxOff; off += 2) {
+				let corr = 0;
+				const candStart = inPos + off;
+				for (let k = 0; k < hopOut; k += 2) corr += compressed[outPos + k] * mono[candStart + k];
+				if (corr > bestCorr) {
+					bestCorr = corr;
+					bestOffset = off;
+				}
+			}
+			const chosenStart = inPos + bestOffset;
+			for (let i = 0; i < winSize; i++) {
+				const w = hann[i];
+				compressed[outPos + i] += mono[chosenStart + i] * w;
+				norm[outPos + i] += w;
+			}
+			outPos += hopOut;
+			inPos += hopIn;
+		}
+		const validCompLen = Math.min(compLen, outPos + hopOut);
+		for (let i = 0; i < validCompLen; i++) if (norm[i] > 1e-4) compressed[i] /= norm[i];
+		const outRate = 22050;
+		const origDuration = srcLen / sr;
+		const outLen = Math.max(1, Math.round(origDuration * outRate));
+		const pcmBytes = new Uint8Array(outLen * 2);
+		const pcmView = new DataView(pcmBytes.buffer);
+		const step = (validCompLen - 1) / Math.max(1, outLen - 1);
+		let peak = 0;
+		const shifted = new Float32Array(outLen);
+		for (let i = 0; i < outLen; i++) {
+			const pos = i * step;
+			const idx = Math.floor(pos);
+			const frac = pos - idx;
+			const s0 = compressed[Math.min(idx, validCompLen - 1)];
+			const v = s0 + (compressed[Math.min(idx + 1, validCompLen - 1)] - s0) * frac;
+			shifted[i] = v;
+			const a = Math.abs(v);
+			if (a > peak) peak = a;
+		}
+		const gain = peak > .01 ? Math.min(1.5, .9 / peak) : 1;
+		for (let i = 0; i < outLen; i++) {
+			const s = Math.max(-1, Math.min(1, shifted[i] * gain));
+			pcmView.setInt16(i * 2, s < 0 ? s * 32768 : s * 32767, true);
+		}
+		return {
+			audioBase64: uint8ToBase64(buildWavFromPcm16(pcmBytes, outRate)),
+			mimeType: "audio/wav"
+		};
+	} catch {
+		return null;
 	} finally {
 		if (ctx) ctx.close().catch(() => {});
 	}
@@ -64168,7 +64313,8 @@ function estimateSpeechDurationSec(text, fallbackSec = 2) {
 }
 /**
 * Synthesizes real playable audio (WAV via Android native TTS or MP3 via Google Translate TTS)
-* so outbound translated voice notes ALWAYS send as translated voice messages even in standalone APK.
+* so outbound translated voice notes ALWAYS send as translated voice messages even in standalone APK,
+* and ALWAYS honors Male vs Female voice selection.
 */
 async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender = "female") {
 	const clean = text.trim();
@@ -64182,10 +64328,17 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 				locale,
 				gender: voiceGender
 			});
-			if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) return {
-				audioBase64: nativeRes.audioBase64,
-				mimeType: nativeRes.mimeType || "audio/wav"
-			};
+			if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) {
+				const mime = nativeRes.mimeType || "audio/wav";
+				if (voiceGender === "male" && nativeRes.matchedGender === false) {
+					const maleShifted = await convertAudioToMaleVoice(nativeRes.audioBase64, mime, .78);
+					if (maleShifted) return maleShifted;
+				}
+				return {
+					audioBase64: nativeRes.audioBase64,
+					mimeType: mime
+				};
+			}
 		}
 	} catch {}
 	try {
@@ -64212,8 +64365,13 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 				merged.set(p, offset);
 				offset += p.length;
 			}
+			const rawBase64 = uint8ToBase64(merged);
+			if (voiceGender === "male") {
+				const maleShifted = await convertAudioToMaleVoice(rawBase64, "audio/mpeg", .74);
+				if (maleShifted) return maleShifted;
+			}
 			return {
-				audioBase64: uint8ToBase64(merged),
+				audioBase64: rawBase64,
 				mimeType: "audio/mpeg"
 			};
 		}
@@ -64223,31 +64381,54 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 /**
 * Uses the native Android 13+ SpeechRecognizer audio-source plugin (SurSpeech)
 * to transcribe recorded/received 16kHz PCM voice messages in standalone APK mode.
-* Always tries the speaker's likely spoken language FIRST (not the target translation language).
+* Includes cooldown between attempts and busy-retry to eliminate intermittent failures.
 */
-async function transcribeAudioOnNativeAndroid(pcm16kBase64, spokenLanguageHint) {
+async function transcribeAudioOnNativeAndroid(pcm16kBase64, spokenLanguageHint, targetLanguage) {
 	if (!pcm16kBase64 || typeof window === "undefined") return "";
 	const plugin = window.Capacitor?.Plugins?.SurSpeech;
 	if (!plugin || typeof plugin.transcribePcm !== "function") return "";
 	const preferredLocale = SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD";
-	const localesToTry = Array.from(/* @__PURE__ */ new Set([
-		preferredLocale,
+	const targetLocale = targetLanguage ? SPEECH_LOCALE_MAP[targetLanguage] : "";
+	const baseOrder = [
 		"bn-BD",
+		"bn-IN",
 		"en-US",
 		"ar-SA",
 		"hi-IN",
-		"ur-PK"
-	])).slice(0, 3);
-	for (const locale of localesToTry) try {
-		const res = await plugin.transcribePcm({
-			pcmBase64: pcm16kBase64,
-			locale
-		});
-		if (res?.supported === false) return "";
-		const text = (res?.transcript || "").trim();
-		if (text) return text;
-	} catch {
-		return "";
+		"ur-PK",
+		"es-ES"
+	];
+	const candidateLocales = [];
+	if (preferredLocale && preferredLocale !== targetLocale) {
+		candidateLocales.push(preferredLocale);
+		if (preferredLocale === "bn-BD") candidateLocales.push("bn-IN");
+	}
+	for (const loc of baseOrder) if (loc !== targetLocale) candidateLocales.push(loc);
+	if (targetLocale) candidateLocales.push(targetLocale);
+	const localesToTry = Array.from(new Set(candidateLocales)).slice(0, 6);
+	const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+	for (let i = 0; i < localesToTry.length; i++) {
+		const locale = localesToTry[i];
+		if (i > 0) await waitMs(260);
+		try {
+			let res = await plugin.transcribePcm({
+				pcmBase64: pcm16kBase64,
+				locale
+			});
+			if (res?.supported === false) return "";
+			let text = (res?.transcript || "").trim();
+			if (text) return text;
+			if (res?.errorCode === 8) {
+				await waitMs(520);
+				res = await plugin.transcribePcm({
+					pcmBase64: pcm16kBase64,
+					locale
+				});
+				if (res?.supported === false) return "";
+				text = (res?.transcript || "").trim();
+				if (text) return text;
+			}
+		} catch {}
 	}
 	return "";
 }
@@ -64330,6 +64511,7 @@ async function hydrateMessage(rec) {
 		callType: rec.callType,
 		replyTo: rec.replyTo,
 		forwarded: rec.forwarded,
+		isPrivate: Boolean(rec.isPrivate),
 		status: rec.status,
 		createdAt: rec.createdAt
 	};
@@ -64406,6 +64588,7 @@ function toLastMessageSummary(msg) {
 	if (typeof msg.durationSec === "number") summary.durationSec = msg.durationSec;
 	if (msg.callType) summary.callType = msg.callType;
 	if (msg.fileName) summary.fileName = msg.fileName;
+	if (msg.isPrivate) summary.isPrivate = true;
 	return summary;
 }
 async function parseJsonResponse(res, fallbackError) {
@@ -64487,7 +64670,7 @@ var SurDatabaseService = class {
 			const existingConv = convsById.get(convId);
 			let lastMessage = peerLastMessage.get(peerId) || null;
 			const isPrivacyPeer = (settingsPrefs.privacyConversationIds || []).includes(peerId);
-			if (isPrivacyPeer && lastMessage) {
+			if (isPrivacyPeer && lastMessage?.isPrivate) {
 				const timerMode = settingsPrefs.autoDeleteTimers?.[peerId] || "on_exit";
 				const ttlMs = AUTO_DELETE_MS[timerMode] || 0;
 				if (timerMode === "on_exit" || ttlMs > 0 && lastMessage.createdAt <= Date.now() - ttlMs) lastMessage = null;
@@ -65278,9 +65461,9 @@ var SurDatabaseService = class {
 			const msgSnap = await getDocs(query(collection(firebaseDb, "conversations", convId, "messages"), orderBy("createdAt", "asc"), limit(150)));
 			const realMsgs = await Promise.all(msgSnap.docs.map((d) => hydrateMessage(d.data())));
 			if (cutoff > 0) {
-				if (realMsgs.filter((m) => m.createdAt <= cutoff).length > 0) this.purgeAutoDeletedMessages(token, peerId, autoDeleteDuration);
-				const activeReal = realMsgs.filter((m) => m.createdAt > cutoff);
-				if (starter && convData.lastMessage !== null && starter.createdAt > cutoff) return [starter, ...activeReal];
+				if (realMsgs.filter((m) => Boolean(m.isPrivate) && m.createdAt <= cutoff).length > 0) this.purgeAutoDeletedMessages(token, peerId, autoDeleteDuration);
+				const activeReal = realMsgs.filter((m) => !m.isPrivate || m.createdAt > cutoff);
+				if (starter && convData.lastMessage !== null) return [starter, ...activeReal];
 				return activeReal;
 			}
 			if (starter && convData.lastMessage !== null) return [starter, ...realMsgs];
@@ -65309,7 +65492,7 @@ var SurDatabaseService = class {
 			const remaining = [];
 			for (const d of msgsSnap.docs) {
 				const rec = d.data();
-				if (rec.createdAt <= cutoff) {
+				if (Boolean(rec.isPrivate) && rec.createdAt <= cutoff) {
 					batch.delete(d.ref);
 					deletedCount++;
 					if (rec.mediaStoragePath) deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
@@ -65328,16 +65511,16 @@ var SurDatabaseService = class {
 	}
 	/**
 	* Enforces Privacy Chat auto-delete rules across logout, forced logout, and phone re-login:
-	* - "on_exit" (default): erases any leftover Privacy Chat messages & media
-	* - "24h" / "7d": purges expired Privacy Chat messages while keeping active non-expired ones
-	* Regular (non-privacy) text messages are NEVER touched.
+	* - "on_exit" (default): erases ONLY private (isPrivate) messages & media
+	* - "24h" / "7d": purges ONLY expired private messages while keeping active ones
+	* Regular (non-private) messages are NEVER deleted or hidden.
 	*/
 	async enforcePrivacyChatRetention(token, prefs) {
 		const privacyIds = Array.isArray(prefs?.privacyConversationIds) ? prefs.privacyConversationIds : [];
 		if (privacyIds.length === 0) return;
 		await Promise.allSettled(privacyIds.map(async (peerId) => {
 			const mode = prefs?.autoDeleteTimers?.[peerId] || "on_exit";
-			if (mode === "on_exit") await this.clearChatHistory(token, peerId);
+			if (mode === "on_exit") await this.clearPrivateMessages(token, peerId);
 			else if (AUTO_DELETE_MS[mode]) await this.purgeAutoDeletedMessages(token, peerId, mode);
 		}));
 	}
@@ -65532,6 +65715,7 @@ var SurDatabaseService = class {
 			};
 			if (options?.replyTo) fields.replyTo = options.replyTo;
 			if (options?.forwarded) fields.forwarded = true;
+			if (options?.isPrivate) fields.isPrivate = true;
 			return { firestoreFields: fields };
 		});
 	}
@@ -65554,6 +65738,7 @@ var SurDatabaseService = class {
 			};
 			if (options?.replyTo) fields.replyTo = options.replyTo;
 			if (options?.forwarded) fields.forwarded = true;
+			if (options?.isPrivate) fields.isPrivate = true;
 			return {
 				firestoreFields: fields,
 				returnExtras: {
@@ -65601,6 +65786,7 @@ var SurDatabaseService = class {
 			}
 			if (payload.replyTo) fields.replyTo = payload.replyTo;
 			if (payload.forwarded) fields.forwarded = true;
+			if (payload.isPrivate) fields.isPrivate = true;
 			return {
 				firestoreFields: fields,
 				returnExtras: payload.type === "file" ? { mediaBase64: payload.mediaBase64 } : {}
@@ -65617,6 +65803,7 @@ var SurDatabaseService = class {
 			};
 			if (options?.replyTo) fields.replyTo = options.replyTo;
 			if (options?.forwarded) fields.forwarded = true;
+			if (options?.isPrivate) fields.isPrivate = true;
 			return { firestoreFields: fields };
 		});
 	}
@@ -65630,6 +65817,7 @@ var SurDatabaseService = class {
 			};
 			if (options?.replyTo) fields.replyTo = options.replyTo;
 			if (options?.forwarded) fields.forwarded = true;
+			if (options?.isPrivate) fields.isPrivate = true;
 			return { firestoreFields: fields };
 		});
 	}
@@ -65640,6 +65828,41 @@ var SurDatabaseService = class {
 			callType,
 			text: callType === "video" ? "Missed Video Call" : "Missed Audio Call"
 		} }));
+	}
+	async clearPrivateMessages(token, peerId, extraPrivateIds = []) {
+		if (token.startsWith("local_tok_")) {
+			localStore.clearPrivateMessages(token, peerId, extraPrivateIds);
+			return;
+		}
+		const uid = firebaseAuth.currentUser?.uid;
+		if (!uid) return;
+		const convId = getConversationId(uid, peerId);
+		const extraSet = new Set(extraPrivateIds);
+		try {
+			if (!(await getDoc(doc(firebaseDb, "conversations", convId))).exists()) return;
+			const msgsSnap = await getDocs(query(collection(firebaseDb, "conversations", convId, "messages"), limit(200)));
+			const batch = writeBatch(firebaseDb);
+			let deletedCount = 0;
+			const remaining = [];
+			for (const d of msgsSnap.docs) {
+				const rec = d.data();
+				if (Boolean(rec.isPrivate) || extraSet.has(rec.id)) {
+					batch.delete(d.ref);
+					deletedCount++;
+					messageMediaUrlCache.delete(rec.id);
+					if (rec.mediaStoragePath) deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+				} else remaining.push(rec);
+			}
+			if (deletedCount > 0) {
+				remaining.sort((a, b) => b.createdAt - a.createdAt);
+				const nextLast = remaining.length > 0 ? toLastMessageSummary(remaining[0]) : null;
+				batch.update(doc(firebaseDb, "conversations", convId), {
+					lastMessage: nextLast,
+					updatedAt: Date.now()
+				});
+				await batch.commit();
+			}
+		} catch {}
 	}
 	async clearChatHistory(token, peerId) {
 		if (token.startsWith("local_tok_")) {
@@ -65735,7 +65958,12 @@ var SurDatabaseService = class {
 		}
 	}
 	async fetchVoiceAudioBase64(audioUrl) {
-		return fetchUrlAsBase64(audioUrl);
+		try {
+			return await fetchUrlAsBase64(audioUrl);
+		} catch {
+			await new Promise((r) => setTimeout(r, 300));
+			return fetchUrlAsBase64(audioUrl);
+		}
 	}
 	async translateVoice(token, audioBase64, mimeType, targetLanguage, includeAudio = true, voiceGender = "female", fallbackTranscript, sourceLanguageHint) {
 		const normalized = audioBase64 ? await normalizeAudioForSpeech(audioBase64, mimeType) : {
@@ -65794,7 +66022,7 @@ var SurDatabaseService = class {
 		if (fallbackTranscript && fallbackTranscript.trim()) return attachTranslatedAudioIfNeeded(await translateVoiceFromTranscriptDirect(fallbackTranscript, targetLanguage));
 		if (normalized.pcm16kBase64) {
 			const spokenLang = sourceLanguageHint || targetLanguage;
-			const nativeTranscript = await transcribeAudioOnNativeAndroid(normalized.pcm16kBase64, spokenLang);
+			const nativeTranscript = await transcribeAudioOnNativeAndroid(normalized.pcm16kBase64, spokenLang, targetLanguage);
 			if (nativeTranscript) return attachTranslatedAudioIfNeeded(await translateVoiceFromTranscriptDirect(nativeTranscript, targetLanguage));
 		}
 		if (serverErrorMessage) throw new Error(serverErrorMessage);
@@ -67118,13 +67346,13 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CtYodMrx.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-DZEkuCB8.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-A3Ga3Oub.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
-var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-tIcB--rQ.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,8,6]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-CGPFBRo9.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-DuDGwL3e.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-_LzXUumY.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CqF9cco4.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-C8D1y11X.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-CJOqPqN4.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
+var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-qSDySzoo.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,8,6]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-C1dau3xr.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-pCKYN8oX.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BODLJzLE.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -67198,6 +67426,8 @@ function App() {
 	contactsRef.current = contacts;
 	const activePeerIdRef = (0, import_react.useRef)(activePeerId);
 	activePeerIdRef.current = activePeerId;
+	const messagesByPeerRef = (0, import_react.useRef)(messagesByPeer);
+	messagesByPeerRef.current = messagesByPeer;
 	const hiddenAtRef = (0, import_react.useRef)(null);
 	const viewingHiddenChatRef = (0, import_react.useRef)(false);
 	const callStateRef = (0, import_react.useRef)(callState);
@@ -67444,7 +67674,13 @@ function App() {
 		if (pendingQueueRef.current.length === 0) return;
 		const queue = [...pendingQueueRef.current];
 		for (const pending of queue) try {
-			const saved = pending.type === "voice" && pending.audioBase64 ? await dbService.sendVoiceMessage(token, pending.receiverId, pending.audioBase64, pending.audioMimeType || "audio/webm", pending.durationSec || 1, pending.text, { replyTo: pending.replyTo }) : await dbService.sendTextMessage(token, pending.receiverId, pending.text, { replyTo: pending.replyTo });
+			const saved = pending.type === "voice" && pending.audioBase64 ? await dbService.sendVoiceMessage(token, pending.receiverId, pending.audioBase64, pending.audioMimeType || "audio/webm", pending.durationSec || 1, pending.text, {
+				replyTo: pending.replyTo,
+				isPrivate: pending.isPrivate
+			}) : await dbService.sendTextMessage(token, pending.receiverId, pending.text, {
+				replyTo: pending.replyTo,
+				isPrivate: pending.isPrivate
+			});
 			pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== pending.id);
 			setMessagesByPeer((prev) => {
 				const replaced = (prev[pending.receiverId] || []).map((m) => m.id === pending.id ? saved : m);
@@ -67505,7 +67741,8 @@ function App() {
 								callType: msg.callType,
 								fileName: msg.fileName,
 								status: msg.status,
-								createdAt: msg.createdAt
+								createdAt: msg.createdAt,
+								isPrivate: msg.isPrivate
 							},
 							unreadCount: shouldIncrementUnread ? c.unreadCount + 1 : 0
 						};
@@ -67763,7 +68000,8 @@ function App() {
 				callType: msg.callType,
 				fileName: msg.fileName,
 				status: msg.status,
-				createdAt: msg.createdAt
+				createdAt: msg.createdAt,
+				isPrivate: msg.isPrivate
 			}
 		} : c));
 	};
@@ -67994,6 +68232,45 @@ function App() {
 								lastMessage: null,
 								unreadCount: 0
 							} : c));
+						},
+						onClearPrivateMessages: (peerId, extraPrivateIds = []) => {
+							const extraSet = new Set(extraPrivateIds);
+							pendingQueueRef.current = pendingQueueRef.current.filter((p) => !(p.receiverId === peerId && (p.isPrivate || extraSet.has(p.id))));
+							const remaining = (messagesByPeerRef.current[peerId] || []).filter((m) => !m.isPrivate && !extraSet.has(m.id));
+							const latestNormal = remaining.length > 0 ? remaining[remaining.length - 1] : null;
+							setMessagesByPeer((prev) => {
+								const list = prev[peerId] || [];
+								return {
+									...prev,
+									[peerId]: list.filter((m) => !m.isPrivate && !extraSet.has(m.id))
+								};
+							});
+							setContacts((prev) => {
+								const next = prev.map((c) => {
+									if (c.user.id !== peerId) return c;
+									return {
+										...c,
+										lastMessage: latestNormal ? {
+											id: latestNormal.id,
+											senderId: latestNormal.senderId,
+											receiverId: latestNormal.receiverId,
+											senderName: latestNormal.senderName,
+											isGroup: latestNormal.isGroup,
+											type: latestNormal.type,
+											text: latestNormal.text,
+											durationSec: latestNormal.durationSec,
+											callType: latestNormal.callType,
+											fileName: latestNormal.fileName,
+											status: latestNormal.status,
+											createdAt: latestNormal.createdAt,
+											isPrivate: latestNormal.isPrivate
+										} : null,
+										unreadCount: 0
+									};
+								});
+								writeCachedContacts(session.user.id, next);
+								return next;
+							});
 						},
 						onOpenPeerChat: (peerId) => {
 							loadContacts(session.token);
@@ -68267,4 +68544,4 @@ var ErrorBoundary = class extends import_react.Component {
 };
 // src/main.tsx
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { RINGTONE_IDS as $, stopLocalSpeechPlayback as A, MessageSquare as At, setNativeSecureScreen as B, ChevronDown as Bt, BLOCKED_USERS_CHANGED_EVENT as C, ShieldCheck as Ct, rememberVoiceTranscript as D, Phone as Dt, getRememberedVoiceTranscript as E, Pin as Et, isValidPattern as F, Globe as Ft, GROUP_PHOTO_CHANGED_EVENT as G, ArrowLeft as Gt, CountryPickerModal as H, Camera as Ht, normalizePatternSequence as I, FileText as It, floral_botanical_bg_1796906071837_default as J, __commonJSMin as Jt, compressGroupPhotoFile as K, createLucideIcon as Kt, saveLocalAppLock as L, Eye as Lt, clearLocalAppLock as M, Lock as Mt, hashAppLockSecret as N, KeyRound as Nt, speakTranslatedVoiceLocally as O, PhoneMissed as Ot, isValidAppLockPin as P, Image$1 as Pt, MESSAGE_TONE_IDS as Q, verifyAppLockSecret as R, EyeOff as Rt, subscribeNetworkQuality as S, Trash2 as St, estimateSpeechDurationSec as T, Plus as Tt, require_jsx_runtime as U, Bell as Ut, useBackHandler as V, Check as Vt, authService as W, BellOff as Wt, isStandaloneNative as X, floral_blossom_bg_1796906072221_default as Y, __toESM as Yt, firebaseAuth as Z, buildAdaptiveVideoConstraints as _, isValidE164 as _t, hasDownloadedMediaOnDevice as a, preloadCustomTones as at, getAdaptiveVoiceBitrate as b, Users as bt, shouldAutoDownloadMedia as c, getDeviceSessionId as ct, getCustomWallpaperMeta as d, LANGUAGE_LABELS as dt, playMessageSound as et, getCustomWallpaperUrl as f, SUPPORTED_LANGUAGES as ft, acquireCleanVoiceRecordingStream as g, formatPhoneE164 as gt, SurWebRtcCallSession as h, COUNTRY_CODES as ht, clearSurCache as i, getCustomToneMeta as it, PatternLockGrid as j, MapPin as jt, startLiveSpeechCapture as k, Mic as kt, CUSTOM_WALLPAPER_EVENT as l, initDeviceSessionIdentity as lt, saveCustomWallpaper as m, getLocaleForLanguage as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, startCallRingback as nt, markMediaDownloadedOnDevice as o, saveCustomTone as ot, getCustomWallpaperUrlSync as p, TRANSLATIONS as pt, getGroupPhoto as q, require_react as qt, calculateRealCacheBytes as r, triggerVibration as rt, sessionMediaCache as s, getCurrentDeviceInfo as st, isQuietHoursActive as t, playRingtonePreview as tt, clearAllPeerCustomWallpapers as u, isSessionOnline as ut, buildCleanAudioConstraints as v, X$1 as vt, dbService as w, Search as wt, isWeakNetworkConnection as x, UserCheck as xt, enhanceVoiceStreamClarity as y, Video as yt, Avatar as z, Delete as zt };
+export { MESSAGE_TONE_IDS as $, stopLocalSpeechPlayback as A, Mic as At, Avatar as B, Delete as Bt, BLOCKED_USERS_CHANGED_EVENT as C, Trash2 as Ct, rememberVoiceTranscript as D, Pin as Dt, getRememberedVoiceTranscript as E, Plus as Et, isValidAppLockPin as F, Image$1 as Ft, authService as G, BellOff as Gt, useBackHandler as H, Check as Ht, isValidPattern as I, Globe as It, getGroupPhoto as J, require_react as Jt, GROUP_PHOTO_CHANGED_EVENT as K, ArrowLeft as Kt, normalizePatternSequence as L, FileText as Lt, PatternLockGrid as M, MapPin as Mt, clearLocalAppLock as N, Lock as Nt, speakTranslatedVoiceLocally as O, Phone as Ot, hashAppLockSecret as P, KeyRound as Pt, firebaseAuth as Q, saveLocalAppLock as R, Eye as Rt, subscribeNetworkQuality as S, UserCheck as St, estimateSpeechDurationSec as T, Search as Tt, CountryPickerModal as U, Camera as Ut, setNativeSecureScreen as V, ChevronDown as Vt, require_jsx_runtime as W, Bell as Wt, floral_blossom_bg_1796906072221_default as X, __toESM as Xt, floral_botanical_bg_1796906071837_default as Y, __commonJSMin as Yt, isStandaloneNative as Z, buildAdaptiveVideoConstraints as _, formatPhoneE164 as _t, hasDownloadedMediaOnDevice as a, getCustomToneMeta as at, getAdaptiveVoiceBitrate as b, Video as bt, shouldAutoDownloadMedia as c, getCurrentDeviceInfo as ct, getCustomWallpaperMeta as d, isSessionOnline as dt, RINGTONE_IDS as et, getCustomWallpaperUrl as f, LANGUAGE_LABELS as ft, acquireCleanVoiceRecordingStream as g, COUNTRY_CODES as gt, SurWebRtcCallSession as h, getLocaleForLanguage as ht, clearSurCache as i, triggerVibration as it, supportsNativeAudioSourceTranscription as j, MessageSquare as jt, startLiveSpeechCapture as k, PhoneMissed as kt, CUSTOM_WALLPAPER_EVENT as l, getDeviceSessionId as lt, saveCustomWallpaper as m, TRANSLATIONS as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, playRingtonePreview as nt, markMediaDownloadedOnDevice as o, preloadCustomTones as ot, getCustomWallpaperUrlSync as p, SUPPORTED_LANGUAGES as pt, compressGroupPhotoFile as q, createLucideIcon as qt, calculateRealCacheBytes as r, startCallRingback as rt, sessionMediaCache as s, saveCustomTone as st, isQuietHoursActive as t, playMessageSound as tt, clearAllPeerCustomWallpapers as u, initDeviceSessionIdentity as ut, buildCleanAudioConstraints as v, isValidE164 as vt, dbService as w, ShieldCheck as wt, isWeakNetworkConnection as x, Users as xt, enhanceVoiceStreamClarity as y, X$1 as yt, verifyAppLockSecret as z, EyeOff as zt };

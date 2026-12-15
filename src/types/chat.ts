@@ -203,6 +203,7 @@ export interface Message {
   callType?: "audio" | "video";
   replyTo?: ReplyPreview;
   forwarded?: boolean;
+  isPrivate?: boolean;
   reactions?: Record<string, string>;
   status: MessageStatus;
   createdAt: number;
@@ -225,6 +226,7 @@ export interface ContactItem {
     | "durationSec"
     | "callType"
     | "fileName"
+    | "isPrivate"
     | "status"
     | "createdAt"
   > | null;

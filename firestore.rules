@@ -86,7 +86,7 @@ service cloud.firestore {
           'mediaUrl', 'mediaStoragePath', 'mediaMimeType', 'mediaQuality',
           'viewOnce', 'viewOnceViewed',
           'hasMedia', 'mediaExpired', 'expiresAt', 'fileName', 'fileSize',
-          'location', 'sharedContact', 'callType', 'replyTo', 'forwarded',
+          'location', 'sharedContact', 'callType', 'replyTo', 'forwarded', 'isPrivate',
           'status', 'createdAt'
         ])
         && data.id == msgId
@@ -117,7 +117,8 @@ service cloud.firestore {
         && (!('sharedContact' in data) || data.sharedContact is map)
         && (!('callType' in data) || data.callType in ['audio', 'video'])
         && (!('replyTo' in data) || data.replyTo is map)
-        && (!('forwarded' in data) || data.forwarded is bool);
+        && (!('forwarded' in data) || data.forwarded is bool)
+        && (!('isPrivate' in data) || data.isPrivate is bool);
     }
 
     function isValidStatus(data, statusId) {

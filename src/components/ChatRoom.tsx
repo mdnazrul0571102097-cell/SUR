@@ -101,6 +101,7 @@ import {
   speakTranslatedVoiceLocally,
   startLiveSpeechCapture,
   stopLocalSpeechPlayback,
+  supportsNativeAudioSourceTranscription,
   type LiveSpeechCapturer,
 } from "../utils/clientTranslator";
 import {
@@ -145,6 +146,7 @@ interface ChatRoomProps {
   onDeleteMessage: (peerId: string, messageId: string) => void;
   onUserUpdated: (user: User) => void;
   onClearMessages: (peerId: string) => void;
+  onClearPrivateMessages: (peerId: string, extraPrivateIds?: string[]) => void;
   onOpenPeerChat: (peerId: string) => void;
   onContactDeleted?: (peerId: string) => void;
 }
@@ -368,6 +370,7 @@ export function ChatRoom({
   onDeleteMessage,
   onUserUpdated,
   onClearMessages,
+  onClearPrivateMessages,
   onOpenPeerChat,
   onContactDeleted,
 }: ChatRoomProps) {
@@ -463,6 +466,8 @@ export function ChatRoom({
     kind: "image" | "video";
   } | null>(null);
   const [viewOnceShielded, setViewOnceShielded] = useState(false);
+  const [privacyScreenShielded, setPrivacyScreenShielded] = useState(false);
+  const privacyShieldTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [lightboxMedia, setLightboxMedia] = useState<{
     msg: Message;
     src: string;
@@ -563,7 +568,7 @@ export function ChatRoom({
   const visibleMessages = useMemo(() => {
     if (!autoDeleteMaxAgeMs) return messages;
     const cutoff = autoDeleteNow - autoDeleteMaxAgeMs;
-    return messages.filter((m) => m.createdAt >= cutoff);
+    return messages.filter((m) => !m.isPrivate || m.createdAt >= cutoff);
   }, [messages, autoDeleteMaxAgeMs, autoDeleteNow]);
 
   const renderedMessages = useMemo(() => {
@@ -895,7 +900,7 @@ export function ChatRoom({
   }, [autoDeleteMode, peer.id]);
 
   useEffect(() => {
-    if (!autoTranslateIncoming) return;
+    if (!outboundTranslateEnabled || !autoTranslateIncoming) return;
     for (const msg of visibleMessages) {
       if (
         msg.senderId !== currentUser.id &&
@@ -909,7 +914,7 @@ export function ChatRoom({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoTranslateIncoming, visibleMessages, peer.id, translateTarget]);
+  }, [outboundTranslateEnabled, autoTranslateIncoming, visibleMessages, peer.id, translateTarget]);
 
   useEffect(() => {
     setMessageRenderCount(40);
@@ -952,32 +957,123 @@ export function ChatRoom({
     return () => vv.removeEventListener("resize", handleViewportResize);
   }, [searchOpen]);
 
-  // Privacy Chat default ("on_exit"): automatically erase messages & media immediately upon leaving this chat
+  // Track pre-existing vs. newly received messages during an active Privacy Chat session
+  // so pre-existing normal messages are NEVER touched or deleted on exit.
+  const knownMessageIdsRef = useRef<Set<string>>(new Set());
+  const privacySessionReceivedIdsRef = useRef<Set<string>>(new Set());
+  const privacySessionStartedAtRef = useRef<number>(isPrivacyChat ? Date.now() : 0);
+  const prevPrivacySessionStateRef = useRef<{ peerId: string; isPrivacy: boolean }>({
+    peerId: peer.id,
+    isPrivacy: isPrivacyChat,
+  });
+
+  useEffect(() => {
+    const prev = prevPrivacySessionStateRef.current;
+    if (prev.peerId !== peer.id) {
+      knownMessageIdsRef.current = new Set(messages.map((m) => m.id));
+      privacySessionReceivedIdsRef.current = new Set();
+      privacySessionStartedAtRef.current = isPrivacyChat ? Date.now() : 0;
+      prevPrivacySessionStateRef.current = { peerId: peer.id, isPrivacy: isPrivacyChat };
+      return;
+    }
+
+    if (!prev.isPrivacy && isPrivacyChat) {
+      // Transitioned Normal -> Privacy Chat: lock all current messages as known normal history
+      knownMessageIdsRef.current = new Set(messages.map((m) => m.id));
+      privacySessionReceivedIdsRef.current = new Set();
+      privacySessionStartedAtRef.current = Date.now();
+    } else if (prev.isPrivacy && !isPrivacyChat) {
+      privacySessionStartedAtRef.current = 0;
+    }
+    prevPrivacySessionStateRef.current = { peerId: peer.id, isPrivacy: isPrivacyChat };
+
+    if (!isPrivacyChat) {
+      messages.forEach((m) => knownMessageIdsRef.current.add(m.id));
+      return;
+    }
+
+    const startedAt = privacySessionStartedAtRef.current;
+    for (const m of messages) {
+      if (knownMessageIdsRef.current.has(m.id)) continue;
+      knownMessageIdsRef.current.add(m.id);
+      if (
+        m.isPrivate ||
+        (m.senderId !== currentUser.id && startedAt > 0 && m.createdAt >= startedAt - 5000)
+      ) {
+        privacySessionReceivedIdsRef.current.add(m.id);
+      }
+    }
+  }, [messages, isPrivacyChat, peer.id, currentUser.id]);
+
+  const scrubPrivateLocalCaches = (privateIds: string[]) => {
+    if (privateIds.length === 0) return;
+    const idSet = new Set(privateIds);
+    privateIds.forEach((id) => {
+      sessionMediaCache.delete(id);
+    });
+    try {
+      const stored = readStoredMessageReactions();
+      let changed = false;
+      for (const id of idSet) {
+        if (id in stored) {
+          delete stored[id];
+          changed = true;
+        }
+      }
+      if (changed) {
+        saveStoredMessageReactions(stored);
+      }
+    } catch {
+      // Ignore storage quota/access errors
+    }
+  };
+
+  const collectPrivateMessageIds = (list: Message[]): string[] => {
+    const ids = new Set<string>(privacySessionReceivedIdsRef.current);
+    for (const m of list) {
+      if (m.isPrivate) {
+        ids.add(m.id);
+      }
+    }
+    return Array.from(ids);
+  };
+
+  // Privacy Chat default ("on_exit"): erase ONLY private messages (sent/received during Privacy Chat)
+  // upon leaving this chat — pre-existing normal messages remain completely untouched.
   const privacyExitStateRef = useRef({
     peerId: peer.id,
     token,
     shouldDeleteOnExit: isPrivacyChat && autoDeleteMode === "on_exit",
-    hasMessages: messages.length > 0,
-    onClearMessages,
+    messages,
+    onClearPrivateMessages,
   });
   privacyExitStateRef.current = {
     peerId: peer.id,
     token,
     shouldDeleteOnExit: isPrivacyChat && autoDeleteMode === "on_exit",
-    hasMessages: messages.length > 0,
-    onClearMessages,
+    messages,
+    onClearPrivateMessages,
   };
 
   useEffect(() => {
     const activePeerId = peer.id;
-    return () => {
+    const flushPrivateOnExit = () => {
       const st = privacyExitStateRef.current;
-      if (st.peerId === activePeerId && st.shouldDeleteOnExit && st.hasMessages) {
-        st.onClearMessages(activePeerId);
-        dbService.clearChatHistory(st.token, activePeerId).catch(() => {
-          // Offline-safe: local UI already cleared cleanly without crashing
-        });
-      }
+      if (st.peerId !== activePeerId || !st.shouldDeleteOnExit) return;
+      const privateIds = collectPrivateMessageIds(st.messages);
+      if (privateIds.length === 0) return;
+      privacySessionReceivedIdsRef.current.clear();
+      scrubPrivateLocalCaches(privateIds);
+      st.onClearPrivateMessages(activePeerId, privateIds);
+      dbService.clearPrivateMessages(st.token, activePeerId, privateIds).catch(() => {
+        // Offline-safe: local UI & storage already cleared cleanly without touching normal messages
+      });
+    };
+
+    window.addEventListener("pagehide", flushPrivateOnExit);
+    return () => {
+      window.removeEventListener("pagehide", flushPrivateOnExit);
+      flushPrivateOnExit();
     };
   }, [peer.id]);
 
@@ -1017,19 +1113,101 @@ export function ChatRoom({
     setPendingBatch(null);
     setViewOnceViewer(null);
     setViewOnceShielded(false);
+    setPrivacyScreenShielded(false);
     setLightboxMedia(null);
     setLightboxMenuOpen(false);
   }, [peer.id]);
 
-  // View Once anti-screenshot / screen-shield enforcement (native FLAG_SECURE + web blur shield)
+  // Unified native Android FLAG_SECURE enforcement whenever Privacy Chat OR View Once is active
+  useEffect(() => {
+    const secureRequired = isPrivacyChat || Boolean(viewOnceViewer);
+    setNativeSecureScreen(secureRequired);
+    return () => {
+      setNativeSecureScreen(false);
+    };
+  }, [isPrivacyChat, viewOnceViewer]);
+
+  // Privacy Chat web anti-screenshot & screen-shield enforcement
+  useEffect(() => {
+    if (!isPrivacyChat) {
+      if (privacyShieldTimerRef.current) {
+        clearTimeout(privacyShieldTimerRef.current);
+        privacyShieldTimerRef.current = null;
+      }
+      setPrivacyScreenShielded(false);
+      return;
+    }
+
+    const triggerTemporaryShield = () => {
+      setPrivacyScreenShielded(true);
+      if (privacyShieldTimerRef.current) {
+        clearTimeout(privacyShieldTimerRef.current);
+      }
+      privacyShieldTimerRef.current = setTimeout(() => {
+        if (!document.hidden) {
+          setPrivacyScreenShielded(false);
+        }
+        privacyShieldTimerRef.current = null;
+      }, 2200);
+    };
+
+    const isScreenshotCombo = (e: KeyboardEvent) => {
+      const k = e.key.toLowerCase();
+      return (
+        e.key === "PrintScreen" ||
+        ((e.ctrlKey || e.metaKey) && (k === "s" || k === "p")) ||
+        ((e.ctrlKey || e.metaKey) &&
+          e.shiftKey &&
+          (k === "s" || k === "3" || k === "4" || k === "5"))
+      );
+    };
+
+    const handleBlockScreenshotKey = (e: KeyboardEvent) => {
+      if (!isScreenshotCombo(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "PrintScreen" && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText("").catch(() => {});
+      }
+      triggerTemporaryShield();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        setPrivacyScreenShielded(true);
+      } else if (!privacyShieldTimerRef.current) {
+        setPrivacyScreenShielded(false);
+      }
+    };
+
+    const onBeforePrint = () => {
+      triggerTemporaryShield();
+    };
+
+    window.addEventListener("keydown", handleBlockScreenshotKey, true);
+    window.addEventListener("keyup", handleBlockScreenshotKey, true);
+    window.addEventListener("beforeprint", onBeforePrint);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    return () => {
+      if (privacyShieldTimerRef.current) {
+        clearTimeout(privacyShieldTimerRef.current);
+        privacyShieldTimerRef.current = null;
+      }
+      window.removeEventListener("keydown", handleBlockScreenshotKey, true);
+      window.removeEventListener("keyup", handleBlockScreenshotKey, true);
+      window.removeEventListener("beforeprint", onBeforePrint);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [isPrivacyChat]);
+
+  // View Once web blur shield enforcement (native FLAG_SECURE is handled in the unified effect above)
   useEffect(() => {
     if (!viewOnceViewer) {
-      setNativeSecureScreen(false);
       setViewOnceShielded(false);
       return;
     }
 
-    setNativeSecureScreen(true);
     setViewOnceShielded(false);
 
     const activateShield = () => setViewOnceShielded(true);
@@ -1054,7 +1232,6 @@ export function ChatRoom({
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
-      setNativeSecureScreen(false);
       window.removeEventListener("blur", activateShield);
       window.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -1157,7 +1334,12 @@ export function ChatRoom({
       } catch {
         // Ignore storage errors
       }
-      if (!next) setSendMenuOpen(false);
+      if (!next) {
+        setSendMenuOpen(false);
+        if (playingAudioId?.startsWith("voice_tr_")) {
+          stopAudioPlayback();
+        }
+      }
       return next;
     });
   };
@@ -1593,10 +1775,12 @@ export function ChatRoom({
     setForwardingToId(targetPeerId);
     setComposerError("");
     try {
+      const targetIsPrivate = privacyIds.includes(targetPeerId) || undefined;
       let saved: Message;
       if (forwardMsg.type === "text") {
         saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text, {
           forwarded: true,
+          isPrivate: targetIsPrivate,
         });
       } else if (forwardMsg.type === "voice" && forwardMsg.audioBase64) {
         saved = await dbService.sendVoiceMessage(
@@ -1606,7 +1790,7 @@ export function ChatRoom({
           forwardMsg.audioMimeType || "audio/webm",
           forwardMsg.durationSec || 1,
           forwardMsg.text,
-          { forwarded: true }
+          { forwarded: true, isPrivate: targetIsPrivate }
         );
       } else if (forwardMsg.type === "image" || forwardMsg.type === "video") {
         const dataUrl = await ensureMediaDataUrl(forwardMsg);
@@ -1622,6 +1806,7 @@ export function ChatRoom({
           fileSize: forwardMsg.fileSize || Math.floor((b64.length * 3) / 4),
           text: forwardMsg.text,
           forwarded: true,
+          isPrivate: targetIsPrivate,
         });
         setDownloadedMedia((prev) => ({ ...prev, [saved.id]: dataUrl }));
       } else if (forwardMsg.type === "file" && forwardMsg.mediaBase64) {
@@ -1633,21 +1818,24 @@ export function ChatRoom({
           fileSize: forwardMsg.fileSize || 0,
           text: forwardMsg.text,
           forwarded: true,
+          isPrivate: targetIsPrivate,
         });
       } else if (forwardMsg.type === "location" && forwardMsg.location) {
         saved = await dbService.sendLocationMessage(token, targetPeerId, forwardMsg.location, {
           forwarded: true,
+          isPrivate: targetIsPrivate,
         });
       } else if (forwardMsg.type === "contact" && forwardMsg.sharedContact) {
         saved = await dbService.sendContactMessage(token, targetPeerId, forwardMsg.sharedContact, {
           forwarded: true,
+          isPrivate: targetIsPrivate,
         });
       } else {
         saved = await dbService.sendTextMessage(
           token,
           targetPeerId,
           forwardMsg.text || t.chatRoom.messageLabel,
-          { forwarded: true }
+          { forwarded: true, isPrivate: targetIsPrivate }
         );
       }
       onMessageSent(saved);
@@ -1770,6 +1958,7 @@ export function ChatRoom({
       type: "text",
       text: textToSend,
       replyTo: activeReply,
+      isPrivate: isPrivacyChat || undefined,
       status: "sent",
       createdAt: Date.now(),
       pendingSync: true,
@@ -1791,6 +1980,7 @@ export function ChatRoom({
     try {
       const saved = await dbService.sendTextMessage(token, peer.id, textToSend, {
         replyTo: activeReply,
+        isPrivate: isPrivacyChat || undefined,
       });
       onMessageSent(saved, tempId);
     } catch {
@@ -1846,6 +2036,7 @@ export function ChatRoom({
       audioMimeType,
       durationSec,
       replyTo: activeReply,
+      isPrivate: isPrivacyChat || undefined,
       status: "sent",
       createdAt: Date.now(),
       pendingSync: true,
@@ -1863,7 +2054,7 @@ export function ChatRoom({
         audioMimeType,
         durationSec,
         captionText,
-        { replyTo: activeReply }
+        { replyTo: activeReply, isPrivate: isPrivacyChat || undefined }
       );
       if (captionText.trim()) {
         rememberVoiceTranscript(saved.id, captionText);
@@ -2163,6 +2354,7 @@ export function ChatRoom({
           fileSize: variant.sizeBytes,
           text: !isViewOnce && i === 0 ? caption : "",
           replyTo: i === 0 ? activeReply : undefined,
+          isPrivate: isPrivacyChat || undefined,
         });
 
         if (!isViewOnce) {
@@ -2231,7 +2423,7 @@ export function ChatRoom({
             mime,
             Math.max(1, Math.round(file.size / 4000)),
             file.name,
-            { replyTo: activeReply }
+            { replyTo: activeReply, isPrivate: isPrivacyChat || undefined }
           );
           setReplyTo(null);
           onMessageSent(saved);
@@ -2244,6 +2436,7 @@ export function ChatRoom({
             fileSize: file.size,
             text: file.name,
             replyTo: activeReply,
+            isPrivate: isPrivacyChat || undefined,
           });
           setReplyTo(null);
           onMessageSent(saved);
@@ -2286,11 +2479,16 @@ export function ChatRoom({
     const sendLoc = async (lat: number, lng: number, label: string) => {
       setSending(true);
       try {
-        const saved = await dbService.sendLocationMessage(token, peer.id, {
-          lat,
-          lng,
-          label,
-        });
+        const saved = await dbService.sendLocationMessage(
+          token,
+          peer.id,
+          {
+            lat,
+            lng,
+            label,
+          },
+          { isPrivate: isPrivacyChat || undefined }
+        );
         onMessageSent(saved);
       } catch (err: unknown) {
         setComposerError(err instanceof Error ? err.message : t.errors.generic);
@@ -2323,11 +2521,16 @@ export function ChatRoom({
     setTrayMode("none");
     setSending(true);
     try {
-      const saved = await dbService.sendContactMessage(token, peer.id, {
-        id: cUser.id,
-        name: cUser.name,
-        phone: cUser.phone,
-      });
+      const saved = await dbService.sendContactMessage(
+        token,
+        peer.id,
+        {
+          id: cUser.id,
+          name: cUser.name,
+          phone: cUser.phone,
+        },
+        { isPrivate: isPrivacyChat || undefined }
+      );
       onMessageSent(saved);
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.errors.generic);
@@ -2440,11 +2643,15 @@ export function ChatRoom({
       };
 
       mediaRecorderRef.current = recorder;
-      // Avoid simultaneous SpeechRecognition mic contention when server speech detection is available.
-      // Only run live browser SpeechRecognition in standalone mode without server speech API.
-      speechCapturerRef.current = isStandaloneNative()
-        ? startLiveSpeechCapture(language)
-        : null;
+      // Avoid simultaneous SpeechRecognition mic contention when server speech API
+      // or native Android 13+ PCM audio-source transcription is available.
+      const canUseNativeAudioSource = isStandaloneNative()
+        ? await supportsNativeAudioSourceTranscription()
+        : false;
+      speechCapturerRef.current =
+        isStandaloneNative() && !canUseNativeAudioSource
+          ? startLiveSpeechCapture(language)
+          : null;
       recorder.start(250);
       setRecording(true);
 
@@ -2565,6 +2772,7 @@ export function ChatRoom({
   );
 
   const handleTranslateText = async (msg: Message) => {
+    if (!outboundTranslateEnabled) return;
     const existing = textTranslations[msg.id];
     if (
       existing &&
@@ -2608,6 +2816,7 @@ export function ChatRoom({
   };
 
   const handleTranslateVoice = async (msg: Message) => {
+    if (!outboundTranslateEnabled) return;
     const existing = voiceTranslations[msg.id];
     if (
       existing &&
@@ -2638,14 +2847,22 @@ export function ChatRoom({
 
     try {
       const fallbackTranscript =
-        msg.text?.trim() || getRememberedVoiceTranscript(msg.id) || "";
+        existing?.result?.transcript?.trim() ||
+        msg.text?.trim() ||
+        getRememberedVoiceTranscript(msg.id) ||
+        "";
       let audioBase64 = msg.audioBase64 || "";
       if (!audioBase64 && msg.audioUrl) {
         try {
           audioBase64 = await dbService.fetchVoiceAudioBase64(msg.audioUrl);
         } catch {
-          if (!fallbackTranscript) {
-            throw new Error(t.chatRoom.translationError);
+          try {
+            await new Promise((r) => setTimeout(r, 350));
+            audioBase64 = await dbService.fetchVoiceAudioBase64(msg.audioUrl);
+          } catch {
+            if (!fallbackTranscript) {
+              throw new Error(t.chatRoom.translationError);
+            }
           }
         }
       }
@@ -2659,7 +2876,8 @@ export function ChatRoom({
         translateTarget,
         true,
         voiceGender,
-        fallbackTranscript
+        fallbackTranscript,
+        language
       );
       if (!result.translatedAudioBase64 && !result.translatedText?.trim()) {
         throw new Error(t.chatRoom.translationError);
@@ -2725,6 +2943,15 @@ export function ChatRoom({
       [peer.id]: enable ? defaultPrivacyTimer : "off",
     };
     try {
+      if (!enable && isPrivacyChat && autoDeleteMode === "on_exit") {
+        const privateIds = collectPrivateMessageIds(messages);
+        if (privateIds.length > 0) {
+          privacySessionReceivedIdsRef.current.clear();
+          scrubPrivateLocalCaches(privateIds);
+          onClearPrivateMessages(peer.id, privateIds);
+          dbService.clearPrivateMessages(token, peer.id, privateIds).catch(() => {});
+        }
+      }
       const updated = await authService.updatePreferences(token, {
         privacyConversationIds: nextPrivacy,
         autoDeleteTimers: nextTimers,
@@ -3186,7 +3413,7 @@ export function ChatRoom({
   return (
     <div
       className={`relative flex flex-col h-full transition-colors duration-200 ${
-        isPrivacyChat ? "bg-[#181C24] text-slate-100" : wallpaper.extraClass
+        isPrivacyChat ? "bg-[#181C24] text-slate-100 select-none" : wallpaper.extraClass
       }`}
       style={isPrivacyChat ? undefined : wallpaper.style}
     >
@@ -3916,6 +4143,7 @@ export function ChatRoom({
                   {renderMessageReactions(msg, isMine)}
 
                   {/* Audio-Only Voice Translation Pill (No Transcript or Text Below Voice) */}
+                  {outboundTranslateEnabled && (
                   <div className={`mt-1.5 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`}>
                     <button
                       type="button"
@@ -3963,6 +4191,7 @@ export function ChatRoom({
                       </p>
                     )}
                   </div>
+                  )}
                   </>
                   )}
                 </div>
@@ -4474,7 +4703,7 @@ export function ChatRoom({
                       {msg.text}
                     </p>
 
-                    {textTr?.visible && (
+                    {outboundTranslateEnabled && textTr?.visible && (
                       <div
                         className={`pt-2 border-t text-sm space-y-1.5 ${
                           isPrivacyChat
@@ -4523,7 +4752,7 @@ export function ChatRoom({
                       isPrivacyChat ? "text-slate-300" : "text-slate-500"
                     } ${hasFullBleedMediaWithCaption ? "px-3.5 pb-2.5" : ""}`}
                   >
-                    {msg.type === "text" ? (
+                    {outboundTranslateEnabled && msg.type === "text" ? (
                       <button
                         type="button"
                         onClick={() => handleTranslateText(msg)}
@@ -7479,6 +7708,23 @@ export function ChatRoom({
             <span>{t.chatRoom.viewOnceProtectedNotice}</span>
           </div>
         </div>
+      )}
+      {isPrivacyChat && privacyScreenShielded && (
+        <button
+          type="button"
+          onClick={() => setPrivacyScreenShielded(false)}
+          className="fixed inset-0 z-[95] bg-[#0B0F17]/95 backdrop-blur-2xl flex flex-col items-center justify-center gap-3 text-white p-6 text-center"
+        >
+          <div className="w-16 h-16 rounded-2xl bg-slate-800/90 border border-slate-700 flex items-center justify-center">
+            <ShieldAlert className="w-8 h-8 text-amber-400" />
+          </div>
+          <span className="text-base font-semibold">
+            {t.chatRoom.privacyChatBanner}
+          </span>
+          <span className="text-xs text-slate-300 max-w-xs">
+            {t.chatRoom.viewOnceProtectedNotice}
+          </span>
+        </button>
       )}
     </div>
   );

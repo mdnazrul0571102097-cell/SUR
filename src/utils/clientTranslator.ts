@@ -258,22 +258,40 @@ export function speakTranslatedVoiceLocally(
     const utterance = new SpeechSynthesisUtterance(clean);
     const locale = SPEECH_LOCALE_MAP[targetLanguage] || "en-US";
     utterance.lang = locale;
-    utterance.rate = 0.98;
-    utterance.pitch = voiceGender === "male" ? 0.88 : 1.08;
+    utterance.rate = voiceGender === "male" ? 0.96 : 0.98;
 
     const voices = window.speechSynthesis.getVoices();
     const langPrefix = targetLanguage.toLowerCase();
     const matching = voices.filter((v) =>
       v.lang.toLowerCase().startsWith(langPrefix)
     );
+    let matchedExplicitGender = false;
     if (matching.length > 0) {
+      const maleRe =
+        /male|david|mark|daniel|rishi|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
+      const femaleRe =
+        /female|zira|samantha|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
       const gendered = matching.find((v) =>
         voiceGender === "male"
-          ? /male|david|mark|daniel|rishi|hemant|tarik|maged|pablo|jorge/i.test(v.name)
-          : /female|zira|samantha|google|kalpana|heera|laila|salma|monica|helena/i.test(v.name)
+          ? maleRe.test(v.name) && !femaleRe.test(v.name)
+          : femaleRe.test(v.name) && !maleRe.test(v.name)
       );
-      utterance.voice = gendered || matching[0];
+      if (gendered) {
+        utterance.voice = gendered;
+        matchedExplicitGender = true;
+      } else {
+        utterance.voice = matching[0];
+      }
     }
+
+    utterance.pitch =
+      voiceGender === "male"
+        ? matchedExplicitGender
+          ? 0.92
+          : 0.68
+        : matchedExplicitGender
+          ? 1.04
+          : 1.1;
 
     utterance.onstart = () => callbacks?.onStart?.();
     utterance.onend = () => callbacks?.onEnd?.();
@@ -520,20 +538,39 @@ export async function normalizeAudioForSpeech(
     mean /= cappedSamples;
 
     let peak = 0;
+    let sumSq = 0;
     for (let i = 0; i < cappedSamples; i++) {
       const centered = resampled[i] - mean;
       resampled[i] = centered;
       const abs = Math.abs(centered);
       if (abs > peak) peak = abs;
+      sumSq += centered * centered;
+    }
+    const rms = Math.sqrt(sumSq / Math.max(1, cappedSamples));
+
+    // RMS-guided boost with soft limiting so quiet voices aren't suppressed by a single mic pop
+    let gain = 1;
+    if (rms > 0.0012) {
+      gain = Math.min(10, 0.16 / rms);
+    } else if (peak > 0.002) {
+      gain = Math.min(8, 0.85 / peak);
     }
 
-    // Gently boost soft speech while avoiding amplifying pure digital silence
-    const gain = peak > 0.002 ? Math.min(8, 0.85 / peak) : 1;
-    const pcmBytes = new Uint8Array(cappedSamples * 2);
+    // Pad 150ms leading silence + 350ms trailing silence so short clips are never clipped
+    const leadPad = Math.round(targetRate * 0.15);
+    const trailPad = Math.round(targetRate * 0.35);
+    const paddedSamples = leadPad + cappedSamples + trailPad;
+    const pcmBytes = new Uint8Array(paddedSamples * 2);
     const pcmView = new DataView(pcmBytes.buffer);
     for (let i = 0; i < cappedSamples; i++) {
-      const sample = Math.max(-1, Math.min(1, resampled[i] * gain));
-      pcmView.setInt16(i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      const rawScaled = resampled[i] * gain;
+      const sample = Math.abs(rawScaled) > 0.9 ? Math.tanh(rawScaled) : rawScaled;
+      const clamped = Math.max(-1, Math.min(1, sample));
+      pcmView.setInt16(
+        (leadPad + i) * 2,
+        clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff,
+        true
+      );
     }
 
     const wavBytes = buildWavFromPcm16(pcmBytes, targetRate);
@@ -552,15 +589,177 @@ export async function normalizeAudioForSpeech(
 }
 
 interface SurSpeechPluginLike {
+  isAvailable?: () => Promise<{ available?: boolean; supportsAudioSource?: boolean }>;
   transcribePcm: (opts: {
     pcmBase64: string;
     locale: string;
-  }) => Promise<{ transcript?: string; supported?: boolean }>;
+  }) => Promise<{ transcript?: string; supported?: boolean; errorCode?: number }>;
   synthesizeSpeech?: (opts: {
     text: string;
     locale: string;
     gender?: string;
-  }) => Promise<{ audioBase64?: string; mimeType?: string }>;
+  }) => Promise<{ audioBase64?: string; mimeType?: string; matchedGender?: boolean }>;
+}
+
+let cachedNativeAudioSourceSupport: boolean | null = null;
+
+export async function supportsNativeAudioSourceTranscription(): Promise<boolean> {
+  if (cachedNativeAudioSourceSupport !== null) return cachedNativeAudioSourceSupport;
+  if (typeof window === "undefined") return false;
+  try {
+    const cap = (
+      window as unknown as {
+        Capacitor?: { Plugins?: { SurSpeech?: SurSpeechPluginLike } };
+      }
+    ).Capacitor;
+    const plugin = cap?.Plugins?.SurSpeech;
+    if (!plugin || typeof plugin.isAvailable !== "function") {
+      cachedNativeAudioSourceSupport = false;
+      return false;
+    }
+    const res = await plugin.isAvailable();
+    cachedNativeAudioSourceSupport = Boolean(res?.available && res?.supportsAudioSource);
+    return cachedNativeAudioSourceSupport;
+  } catch {
+    cachedNativeAudioSourceSupport = false;
+    return false;
+  }
+}
+
+/**
+ * Lowers pitch & vocal-tract formants into a natural male vocal register while
+ * preserving original speaking duration using Hanning-windowed WSOLA + resampling.
+ * Used ONLY when male voice is requested but fallback TTS only provides a female voice.
+ */
+async function convertAudioToMaleVoice(
+  audioBase64: string,
+  mimeType: string,
+  pitchFactor = 0.74
+): Promise<{ audioBase64: string; mimeType: string } | null> {
+  if (!audioBase64 || typeof window === "undefined") return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+
+  let ctx: AudioContext | null = null;
+  try {
+    ctx = new AudioCtx();
+    const rawBuf = base64ToArrayBuffer(audioBase64);
+    const decoded = await ctx.decodeAudioData(rawBuf.slice(0));
+    const sr = decoded.sampleRate || 24000;
+    const srcLen = decoded.length;
+    if (srcLen < Math.round(sr * 0.12)) return null;
+
+    // Downmix to mono Float32
+    const numCh = decoded.numberOfChannels;
+    const mono = new Float32Array(srcLen);
+    for (let c = 0; c < numCh; c++) {
+      const chData = decoded.getChannelData(c);
+      for (let i = 0; i < srcLen; i++) {
+        mono[i] += chData[i] / numCh;
+      }
+    }
+
+    // Step 1: WSOLA time-compress by pitchFactor (same pitch, shorter by pitchFactor)
+    const winSize = Math.max(256, Math.round(sr * 0.028) & ~1);
+    const hopOut = winSize >> 1;
+    const hopIn = Math.max(hopOut + 1, Math.round(hopOut / pitchFactor));
+    const searchRadius = Math.max(32, Math.round(sr * 0.006));
+    const compLen = Math.max(winSize, Math.round(srcLen * pitchFactor));
+
+    const hann = new Float32Array(winSize);
+    for (let i = 0; i < winSize; i++) {
+      hann[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (winSize - 1)));
+    }
+
+    const compressed = new Float32Array(compLen + winSize);
+    const norm = new Float32Array(compLen + winSize);
+
+    // Seed first frame directly
+    for (let i = 0; i < winSize && i < srcLen; i++) {
+      compressed[i] += mono[i] * hann[i];
+      norm[i] += hann[i];
+    }
+
+    let outPos = hopOut;
+    let inPos = hopIn;
+    while (outPos + winSize <= compressed.length && inPos + winSize < srcLen) {
+      // Find best lag around inPos maximizing correlation with existing overlap tail
+      let bestOffset = 0;
+      let bestCorr = -Infinity;
+      const minOff = Math.max(-searchRadius, -inPos);
+      const maxOff = Math.min(searchRadius, srcLen - winSize - inPos);
+
+      for (let off = minOff; off <= maxOff; off += 2) {
+        let corr = 0;
+        const candStart = inPos + off;
+        for (let k = 0; k < hopOut; k += 2) {
+          corr += compressed[outPos + k] * mono[candStart + k];
+        }
+        if (corr > bestCorr) {
+          bestCorr = corr;
+          bestOffset = off;
+        }
+      }
+
+      const chosenStart = inPos + bestOffset;
+      for (let i = 0; i < winSize; i++) {
+        const w = hann[i];
+        compressed[outPos + i] += mono[chosenStart + i] * w;
+        norm[outPos + i] += w;
+      }
+
+      outPos += hopOut;
+      inPos += hopIn;
+    }
+
+    const validCompLen = Math.min(compLen, outPos + hopOut);
+    for (let i = 0; i < validCompLen; i++) {
+      if (norm[i] > 1e-4) compressed[i] /= norm[i];
+    }
+
+    // Step 2: Resample validCompLen -> outRate (22050Hz) preserving original duration
+    // Reading compressed signal slower by pitchFactor lowers pitch & vocal formants cleanly.
+    const outRate = 22050;
+    const origDuration = srcLen / sr;
+    const outLen = Math.max(1, Math.round(origDuration * outRate));
+    const pcmBytes = new Uint8Array(outLen * 2);
+    const pcmView = new DataView(pcmBytes.buffer);
+    const step = (validCompLen - 1) / Math.max(1, outLen - 1);
+
+    let peak = 0;
+    const shifted = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const pos = i * step;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = compressed[Math.min(idx, validCompLen - 1)];
+      const s1 = compressed[Math.min(idx + 1, validCompLen - 1)];
+      const v = s0 + (s1 - s0) * frac;
+      shifted[i] = v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+
+    const gain = peak > 0.01 ? Math.min(1.5, 0.9 / peak) : 1;
+    for (let i = 0; i < outLen; i++) {
+      const s = Math.max(-1, Math.min(1, shifted[i] * gain));
+      pcmView.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    }
+
+    const wavBytes = buildWavFromPcm16(pcmBytes, outRate);
+    return {
+      audioBase64: uint8ToBase64(wavBytes),
+      mimeType: "audio/wav",
+    };
+  } catch {
+    return null;
+  } finally {
+    if (ctx) {
+      ctx.close().catch(() => {});
+    }
+  }
 }
 
 function splitTextForTts(text: string, maxLen = 175): string[] {
@@ -587,7 +786,8 @@ export function estimateSpeechDurationSec(text: string, fallbackSec = 2): number
 
 /**
  * Synthesizes real playable audio (WAV via Android native TTS or MP3 via Google Translate TTS)
- * so outbound translated voice notes ALWAYS send as translated voice messages even in standalone APK.
+ * so outbound translated voice notes ALWAYS send as translated voice messages even in standalone APK,
+ * and ALWAYS honors Male vs Female voice selection.
  */
 export async function synthesizeTranslatedAudioDirect(
   text: string,
@@ -597,7 +797,7 @@ export async function synthesizeTranslatedAudioDirect(
   const clean = text.trim();
   if (!clean || typeof window === "undefined") return null;
 
-  // 1) Native Android TextToSpeech -> real WAV file (works offline & online in all languages)
+  // 1) Native Android TextToSpeech -> real WAV file (selects true Male/Female Android Voice)
   try {
     const cap = (
       window as unknown as {
@@ -613,9 +813,20 @@ export async function synthesizeTranslatedAudioDirect(
         gender: voiceGender,
       });
       if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) {
+        const mime = nativeRes.mimeType || "audio/wav";
+        // If user chose Male but Android device only has a female voice pack for this language,
+        // deepen the synthesized WAV into a natural male vocal register.
+        if (voiceGender === "male" && nativeRes.matchedGender === false) {
+          const maleShifted = await convertAudioToMaleVoice(
+            nativeRes.audioBase64,
+            mime,
+            0.78
+          );
+          if (maleShifted) return maleShifted;
+        }
         return {
           audioBase64: nativeRes.audioBase64,
-          mimeType: nativeRes.mimeType || "audio/wav",
+          mimeType: mime,
         };
       }
     }
@@ -623,7 +834,7 @@ export async function synthesizeTranslatedAudioDirect(
     // Fall through to HTTPS TTS
   }
 
-  // 2) Direct HTTPS Google Translate TTS (returns real audio/mpeg playable on Android & browsers)
+  // 2) Direct HTTPS Google Translate TTS (always female natively -> shift to male register when Male selected)
   try {
     const chunks = splitTextForTts(clean, 175);
     const parts: Uint8Array[] = [];
@@ -650,8 +861,17 @@ export async function synthesizeTranslatedAudioDirect(
         merged.set(p, offset);
         offset += p.length;
       }
+      const rawBase64 = uint8ToBase64(merged);
+      if (voiceGender === "male") {
+        const maleShifted = await convertAudioToMaleVoice(
+          rawBase64,
+          "audio/mpeg",
+          0.74
+        );
+        if (maleShifted) return maleShifted;
+      }
       return {
-        audioBase64: uint8ToBase64(merged),
+        audioBase64: rawBase64,
         mimeType: "audio/mpeg",
       };
     }
@@ -665,11 +885,12 @@ export async function synthesizeTranslatedAudioDirect(
 /**
  * Uses the native Android 13+ SpeechRecognizer audio-source plugin (SurSpeech)
  * to transcribe recorded/received 16kHz PCM voice messages in standalone APK mode.
- * Always tries the speaker's likely spoken language FIRST (not the target translation language).
+ * Includes cooldown between attempts and busy-retry to eliminate intermittent failures.
  */
 export async function transcribeAudioOnNativeAndroid(
   pcm16kBase64: string,
-  spokenLanguageHint: LanguageCode
+  spokenLanguageHint: LanguageCode,
+  targetLanguage?: LanguageCode
 ): Promise<string> {
   if (!pcm16kBase64 || typeof window === "undefined") return "";
   const cap = (
@@ -681,18 +902,48 @@ export async function transcribeAudioOnNativeAndroid(
   if (!plugin || typeof plugin.transcribePcm !== "function") return "";
 
   const preferredLocale = SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD";
-  const localesToTry = Array.from(
-    new Set([preferredLocale, "bn-BD", "en-US", "ar-SA", "hi-IN", "ur-PK"])
-  ).slice(0, 3);
+  const targetLocale = targetLanguage ? SPEECH_LOCALE_MAP[targetLanguage] : "";
+  const baseOrder = ["bn-BD", "bn-IN", "en-US", "ar-SA", "hi-IN", "ur-PK", "es-ES"];
 
-  for (const locale of localesToTry) {
+  const candidateLocales: string[] = [];
+  if (preferredLocale && preferredLocale !== targetLocale) {
+    candidateLocales.push(preferredLocale);
+    if (preferredLocale === "bn-BD") candidateLocales.push("bn-IN");
+  }
+  for (const loc of baseOrder) {
+    if (loc !== targetLocale) {
+      candidateLocales.push(loc);
+    }
+  }
+  if (targetLocale) {
+    candidateLocales.push(targetLocale);
+  }
+  const localesToTry = Array.from(new Set(candidateLocales)).slice(0, 6);
+
+  const waitMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+  for (let i = 0; i < localesToTry.length; i++) {
+    const locale = localesToTry[i];
+    if (i > 0) {
+      // Allow Android SpeechRecognizer teardown to complete before next session
+      await waitMs(260);
+    }
     try {
-      const res = await plugin.transcribePcm({ pcmBase64: pcm16kBase64, locale });
+      let res = await plugin.transcribePcm({ pcmBase64: pcm16kBase64, locale });
       if (res?.supported === false) return "";
-      const text = (res?.transcript || "").trim();
+      let text = (res?.transcript || "").trim();
       if (text) return text;
+
+      // Retry same locale once if Android recognizer was briefly busy (ERROR_RECOGNIZER_BUSY = 8)
+      if (res?.errorCode === 8) {
+        await waitMs(520);
+        res = await plugin.transcribePcm({ pcmBase64: pcm16kBase64, locale });
+        if (res?.supported === false) return "";
+        text = (res?.transcript || "").trim();
+        if (text) return text;
+      }
     } catch {
-      return "";
+      // Continue trying remaining locales instead of giving up early
     }
   }
   return "";

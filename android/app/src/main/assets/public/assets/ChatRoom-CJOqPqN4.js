@@ -1,12 +1,12 @@
-import { A as stopLocalSpeechPlayback, B as setNativeSecureScreen, Bt as ChevronDown, C as BLOCKED_USERS_CHANGED_EVENT, Ct as ShieldCheck, D as rememberVoiceTranscript, Dt as Phone, E as getRememberedVoiceTranscript, Et as Pin, G as GROUP_PHOTO_CHANGED_EVENT, Gt as ArrowLeft, Ht as Camera, It as FileText, K as compressGroupPhotoFile, Kt as createLucideIcon, Mt as Lock, O as speakTranslatedVoiceLocally, Ot as PhoneMissed, Pt as Image, St as Trash2, T as estimateSpeechDurationSec, Tt as Plus, U as require_jsx_runtime, Ut as Bell, V as useBackHandler, Vt as Check, W as authService, Wt as BellOff, X as isStandaloneNative, a as hasDownloadedMediaOnDevice, b as getAdaptiveVoiceBitrate, bt as Users, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, f as getCustomWallpaperUrl, ft as SUPPORTED_LANGUAGES, g as acquireCleanVoiceRecordingStream, jt as MapPin, k as startLiveSpeechCapture, kt as Mic, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, mt as getLocaleForLanguage, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as TRANSLATIONS, q as getGroupPhoto, qt as require_react, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, vt as X, w as dbService, wt as Search, yt as Video, z as Avatar } from "./index-JwAbbxxP.js";
-import { t as Copy } from "./copy-AFFWxf64.js";
-import { a as Square, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-D3pRiw65.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-BOSEBG64.js";
-import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-CBm17Nj2.js";
-import { t as ShieldAlert } from "./shield-alert-BzQTrVEi.js";
-import { t as Sparkles } from "./sparkles-Cr9v4or6.js";
-import { t as UserPlus } from "./user-plus-DN2HONJk.js";
-import { t as Volume2 } from "./volume-2-BkVtiMHq.js";
+import { A as stopLocalSpeechPlayback, At as Mic, B as Avatar, C as BLOCKED_USERS_CHANGED_EVENT, Ct as Trash2, D as rememberVoiceTranscript, Dt as Pin, E as getRememberedVoiceTranscript, Et as Plus, Ft as Image, G as authService, Gt as BellOff, H as useBackHandler, Ht as Check, J as getGroupPhoto, Jt as require_react, K as GROUP_PHOTO_CHANGED_EVENT, Kt as ArrowLeft, Lt as FileText, Mt as MapPin, Nt as Lock, O as speakTranslatedVoiceLocally, Ot as Phone, T as estimateSpeechDurationSec, Tt as Search, Ut as Camera, V as setNativeSecureScreen, Vt as ChevronDown, W as require_jsx_runtime, Wt as Bell, Z as isStandaloneNative, a as hasDownloadedMediaOnDevice, b as getAdaptiveVoiceBitrate, bt as Video, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, f as getCustomWallpaperUrl, g as acquireCleanVoiceRecordingStream, ht as getLocaleForLanguage, j as supportsNativeAudioSourceTranscription, k as startLiveSpeechCapture, kt as PhoneMissed, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, mt as TRANSLATIONS, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as SUPPORTED_LANGUAGES, q as compressGroupPhotoFile, qt as createLucideIcon, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, w as dbService, wt as ShieldCheck, xt as Users, yt as X } from "./index-D0ofzcgh.js";
+import { t as Copy } from "./copy-BCNMbqXR.js";
+import { a as Square, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-DUSbwTeC.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-DrbJf-aK.js";
+import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-BG6l1kDm.js";
+import { t as ShieldAlert } from "./shield-alert-CIA4dzL7.js";
+import { t as Sparkles } from "./sparkles-DSHUO-2M.js";
+import { t as UserPlus } from "./user-plus-Cr4Nke0c.js";
+import { t as Volume2 } from "./volume-2-C6JJkzCS.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -540,7 +540,7 @@ function formatBytes(bytes) {
 	if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
 	return `${(bytes / 1048576).toFixed(2)} MB`;
 }
-function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, language, lowDataMode, autoDownloadMedia = "wifi", chatBackground = "default", chatFontSize = "medium", translationLanguage, autoTranslateIncoming = false, onBack, onStartCall, onQueueMessage, onMessageSent, onDeleteMessage, onUserUpdated, onClearMessages, onOpenPeerChat, onContactDeleted }) {
+function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, language, lowDataMode, autoDownloadMedia = "wifi", chatBackground = "default", chatFontSize = "medium", translationLanguage, autoTranslateIncoming = false, onBack, onStartCall, onQueueMessage, onMessageSent, onDeleteMessage, onUserUpdated, onClearMessages, onClearPrivateMessages, onOpenPeerChat, onContactDeleted }) {
 	const t = TRANSLATIONS[language];
 	const locale = getLocaleForLanguage(language);
 	const [draft, setDraft] = (0, import_react.useState)("");
@@ -605,6 +605,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const [consumedViewOnceIds, setConsumedViewOnceIds] = (0, import_react.useState)({});
 	const [viewOnceViewer, setViewOnceViewer] = (0, import_react.useState)(null);
 	const [viewOnceShielded, setViewOnceShielded] = (0, import_react.useState)(false);
+	const [privacyScreenShielded, setPrivacyScreenShielded] = (0, import_react.useState)(false);
+	const privacyShieldTimerRef = (0, import_react.useRef)(null);
 	const [lightboxMedia, setLightboxMedia] = (0, import_react.useState)(null);
 	const [lightboxMenuOpen, setLightboxMenuOpen] = (0, import_react.useState)(false);
 	const [replyTo, setReplyTo] = (0, import_react.useState)(null);
@@ -667,7 +669,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const visibleMessages = (0, import_react.useMemo)(() => {
 		if (!autoDeleteMaxAgeMs) return messages;
 		const cutoff = autoDeleteNow - autoDeleteMaxAgeMs;
-		return messages.filter((m) => m.createdAt >= cutoff);
+		return messages.filter((m) => !m.isPrivate || m.createdAt >= cutoff);
 	}, [
 		messages,
 		autoDeleteMaxAgeMs,
@@ -925,12 +927,13 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		return () => clearInterval(timer);
 	}, [autoDeleteMode, peer.id]);
 	(0, import_react.useEffect)(() => {
-		if (!autoTranslateIncoming) return;
+		if (!outboundTranslateEnabled || !autoTranslateIncoming) return;
 		for (const msg of visibleMessages) if (msg.senderId !== currentUser.id && msg.type === "text" && msg.text.trim() && !textTranslations[msg.id] && !autoTranslatedIdsRef.current.has(msg.id)) {
 			autoTranslatedIdsRef.current.add(msg.id);
 			handleTranslateText(msg);
 		}
 	}, [
+		outboundTranslateEnabled,
 		autoTranslateIncoming,
 		visibleMessages,
 		peer.id,
@@ -977,28 +980,101 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		vv.addEventListener("resize", handleViewportResize);
 		return () => vv.removeEventListener("resize", handleViewportResize);
 	}, [searchOpen]);
+	const knownMessageIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const privacySessionReceivedIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const privacySessionStartedAtRef = (0, import_react.useRef)(isPrivacyChat ? Date.now() : 0);
+	const prevPrivacySessionStateRef = (0, import_react.useRef)({
+		peerId: peer.id,
+		isPrivacy: isPrivacyChat
+	});
+	(0, import_react.useEffect)(() => {
+		const prev = prevPrivacySessionStateRef.current;
+		if (prev.peerId !== peer.id) {
+			knownMessageIdsRef.current = new Set(messages.map((m) => m.id));
+			privacySessionReceivedIdsRef.current = /* @__PURE__ */ new Set();
+			privacySessionStartedAtRef.current = isPrivacyChat ? Date.now() : 0;
+			prevPrivacySessionStateRef.current = {
+				peerId: peer.id,
+				isPrivacy: isPrivacyChat
+			};
+			return;
+		}
+		if (!prev.isPrivacy && isPrivacyChat) {
+			knownMessageIdsRef.current = new Set(messages.map((m) => m.id));
+			privacySessionReceivedIdsRef.current = /* @__PURE__ */ new Set();
+			privacySessionStartedAtRef.current = Date.now();
+		} else if (prev.isPrivacy && !isPrivacyChat) privacySessionStartedAtRef.current = 0;
+		prevPrivacySessionStateRef.current = {
+			peerId: peer.id,
+			isPrivacy: isPrivacyChat
+		};
+		if (!isPrivacyChat) {
+			messages.forEach((m) => knownMessageIdsRef.current.add(m.id));
+			return;
+		}
+		const startedAt = privacySessionStartedAtRef.current;
+		for (const m of messages) {
+			if (knownMessageIdsRef.current.has(m.id)) continue;
+			knownMessageIdsRef.current.add(m.id);
+			if (m.isPrivate || m.senderId !== currentUser.id && startedAt > 0 && m.createdAt >= startedAt - 5e3) privacySessionReceivedIdsRef.current.add(m.id);
+		}
+	}, [
+		messages,
+		isPrivacyChat,
+		peer.id,
+		currentUser.id
+	]);
+	const scrubPrivateLocalCaches = (privateIds) => {
+		if (privateIds.length === 0) return;
+		const idSet = new Set(privateIds);
+		privateIds.forEach((id) => {
+			sessionMediaCache.delete(id);
+		});
+		try {
+			const stored = readStoredMessageReactions();
+			let changed = false;
+			for (const id of idSet) if (id in stored) {
+				delete stored[id];
+				changed = true;
+			}
+			if (changed) saveStoredMessageReactions(stored);
+		} catch {}
+	};
+	const collectPrivateMessageIds = (list) => {
+		const ids = new Set(privacySessionReceivedIdsRef.current);
+		for (const m of list) if (m.isPrivate) ids.add(m.id);
+		return Array.from(ids);
+	};
 	const privacyExitStateRef = (0, import_react.useRef)({
 		peerId: peer.id,
 		token,
 		shouldDeleteOnExit: isPrivacyChat && autoDeleteMode === "on_exit",
-		hasMessages: messages.length > 0,
-		onClearMessages
+		messages,
+		onClearPrivateMessages
 	});
 	privacyExitStateRef.current = {
 		peerId: peer.id,
 		token,
 		shouldDeleteOnExit: isPrivacyChat && autoDeleteMode === "on_exit",
-		hasMessages: messages.length > 0,
-		onClearMessages
+		messages,
+		onClearPrivateMessages
 	};
 	(0, import_react.useEffect)(() => {
 		const activePeerId = peer.id;
-		return () => {
+		const flushPrivateOnExit = () => {
 			const st = privacyExitStateRef.current;
-			if (st.peerId === activePeerId && st.shouldDeleteOnExit && st.hasMessages) {
-				st.onClearMessages(activePeerId);
-				dbService.clearChatHistory(st.token, activePeerId).catch(() => {});
-			}
+			if (st.peerId !== activePeerId || !st.shouldDeleteOnExit) return;
+			const privateIds = collectPrivateMessageIds(st.messages);
+			if (privateIds.length === 0) return;
+			privacySessionReceivedIdsRef.current.clear();
+			scrubPrivateLocalCaches(privateIds);
+			st.onClearPrivateMessages(activePeerId, privateIds);
+			dbService.clearPrivateMessages(st.token, activePeerId, privateIds).catch(() => {});
+		};
+		window.addEventListener("pagehide", flushPrivateOnExit);
+		return () => {
+			window.removeEventListener("pagehide", flushPrivateOnExit);
+			flushPrivateOnExit();
 		};
 	}, [peer.id]);
 	(0, import_react.useEffect)(() => {
@@ -1033,16 +1109,71 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		setPendingBatch(null);
 		setViewOnceViewer(null);
 		setViewOnceShielded(false);
+		setPrivacyScreenShielded(false);
 		setLightboxMedia(null);
 		setLightboxMenuOpen(false);
 	}, [peer.id]);
 	(0, import_react.useEffect)(() => {
-		if (!viewOnceViewer) {
+		setNativeSecureScreen(isPrivacyChat || Boolean(viewOnceViewer));
+		return () => {
 			setNativeSecureScreen(false);
+		};
+	}, [isPrivacyChat, viewOnceViewer]);
+	(0, import_react.useEffect)(() => {
+		if (!isPrivacyChat) {
+			if (privacyShieldTimerRef.current) {
+				clearTimeout(privacyShieldTimerRef.current);
+				privacyShieldTimerRef.current = null;
+			}
+			setPrivacyScreenShielded(false);
+			return;
+		}
+		const triggerTemporaryShield = () => {
+			setPrivacyScreenShielded(true);
+			if (privacyShieldTimerRef.current) clearTimeout(privacyShieldTimerRef.current);
+			privacyShieldTimerRef.current = setTimeout(() => {
+				if (!document.hidden) setPrivacyScreenShielded(false);
+				privacyShieldTimerRef.current = null;
+			}, 2200);
+		};
+		const isScreenshotCombo = (e) => {
+			const k = e.key.toLowerCase();
+			return e.key === "PrintScreen" || (e.ctrlKey || e.metaKey) && (k === "s" || k === "p") || (e.ctrlKey || e.metaKey) && e.shiftKey && (k === "s" || k === "3" || k === "4" || k === "5");
+		};
+		const handleBlockScreenshotKey = (e) => {
+			if (!isScreenshotCombo(e)) return;
+			e.preventDefault();
+			e.stopPropagation();
+			if (e.key === "PrintScreen" && navigator.clipboard?.writeText) navigator.clipboard.writeText("").catch(() => {});
+			triggerTemporaryShield();
+		};
+		const onVisibilityChange = () => {
+			if (document.hidden) setPrivacyScreenShielded(true);
+			else if (!privacyShieldTimerRef.current) setPrivacyScreenShielded(false);
+		};
+		const onBeforePrint = () => {
+			triggerTemporaryShield();
+		};
+		window.addEventListener("keydown", handleBlockScreenshotKey, true);
+		window.addEventListener("keyup", handleBlockScreenshotKey, true);
+		window.addEventListener("beforeprint", onBeforePrint);
+		document.addEventListener("visibilitychange", onVisibilityChange);
+		return () => {
+			if (privacyShieldTimerRef.current) {
+				clearTimeout(privacyShieldTimerRef.current);
+				privacyShieldTimerRef.current = null;
+			}
+			window.removeEventListener("keydown", handleBlockScreenshotKey, true);
+			window.removeEventListener("keyup", handleBlockScreenshotKey, true);
+			window.removeEventListener("beforeprint", onBeforePrint);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+		};
+	}, [isPrivacyChat]);
+	(0, import_react.useEffect)(() => {
+		if (!viewOnceViewer) {
 			setViewOnceShielded(false);
 			return;
 		}
-		setNativeSecureScreen(true);
 		setViewOnceShielded(false);
 		const activateShield = () => setViewOnceShielded(true);
 		const onVisibilityChange = () => {
@@ -1059,7 +1190,6 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		window.addEventListener("keydown", onKeyDown, true);
 		document.addEventListener("visibilitychange", onVisibilityChange);
 		return () => {
-			setNativeSecureScreen(false);
 			window.removeEventListener("blur", activateShield);
 			window.removeEventListener("keydown", onKeyDown, true);
 			document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -1142,7 +1272,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			try {
 				localStorage.setItem(OUTBOUND_TRANSLATE_STORAGE_KEY, next ? "1" : "0");
 			} catch {}
-			if (!next) setSendMenuOpen(false);
+			if (!next) {
+				setSendMenuOpen(false);
+				if (playingAudioId?.startsWith("voice_tr_")) stopAudioPlayback();
+			}
 			return next;
 		});
 	};
@@ -1481,9 +1614,16 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		setForwardingToId(targetPeerId);
 		setComposerError("");
 		try {
+			const targetIsPrivate = privacyIds.includes(targetPeerId) || void 0;
 			let saved;
-			if (forwardMsg.type === "text") saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text, { forwarded: true });
-			else if (forwardMsg.type === "voice" && forwardMsg.audioBase64) saved = await dbService.sendVoiceMessage(token, targetPeerId, forwardMsg.audioBase64, forwardMsg.audioMimeType || "audio/webm", forwardMsg.durationSec || 1, forwardMsg.text, { forwarded: true });
+			if (forwardMsg.type === "text") saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text, {
+				forwarded: true,
+				isPrivate: targetIsPrivate
+			});
+			else if (forwardMsg.type === "voice" && forwardMsg.audioBase64) saved = await dbService.sendVoiceMessage(token, targetPeerId, forwardMsg.audioBase64, forwardMsg.audioMimeType || "audio/webm", forwardMsg.durationSec || 1, forwardMsg.text, {
+				forwarded: true,
+				isPrivate: targetIsPrivate
+			});
 			else if (forwardMsg.type === "image" || forwardMsg.type === "video") {
 				const dataUrl = await ensureMediaDataUrl(forwardMsg);
 				const b64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
@@ -1495,7 +1635,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					fileName: forwardMsg.fileName || `sur_${forwardMsg.type}`,
 					fileSize: forwardMsg.fileSize || Math.floor(b64.length * 3 / 4),
 					text: forwardMsg.text,
-					forwarded: true
+					forwarded: true,
+					isPrivate: targetIsPrivate
 				});
 				setDownloadedMedia((prev) => ({
 					...prev,
@@ -1508,11 +1649,21 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				fileName: forwardMsg.fileName || t.chatRoom.documentLabel,
 				fileSize: forwardMsg.fileSize || 0,
 				text: forwardMsg.text,
-				forwarded: true
+				forwarded: true,
+				isPrivate: targetIsPrivate
 			});
-			else if (forwardMsg.type === "location" && forwardMsg.location) saved = await dbService.sendLocationMessage(token, targetPeerId, forwardMsg.location, { forwarded: true });
-			else if (forwardMsg.type === "contact" && forwardMsg.sharedContact) saved = await dbService.sendContactMessage(token, targetPeerId, forwardMsg.sharedContact, { forwarded: true });
-			else saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text || t.chatRoom.messageLabel, { forwarded: true });
+			else if (forwardMsg.type === "location" && forwardMsg.location) saved = await dbService.sendLocationMessage(token, targetPeerId, forwardMsg.location, {
+				forwarded: true,
+				isPrivate: targetIsPrivate
+			});
+			else if (forwardMsg.type === "contact" && forwardMsg.sharedContact) saved = await dbService.sendContactMessage(token, targetPeerId, forwardMsg.sharedContact, {
+				forwarded: true,
+				isPrivate: targetIsPrivate
+			});
+			else saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text || t.chatRoom.messageLabel, {
+				forwarded: true,
+				isPrivate: targetIsPrivate
+			});
 			onMessageSent(saved);
 			setForwardMsg(null);
 			setLightboxMedia(null);
@@ -1614,6 +1765,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			type: "text",
 			text: textToSend,
 			replyTo: activeReply,
+			isPrivate: isPrivacyChat || void 0,
 			status: "sent",
 			createdAt: Date.now(),
 			pendingSync: true
@@ -1627,7 +1779,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		else requestAnimationFrame(() => scrollToLatestMessage("smooth"));
 		setSending(true);
 		try {
-			onMessageSent(await dbService.sendTextMessage(token, peer.id, textToSend, { replyTo: activeReply }), tempId);
+			onMessageSent(await dbService.sendTextMessage(token, peer.id, textToSend, {
+				replyTo: activeReply,
+				isPrivate: isPrivacyChat || void 0
+			}), tempId);
 		} catch {} finally {
 			setSending(false);
 		}
@@ -1670,6 +1825,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			audioMimeType,
 			durationSec,
 			replyTo: activeReply,
+			isPrivate: isPrivacyChat || void 0,
 			status: "sent",
 			createdAt: Date.now(),
 			pendingSync: true
@@ -1679,7 +1835,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		setComposerError("");
 		setSending(true);
 		try {
-			const saved = await dbService.sendVoiceMessage(token, peer.id, audioBase64, audioMimeType, durationSec, captionText, { replyTo: activeReply });
+			const saved = await dbService.sendVoiceMessage(token, peer.id, audioBase64, audioMimeType, durationSec, captionText, {
+				replyTo: activeReply,
+				isPrivate: isPrivacyChat || void 0
+			});
 			if (captionText.trim()) rememberVoiceTranscript(saved.id, captionText);
 			onMessageSent(saved, tempId);
 		} catch {} finally {
@@ -1887,7 +2046,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					fileName: outFileName,
 					fileSize: variant.sizeBytes,
 					text: !isViewOnce && i === 0 ? caption : "",
-					replyTo: i === 0 ? activeReply : void 0
+					replyTo: i === 0 ? activeReply : void 0,
+					isPrivate: isPrivacyChat || void 0
 				});
 				if (!isViewOnce) {
 					sessionMediaCache.set(saved.id, variant.dataUrl);
@@ -1934,7 +2094,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			setSending(true);
 			try {
 				if (forcedType === "voice" || mime.startsWith("audio/")) {
-					const saved = await dbService.sendVoiceMessage(token, peer.id, base64, mime, Math.max(1, Math.round(file.size / 4e3)), file.name, { replyTo: activeReply });
+					const saved = await dbService.sendVoiceMessage(token, peer.id, base64, mime, Math.max(1, Math.round(file.size / 4e3)), file.name, {
+						replyTo: activeReply,
+						isPrivate: isPrivacyChat || void 0
+					});
 					setReplyTo(null);
 					onMessageSent(saved);
 				} else {
@@ -1945,7 +2108,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 						fileName: file.name,
 						fileSize: file.size,
 						text: file.name,
-						replyTo: activeReply
+						replyTo: activeReply,
+						isPrivate: isPrivacyChat || void 0
 					});
 					setReplyTo(null);
 					onMessageSent(saved);
@@ -1984,7 +2148,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					lat,
 					lng,
 					label
-				}));
+				}, { isPrivate: isPrivacyChat || void 0 }));
 			} catch (err) {
 				setComposerError(err instanceof Error ? err.message : t.errors.generic);
 			} finally {
@@ -2007,7 +2171,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				id: cUser.id,
 				name: cUser.name,
 				phone: cUser.phone
-			}));
+			}, { isPrivate: isPrivacyChat || void 0 }));
 		} catch (err) {
 			setComposerError(err instanceof Error ? err.message : t.errors.generic);
 		} finally {
@@ -2090,7 +2254,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				reader.readAsDataURL(blob);
 			};
 			mediaRecorderRef.current = recorder;
-			speechCapturerRef.current = isStandaloneNative() ? startLiveSpeechCapture(language) : null;
+			const canUseNativeAudioSource = isStandaloneNative() ? await supportsNativeAudioSourceTranscription() : false;
+			speechCapturerRef.current = isStandaloneNative() && !canUseNativeAudioSource ? startLiveSpeechCapture(language) : null;
 			recorder.start(250);
 			setRecording(true);
 			recordTimerRef.current = setInterval(() => {
@@ -2173,6 +2338,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		setLightboxMedia(null);
 	}, 65);
 	const handleTranslateText = async (msg) => {
+		if (!outboundTranslateEnabled) return;
 		const existing = textTranslations[msg.id];
 		if (existing && existing.translatedText && existing.targetLanguage === translateTarget) {
 			setTextTranslations((prev) => ({
@@ -2216,6 +2382,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		}
 	};
 	const handleTranslateVoice = async (msg) => {
+		if (!outboundTranslateEnabled) return;
 		const existing = voiceTranslations[msg.id];
 		if (existing && (existing.result?.translatedAudioBase64 || existing.result?.translatedText) && existing.targetLanguage === translateTarget && existing.voiceGender === voiceGender) {
 			playTranslatedVoiceOutput(`voice_tr_${msg.id}`, existing.result, translateTarget, voiceGender);
@@ -2232,15 +2399,20 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			}
 		}));
 		try {
-			const fallbackTranscript = msg.text?.trim() || getRememberedVoiceTranscript(msg.id) || "";
+			const fallbackTranscript = existing?.result?.transcript?.trim() || msg.text?.trim() || getRememberedVoiceTranscript(msg.id) || "";
 			let audioBase64 = msg.audioBase64 || "";
 			if (!audioBase64 && msg.audioUrl) try {
 				audioBase64 = await dbService.fetchVoiceAudioBase64(msg.audioUrl);
 			} catch {
-				if (!fallbackTranscript) throw new Error(t.chatRoom.translationError);
+				try {
+					await new Promise((r) => setTimeout(r, 350));
+					audioBase64 = await dbService.fetchVoiceAudioBase64(msg.audioUrl);
+				} catch {
+					if (!fallbackTranscript) throw new Error(t.chatRoom.translationError);
+				}
 			}
 			if (!audioBase64 && !fallbackTranscript) throw new Error(t.chatRoom.translationError);
-			const result = await dbService.translateVoice(token, audioBase64, msg.audioMimeType || "audio/webm", translateTarget, true, voiceGender, fallbackTranscript);
+			const result = await dbService.translateVoice(token, audioBase64, msg.audioMimeType || "audio/webm", translateTarget, true, voiceGender, fallbackTranscript, language);
 			if (!result.translatedAudioBase64 && !result.translatedText?.trim()) throw new Error(t.chatRoom.translationError);
 			if (result.transcript) rememberVoiceTranscript(msg.id, result.transcript);
 			setVoiceTranslations((prev) => ({
@@ -2284,6 +2456,15 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			[peer.id]: enable ? defaultPrivacyTimer : "off"
 		};
 		try {
+			if (!enable && isPrivacyChat && autoDeleteMode === "on_exit") {
+				const privateIds = collectPrivateMessageIds(messages);
+				if (privateIds.length > 0) {
+					privacySessionReceivedIdsRef.current.clear();
+					scrubPrivateLocalCaches(privateIds);
+					onClearPrivateMessages(peer.id, privateIds);
+					dbService.clearPrivateMessages(token, peer.id, privateIds).catch(() => {});
+				}
+			}
 			onUserUpdated(await authService.updatePreferences(token, {
 				privacyConversationIds: nextPrivacy,
 				autoDeleteTimers: nextTimers
@@ -2635,7 +2816,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		return m ? `${m[1]} ${t.chats.membersCountLabel}` : peer.status;
 	})() : peer.online ? t.chats.online : formatLastSeen(peer.lastSeenAt, locale, t.chatRoom.lastSeenPrefix, t.chats.offline);
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: `relative flex flex-col h-full transition-colors duration-200 ${isPrivacyChat ? "bg-[#181C24] text-slate-100" : wallpaper.extraClass}`,
+		className: `relative flex flex-col h-full transition-colors duration-200 ${isPrivacyChat ? "bg-[#181C24] text-slate-100 select-none" : wallpaper.extraClass}`,
 		style: isPrivacyChat ? void 0 : wallpaper.style,
 		children: [
 			!isPrivacyChat && wallpaper.hasCustomPhoto && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -3084,7 +3265,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										]
 									}),
 									renderMessageReactions(msg, isMine),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									outboundTranslateEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: `mt-1.5 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`,
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
@@ -3379,7 +3560,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: `${fontClass} leading-relaxed whitespace-pre-wrap break-words`,
 											children: msg.text
-										}), textTr?.visible && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										}), outboundTranslateEnabled && textTr?.visible && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 											className: `pt-2 border-t text-sm space-y-1.5 ${isPrivacyChat ? "border-slate-600/60 text-slate-200" : isMine ? "border-[#B3D1FA] text-slate-800" : "border-slate-100 text-slate-700"}`,
 											children: textTr.loading ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 												className: `inline-flex items-center gap-1.5 text-xs ${isPrivacyChat ? "text-slate-300" : "text-slate-500"}`,
@@ -3402,7 +3583,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 									}),
 									!isBorderlessMediaOnly && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: `flex items-center justify-between gap-3 mt-1.5 text-[11px] ${isPrivacyChat ? "text-slate-300" : "text-slate-500"} ${hasFullBleedMediaWithCaption ? "px-3.5 pb-2.5" : ""}`,
-										children: [msg.type === "text" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										children: [outboundTranslateEnabled && msg.type === "text" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
 											onClick: () => handleTranslateText(msg),
 											className: `inline-flex items-center gap-1 font-medium transition-colors ${isPrivacyChat ? "text-sky-300 hover:text-sky-200" : "text-[#167BE0] hover:text-[#1268C4]"}`,
@@ -5642,6 +5823,25 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "px-4 py-3 text-center text-[11.5px] text-white/75 flex items-center justify-center gap-1.5 pb-safe",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldCheck, { className: "w-3.5 h-3.5 text-sky-400 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.viewOnceProtectedNotice })]
+					})
+				]
+			}),
+			isPrivacyChat && privacyScreenShielded && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+				type: "button",
+				onClick: () => setPrivacyScreenShielded(false),
+				className: "fixed inset-0 z-[95] bg-[#0B0F17]/95 backdrop-blur-2xl flex flex-col items-center justify-center gap-3 text-white p-6 text-center",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "w-16 h-16 rounded-2xl bg-slate-800/90 border border-slate-700 flex items-center justify-center",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldAlert, { className: "w-8 h-8 text-amber-400" })
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-base font-semibold",
+						children: t.chatRoom.privacyChatBanner
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-xs text-slate-300 max-w-xs",
+						children: t.chatRoom.viewOnceProtectedNotice
 					})
 				]
 			})

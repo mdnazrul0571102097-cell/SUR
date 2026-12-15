@@ -849,7 +849,7 @@ class LocalSurStore {
         const cutoff = now - durMs;
         const before = data.messages.length;
         data.messages = data.messages.filter(
-          (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
+          (m) => !(m.conversationId === convId && Boolean(m.isPrivate) && m.createdAt <= cutoff)
         );
         if (data.messages.length !== before) purgedAny = true;
       }
@@ -1486,7 +1486,7 @@ class LocalSurStore {
       const cutoff = Date.now() - durMs;
       const before = data.messages.length;
       data.messages = data.messages.filter(
-        (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
+        (m) => !(m.conversationId === convId && Boolean(m.isPrivate) && m.createdAt <= cutoff)
       );
       if (data.messages.length !== before) changed = true;
     }
@@ -1511,7 +1511,7 @@ class LocalSurStore {
     const cutoff = Date.now() - durMs;
     const before = data.messages.length;
     data.messages = data.messages.filter(
-      (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
+      (m) => !(m.conversationId === convId && Boolean(m.isPrivate) && m.createdAt <= cutoff)
     );
     const removed = before - data.messages.length;
     if (removed > 0) this.save(data);
@@ -1567,6 +1567,24 @@ class LocalSurStore {
     this.requireUser(data, token);
     data.messages = data.messages.filter((m) => m.id !== messageId);
     this.save(data);
+  }
+
+  clearPrivateMessages(
+    token: string,
+    peerId: string,
+    extraPrivateIds: string[] = []
+  ): void {
+    const data = this.load();
+    const me = this.requireUser(data, token);
+    const convId = getConversationId(me.id, peerId);
+    const extraSet = new Set(extraPrivateIds);
+    const before = data.messages.length;
+    data.messages = data.messages.filter(
+      (m) => !(m.conversationId === convId && (Boolean(m.isPrivate) || extraSet.has(m.id)))
+    );
+    if (data.messages.length !== before) {
+      this.save(data);
+    }
   }
 
   clearChatHistory(token: string, peerId: string): void {
@@ -1633,13 +1651,14 @@ class LocalSurStore {
     token: string,
     receiverId: string,
     text: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "text",
       text: text.trim(),
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
+      isPrivate: options?.isPrivate ? true : undefined,
     });
   }
 
@@ -1650,7 +1669,7 @@ class LocalSurStore {
     audioMimeType: string,
     durationSec: number,
     text?: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "voice",
@@ -1660,6 +1679,7 @@ class LocalSurStore {
       durationSec,
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
+      isPrivate: options?.isPrivate ? true : undefined,
     });
   }
 
@@ -1677,6 +1697,7 @@ class LocalSurStore {
       text?: string;
       replyTo?: ReplyPreview;
       forwarded?: boolean;
+      isPrivate?: boolean;
     }
   ): Message {
     return this.addMessage(token, receiverId, {
@@ -1690,6 +1711,7 @@ class LocalSurStore {
       fileSize: payload.fileSize,
       replyTo: payload.replyTo,
       forwarded: Boolean(payload.forwarded),
+      isPrivate: payload.isPrivate ? true : undefined,
     });
   }
 
@@ -1697,7 +1719,7 @@ class LocalSurStore {
     token: string,
     receiverId: string,
     location: { lat: number; lng: number; label?: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "location",
@@ -1705,6 +1727,7 @@ class LocalSurStore {
       location,
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
+      isPrivate: options?.isPrivate ? true : undefined,
     });
   }
 
@@ -1712,7 +1735,7 @@ class LocalSurStore {
     token: string,
     receiverId: string,
     sharedContact: { id: string; name: string; phone: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "contact",
@@ -1720,6 +1743,7 @@ class LocalSurStore {
       sharedContact,
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
+      isPrivate: options?.isPrivate ? true : undefined,
     });
   }
 

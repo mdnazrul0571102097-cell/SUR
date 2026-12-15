@@ -111,6 +111,7 @@ interface ConversationDoc {
     | "durationSec"
     | "callType"
     | "fileName"
+    | "isPrivate"
     | "status"
     | "createdAt"
   > | null;
@@ -214,6 +215,7 @@ async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
     callType: rec.callType,
     replyTo: rec.replyTo,
     forwarded: rec.forwarded,
+    isPrivate: Boolean(rec.isPrivate),
     status: rec.status,
     createdAt: rec.createdAt,
   };
@@ -311,6 +313,7 @@ function toLastMessageSummary(msg: Message): ConversationDoc["lastMessage"] {
   if (typeof msg.durationSec === "number") summary.durationSec = msg.durationSec;
   if (msg.callType) summary.callType = msg.callType;
   if (msg.fileName) summary.fileName = msg.fileName;
+  if (msg.isPrivate) summary.isPrivate = true;
   return summary;
 }
 
@@ -478,9 +481,9 @@ class SurDatabaseService {
       const convId = getConversationId(uid, peerId);
       const existingConv = convsById.get(convId);
       let lastMessage = peerLastMessage.get(peerId) || null;
-      // Preserve Privacy Chat auto-delete rules even in contact list previews on re-login
+      // Preserve Privacy Chat auto-delete rules only for private messages; never hide normal messages
       const isPrivacyPeer = (settingsPrefs.privacyConversationIds || []).includes(peerId);
-      if (isPrivacyPeer && lastMessage) {
+      if (isPrivacyPeer && lastMessage?.isPrivate) {
         const timerMode: AutoDeleteDuration =
           settingsPrefs.autoDeleteTimers?.[peerId] || "on_exit";
         const ttlMs = AUTO_DELETE_MS[timerMode] || 0;
@@ -1644,12 +1647,12 @@ class SurDatabaseService {
         msgSnap.docs.map((d) => hydrateMessage(d.data() as FirestoreMessageRecord))
       );
       if (cutoff > 0) {
-        const expiredMsgs = realMsgs.filter((m) => m.createdAt <= cutoff);
+        const expiredMsgs = realMsgs.filter((m) => Boolean(m.isPrivate) && m.createdAt <= cutoff);
         if (expiredMsgs.length > 0) {
           void this.purgeAutoDeletedMessages(token, peerId, autoDeleteDuration);
         }
-        const activeReal = realMsgs.filter((m) => m.createdAt > cutoff);
-        if (starter && convData.lastMessage !== null && starter.createdAt > cutoff) {
+        const activeReal = realMsgs.filter((m) => !m.isPrivate || m.createdAt > cutoff);
+        if (starter && convData.lastMessage !== null) {
           return [starter, ...activeReal];
         }
         return activeReal;
@@ -1695,7 +1698,7 @@ class SurDatabaseService {
       const remaining: FirestoreMessageRecord[] = [];
       for (const d of msgsSnap.docs) {
         const rec = d.data() as FirestoreMessageRecord;
-        if (rec.createdAt <= cutoff) {
+        if (Boolean(rec.isPrivate) && rec.createdAt <= cutoff) {
           batch.delete(d.ref);
           deletedCount++;
           if (rec.mediaStoragePath) {
@@ -1724,9 +1727,9 @@ class SurDatabaseService {
 
   /**
    * Enforces Privacy Chat auto-delete rules across logout, forced logout, and phone re-login:
-   * - "on_exit" (default): erases any leftover Privacy Chat messages & media
-   * - "24h" / "7d": purges expired Privacy Chat messages while keeping active non-expired ones
-   * Regular (non-privacy) text messages are NEVER touched.
+   * - "on_exit" (default): erases ONLY private (isPrivate) messages & media
+   * - "24h" / "7d": purges ONLY expired private messages while keeping active ones
+   * Regular (non-private) messages are NEVER deleted or hidden.
    */
   async enforcePrivacyChatRetention(
     token: string,
@@ -1742,7 +1745,7 @@ class SurDatabaseService {
         const mode: AutoDeleteDuration =
           prefs?.autoDeleteTimers?.[peerId] || "on_exit";
         if (mode === "on_exit") {
-          await this.clearChatHistory(token, peerId);
+          await this.clearPrivateMessages(token, peerId);
         } else if (AUTO_DELETE_MS[mode]) {
           await this.purgeAutoDeletedMessages(token, peerId, mode);
         }
@@ -2061,7 +2064,7 @@ class SurDatabaseService {
     token: string,
     receiverId: string,
     text: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendTextMessage(token, receiverId, text, options);
@@ -2073,6 +2076,7 @@ class SurDatabaseService {
       };
       if (options?.replyTo) fields.replyTo = options.replyTo;
       if (options?.forwarded) fields.forwarded = true;
+      if (options?.isPrivate) fields.isPrivate = true;
       return { firestoreFields: fields };
     });
   }
@@ -2084,7 +2088,7 @@ class SurDatabaseService {
     audioMimeType: string,
     durationSec: number,
     text?: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendVoiceMessage(
@@ -2118,6 +2122,7 @@ class SurDatabaseService {
       };
       if (options?.replyTo) fields.replyTo = options.replyTo;
       if (options?.forwarded) fields.forwarded = true;
+      if (options?.isPrivate) fields.isPrivate = true;
       return {
         firestoreFields: fields,
         returnExtras: { audioBase64, expiresAt, mediaExpired: false },
@@ -2139,6 +2144,7 @@ class SurDatabaseService {
       text?: string;
       replyTo?: ReplyPreview;
       forwarded?: boolean;
+      isPrivate?: boolean;
     }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
@@ -2188,6 +2194,7 @@ class SurDatabaseService {
       }
       if (payload.replyTo) fields.replyTo = payload.replyTo;
       if (payload.forwarded) fields.forwarded = true;
+      if (payload.isPrivate) fields.isPrivate = true;
 
       return {
         firestoreFields: fields,
@@ -2201,7 +2208,7 @@ class SurDatabaseService {
     token: string,
     receiverId: string,
     location: { lat: number; lng: number; label?: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendLocationMessage(token, receiverId, location, options);
@@ -2214,6 +2221,7 @@ class SurDatabaseService {
       };
       if (options?.replyTo) fields.replyTo = options.replyTo;
       if (options?.forwarded) fields.forwarded = true;
+      if (options?.isPrivate) fields.isPrivate = true;
       return { firestoreFields: fields };
     });
   }
@@ -2222,7 +2230,7 @@ class SurDatabaseService {
     token: string,
     receiverId: string,
     sharedContact: { id: string; name: string; phone: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean }
+    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendContactMessage(
@@ -2240,6 +2248,7 @@ class SurDatabaseService {
       };
       if (options?.replyTo) fields.replyTo = options.replyTo;
       if (options?.forwarded) fields.forwarded = true;
+      if (options?.isPrivate) fields.isPrivate = true;
       return { firestoreFields: fields };
     });
   }
@@ -2259,6 +2268,61 @@ class SurDatabaseService {
         text: callType === "video" ? "Missed Video Call" : "Missed Audio Call",
       },
     }));
+  }
+
+  async clearPrivateMessages(
+    token: string,
+    peerId: string,
+    extraPrivateIds: string[] = []
+  ): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.clearPrivateMessages(token, peerId, extraPrivateIds);
+      return;
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return;
+    const convId = getConversationId(uid, peerId);
+    const extraSet = new Set(extraPrivateIds);
+    try {
+      const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
+      if (!convSnap.exists()) return;
+      const msgsSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations", convId, "messages"),
+          limit(200)
+        )
+      );
+      const batch = writeBatch(firebaseDb);
+      let deletedCount = 0;
+      const remaining: FirestoreMessageRecord[] = [];
+      for (const d of msgsSnap.docs) {
+        const rec = d.data() as FirestoreMessageRecord;
+        if (Boolean(rec.isPrivate) || extraSet.has(rec.id)) {
+          batch.delete(d.ref);
+          deletedCount++;
+          messageMediaUrlCache.delete(rec.id);
+          if (rec.mediaStoragePath) {
+            deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+          }
+        } else {
+          remaining.push(rec);
+        }
+      }
+      if (deletedCount > 0) {
+        remaining.sort((a, b) => b.createdAt - a.createdAt);
+        const nextLast =
+          remaining.length > 0
+            ? toLastMessageSummary(remaining[0] as unknown as Message)
+            : null;
+        batch.update(doc(firebaseDb, "conversations", convId), {
+          lastMessage: nextLast,
+          updatedAt: Date.now(),
+        });
+        await batch.commit();
+      }
+    } catch {
+      // Offline-safe: private message cleanup will re-run on next reconnect/login
+    }
   }
 
   async clearChatHistory(token: string, peerId: string): Promise<void> {
@@ -2401,7 +2465,12 @@ class SurDatabaseService {
   }
 
   async fetchVoiceAudioBase64(audioUrl: string): Promise<string> {
-    return fetchUrlAsBase64(audioUrl);
+    try {
+      return await fetchUrlAsBase64(audioUrl);
+    } catch {
+      await new Promise((r) => setTimeout(r, 300));
+      return fetchUrlAsBase64(audioUrl);
+    }
   }
 
   async translateVoice(
@@ -2444,7 +2513,7 @@ class SurDatabaseService {
           // Fall through to native Android / direct HTTPS TTS
         }
       }
-      // Native Android TextToSpeech WAV -> Direct HTTPS TTS MP3
+      // Native Android TextToSpeech WAV -> Direct HTTPS TTS (honors Male/Female voice)
       const directSpeech = await synthesizeTranslatedAudioDirect(
         res.translatedText,
         targetLanguage,
@@ -2523,7 +2592,8 @@ class SurDatabaseService {
       const spokenLang = sourceLanguageHint || targetLanguage;
       const nativeTranscript = await transcribeAudioOnNativeAndroid(
         normalized.pcm16kBase64,
-        spokenLang
+        spokenLang,
+        targetLanguage
       );
       if (nativeTranscript) {
         const directResult = await translateVoiceFromTranscriptDirect(

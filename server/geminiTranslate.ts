@@ -333,8 +333,20 @@ export async function synthesizeSpeechWithGemini(
       if (buf.length > 100) buffers.push(buf);
     }
     if (buffers.length > 0) {
+      const mergedMp3 = Buffer.concat(buffers);
+      if (normalizedGender === "male") {
+        const maleWavBase64 = await convertMp3ToMaleWav(mergedMp3);
+        if (maleWavBase64) {
+          const fallbackResult = {
+            audioBase64: maleWavBase64,
+            mimeType: "audio/wav",
+          };
+          setCachedTts(cacheKey, fallbackResult);
+          return fallbackResult;
+        }
+      }
       const fallbackResult = {
-        audioBase64: Buffer.concat(buffers).toString("base64"),
+        audioBase64: mergedMp3.toString("base64"),
         mimeType: "audio/mpeg",
       };
       setCachedTts(cacheKey, fallbackResult);
@@ -345,6 +357,41 @@ export async function synthesizeSpeechWithGemini(
   }
 
   throw formatReadableGeminiError(lastError);
+}
+
+async function convertMp3ToMaleWav(mp3Buf: Buffer): Promise<string | null> {
+  const tmpDir = os.tmpdir();
+  const id = `sur_male_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const inputPath = path.join(tmpDir, `${id}.mp3`);
+  const outputPath = path.join(tmpDir, `${id}.wav`);
+  try {
+    await fs.writeFile(inputPath, mp3Buf);
+    await execFileAsync(
+      "ffmpeg",
+      [
+        "-y",
+        "-i",
+        inputPath,
+        "-vn",
+        "-ac",
+        "1",
+        "-af",
+        "aresample=24000,asetrate=24000*0.74,aresample=24000,atempo=1.351",
+        "-c:a",
+        "pcm_s16le",
+        outputPath,
+      ],
+      { timeout: 10000 }
+    );
+    const wavBuf = await fs.readFile(outputPath);
+    if (wavBuf.length <= 44) return null;
+    return wavBuf.toString("base64");
+  } catch {
+    return null;
+  } finally {
+    await fs.rm(inputPath, { force: true }).catch(() => {});
+    await fs.rm(outputPath, { force: true }).catch(() => {});
+  }
 }
 
 function splitSpeechChunks(text: string, maxLen: number): string[] {
@@ -560,12 +607,30 @@ export async function translateVoiceWithGemini(params: {
     : params.audioBase64.trim();
   const cleanMimeType = normalizeAudioMimeType(params.mimeType);
 
+  // Normalize non-WAV containers (WebM/M4A/OGG from Android/iOS MediaRecorder) up front
+  // into clean 16kHz mono loudness-normalized WAV so transcription is fast and consistent.
   let activeAudioPart = {
     inlineData: {
       mimeType: cleanMimeType,
       data: cleanBase64,
     },
   };
+  let alreadyNormalized = cleanMimeType === "audio/wav";
+  if (!alreadyNormalized) {
+    const preNormalizedWav = await transcodeAudioToNormalizedWav(
+      cleanBase64,
+      cleanMimeType
+    );
+    if (preNormalizedWav) {
+      activeAudioPart = {
+        inlineData: {
+          mimeType: "audio/wav",
+          data: preNormalizedWav,
+        },
+      };
+      alreadyNormalized = true;
+    }
+  }
 
   let { transcript, lastErr: lastTranscribeErr } = await runTranscriptionAttempts(
     ai,
@@ -573,9 +638,8 @@ export async function translateVoiceWithGemini(params: {
     activeAudioPart
   );
 
-  // If raw browser/Android MediaRecorder container had quirky headers or quiet audio,
-  // normalize to clean 16kHz mono PCM WAV with dynamic loudness normalization and retry.
-  if (!transcript) {
+  // If still empty and we haven't transcoded/normalized yet (e.g. quiet WAV), normalize and retry.
+  if (!transcript && !alreadyNormalized) {
     const normalizedWavBase64 = await transcodeAudioToNormalizedWav(
       cleanBase64,
       cleanMimeType

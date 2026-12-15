@@ -150,6 +150,8 @@ export default function App() {
   contactsRef.current = contacts;
   const activePeerIdRef = useRef(activePeerId);
   activePeerIdRef.current = activePeerId;
+  const messagesByPeerRef = useRef(messagesByPeer);
+  messagesByPeerRef.current = messagesByPeer;
   const hiddenAtRef = useRef<number | null>(null);
   const viewingHiddenChatRef = useRef(false);
   const callStateRef = useRef(callState);
@@ -520,10 +522,11 @@ export default function App() {
                 pending.audioMimeType || "audio/webm",
                 pending.durationSec || 1,
                 pending.text,
-                { replyTo: pending.replyTo }
+                { replyTo: pending.replyTo, isPrivate: pending.isPrivate }
               )
             : await dbService.sendTextMessage(token, pending.receiverId, pending.text, {
                 replyTo: pending.replyTo,
+                isPrivate: pending.isPrivate,
               });
 
         pendingQueueRef.current = pendingQueueRef.current.filter(
@@ -601,6 +604,7 @@ export default function App() {
                 fileName: msg.fileName,
                 status: msg.status,
                 createdAt: msg.createdAt,
+                isPrivate: msg.isPrivate,
               },
               unreadCount: shouldIncrementUnread ? c.unreadCount + 1 : 0,
             };
@@ -903,6 +907,7 @@ export default function App() {
                 fileName: msg.fileName,
                 status: msg.status,
                 createdAt: msg.createdAt,
+                isPrivate: msg.isPrivate,
               },
             }
           : c
@@ -1218,6 +1223,53 @@ export default function App() {
                     c.user.id === peerId ? { ...c, lastMessage: null, unreadCount: 0 } : c
                   )
                 );
+              }}
+              onClearPrivateMessages={(peerId, extraPrivateIds = []) => {
+                const extraSet = new Set(extraPrivateIds);
+                pendingQueueRef.current = pendingQueueRef.current.filter(
+                  (p) => !(p.receiverId === peerId && (p.isPrivate || extraSet.has(p.id)))
+                );
+                const currentList = messagesByPeerRef.current[peerId] || [];
+                const remaining = currentList.filter(
+                  (m) => !m.isPrivate && !extraSet.has(m.id)
+                );
+                const latestNormal =
+                  remaining.length > 0 ? remaining[remaining.length - 1] : null;
+                setMessagesByPeer((prev) => {
+                  const list = prev[peerId] || [];
+                  return {
+                    ...prev,
+                    [peerId]: list.filter((m) => !m.isPrivate && !extraSet.has(m.id)),
+                  };
+                });
+                setContacts((prev) => {
+                  const next = prev.map((c) => {
+                    if (c.user.id !== peerId) return c;
+                    return {
+                      ...c,
+                      lastMessage: latestNormal
+                        ? {
+                            id: latestNormal.id,
+                            senderId: latestNormal.senderId,
+                            receiverId: latestNormal.receiverId,
+                            senderName: latestNormal.senderName,
+                            isGroup: latestNormal.isGroup,
+                            type: latestNormal.type,
+                            text: latestNormal.text,
+                            durationSec: latestNormal.durationSec,
+                            callType: latestNormal.callType,
+                            fileName: latestNormal.fileName,
+                            status: latestNormal.status,
+                            createdAt: latestNormal.createdAt,
+                            isPrivate: latestNormal.isPrivate,
+                          }
+                        : null,
+                      unreadCount: 0,
+                    };
+                  });
+                  writeCachedContacts(session.user.id, next);
+                  return next;
+                });
               }}
               onOpenPeerChat={(peerId) => {
                 loadContacts(session.token);

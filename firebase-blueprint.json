@@ -106,6 +106,7 @@
         "callType": { "type": "string", "enum": ["audio", "video"] },
         "replyTo": { "type": "object" },
         "forwarded": { "type": "boolean" },
+        "isPrivate": { "type": "boolean" },
         "status": { "type": "string", "enum": ["sent", "delivered", "seen"] },
         "createdAt": { "type": "number" }
       },
