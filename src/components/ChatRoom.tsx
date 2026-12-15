@@ -95,6 +95,7 @@ import {
 } from "../utils/wallpaperPresets";
 import { isStandaloneNative } from "../utils/apiUrl";
 import {
+  estimateSpeechDurationSec,
   getRememberedVoiceTranscript,
   rememberVoiceTranscript,
   speakTranslatedVoiceLocally,
@@ -544,8 +545,11 @@ export function ChatRoom({
   const isMuted = mutedIds.includes(peer.id);
   const isPrivacyChat = privacyIds.includes(peer.id);
   const isPinned = pinnedIds.includes(peer.id);
+  const rawPrivacyTimer = autoDeleteTimers[peer.id];
   const autoDeleteMode: AutoDeleteDuration = isPrivacyChat
-    ? autoDeleteTimers[peer.id] || "off"
+    ? rawPrivacyTimer === "24h" || rawPrivacyTimer === "7d"
+      ? rawPrivacyTimer
+      : "on_exit"
     : "off";
   const voiceGender: TranslationVoiceGender =
     currentUser.preferences?.translationVoiceGender === "male" ? "male" : "female";
@@ -553,7 +557,6 @@ export function ChatRoom({
   const autoDeleteMaxAgeMs = useMemo(() => {
     if (autoDeleteMode === "24h") return 24 * 60 * 60 * 1000;
     if (autoDeleteMode === "7d") return 7 * 24 * 60 * 60 * 1000;
-    if (autoDeleteMode === "30d") return 30 * 24 * 60 * 60 * 1000;
     return 0;
   }, [autoDeleteMode]);
 
@@ -913,15 +916,70 @@ export function ChatRoom({
   }, [peer.id]);
 
   const lastScrolledPeerRef = useRef<string | null>(null);
+  const scrollToLatestMessage = (behavior: ScrollBehavior = "auto") => {
+    const el = messagesScrollRef.current;
+    if (el) {
+      if (behavior === "smooth") {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      } else {
+        el.scrollTop = el.scrollHeight;
+      }
+      return;
+    }
+    messagesEndRef.current?.scrollIntoView({ behavior, block: "end" });
+  };
+
   useEffect(() => {
     if (!searchOpen) {
       const isPeerSwitch = lastScrolledPeerRef.current !== peer.id;
       lastScrolledPeerRef.current = peer.id;
-      messagesEndRef.current?.scrollIntoView({
-        behavior: isPeerSwitch ? "auto" : "auto",
+      requestAnimationFrame(() => {
+        scrollToLatestMessage(isPeerSwitch ? "auto" : "smooth");
       });
     }
   }, [visibleMessages.length, peer.id, searchOpen]);
+
+  // Keep latest message visible whenever the mobile keyboard opens or stays open
+  useEffect(() => {
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (!vv) return;
+    const handleViewportResize = () => {
+      if (document.activeElement === textareaRef.current && !searchOpen) {
+        requestAnimationFrame(() => scrollToLatestMessage("auto"));
+      }
+    };
+    vv.addEventListener("resize", handleViewportResize);
+    return () => vv.removeEventListener("resize", handleViewportResize);
+  }, [searchOpen]);
+
+  // Privacy Chat default ("on_exit"): automatically erase messages & media immediately upon leaving this chat
+  const privacyExitStateRef = useRef({
+    peerId: peer.id,
+    token,
+    shouldDeleteOnExit: isPrivacyChat && autoDeleteMode === "on_exit",
+    hasMessages: messages.length > 0,
+    onClearMessages,
+  });
+  privacyExitStateRef.current = {
+    peerId: peer.id,
+    token,
+    shouldDeleteOnExit: isPrivacyChat && autoDeleteMode === "on_exit",
+    hasMessages: messages.length > 0,
+    onClearMessages,
+  };
+
+  useEffect(() => {
+    const activePeerId = peer.id;
+    return () => {
+      const st = privacyExitStateRef.current;
+      if (st.peerId === activePeerId && st.shouldDeleteOnExit && st.hasMessages) {
+        st.onClearMessages(activePeerId);
+        dbService.clearChatHistory(st.token, activePeerId).catch(() => {
+          // Offline-safe: local UI already cleared cleanly without crashing
+        });
+      }
+    };
+  }, [peer.id]);
 
   useEffect(() => {
     composingTextRef.current = "";
@@ -1345,13 +1403,31 @@ export function ChatRoom({
   const handleDownloadMediaToDevice = async (m: Message) => {
     try {
       const dataUrl = await ensureMediaDataUrl(m);
+      const fallbackExt = m.type === "video" ? "mp4" : "jpg";
+      const fileName = m.fileName || `sur_${m.type}_${Date.now()}.${fallbackExt}`;
+      let downloadHref = dataUrl;
+      let objectUrlToRevoke: string | null = null;
+      try {
+        const res = await fetch(dataUrl);
+        if (res.ok) {
+          const blob = await res.blob();
+          objectUrlToRevoke = URL.createObjectURL(blob);
+          downloadHref = objectUrlToRevoke;
+        }
+      } catch {
+        // Fallback to direct dataUrl href when offline or restricted
+      }
       const a = document.createElement("a");
-      a.href = dataUrl;
-      const fallbackExt = m.type === "video" ? "webm" : "jpg";
-      a.download = m.fileName || `sur_${m.type}_${Date.now()}.${fallbackExt}`;
+      a.href = downloadHref;
+      a.download = fileName;
+      a.rel = "noopener";
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
+      if (objectUrlToRevoke) {
+        setTimeout(() => URL.revokeObjectURL(objectUrlToRevoke!), 3000);
+      }
+      showToast(t.chatRoom.savedToDeviceToast);
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.errors.generic);
     }
@@ -1661,7 +1737,27 @@ export function ChatRoom({
     setSwipeState(null);
   };
 
-  const dispatchTextMessage = async (textToSend: string) => {
+  const keepComposerFocused = () => {
+    const el = textareaRef.current;
+    if (!el) return;
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      el.focus();
+    }
+    requestAnimationFrame(() => {
+      if (textareaRef.current && document.activeElement !== textareaRef.current) {
+        try {
+          textareaRef.current.focus({ preventScroll: true });
+        } catch {
+          textareaRef.current.focus();
+        }
+      }
+      scrollToLatestMessage("smooth");
+    });
+  };
+
+  const dispatchTextMessage = async (textToSend: string, keepKeyboardOpen = false) => {
     const activeReply = replyTo || undefined;
     const tempId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const optimistic: Message = {
@@ -1684,6 +1780,13 @@ export function ChatRoom({
     setSendMenuOpen(false);
     setComposerError("");
     onQueueMessage(optimistic);
+
+    if (keepKeyboardOpen) {
+      keepComposerFocused();
+    } else {
+      requestAnimationFrame(() => scrollToLatestMessage("smooth"));
+    }
+
     setSending(true);
     try {
       const saved = await dbService.sendTextMessage(token, peer.id, textToSend, {
@@ -1700,19 +1803,21 @@ export function ChatRoom({
   const handleSendText = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const trimmed = getLiveComposerText().trim();
-    if (!trimmed || sending || translatingSend) return;
-    await dispatchTextMessage(trimmed);
+    if (!trimmed || translatingSend) return;
+    const wasFocused = document.activeElement === textareaRef.current || composerFocused;
+    await dispatchTextMessage(trimmed, wasFocused);
   };
 
   const handleTranslateAndSendText = async (targetLang: LanguageCode) => {
     const trimmed = getLiveComposerText().trim();
-    if (!trimmed || sending || translatingSend) return;
+    if (!trimmed || translatingSend) return;
+    const wasFocused = document.activeElement === textareaRef.current || composerFocused;
     setTranslatingSend(true);
     setComposerError("");
     try {
       const result = await dbService.translateText(token, trimmed, targetLang);
       const translated = result.translatedText.trim() || trimmed;
-      await dispatchTextMessage(translated);
+      await dispatchTextMessage(translated, wasFocused);
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.chatRoom.translationError);
     } finally {
@@ -1783,18 +1888,20 @@ export function ChatRoom({
         targetLang,
         true,
         voiceGender,
-        pendingVoice.transcript
+        pendingVoice.transcript,
+        language
       );
       if (result.translatedAudioBase64) {
+        const estDuration = estimateSpeechDurationSec(
+          result.translatedText || "",
+          pendingVoice.durationSec
+        );
         await dispatchVoiceMessage(
           result.translatedAudioBase64,
           result.translatedAudioMimeType || "audio/wav",
-          pendingVoice.durationSec,
+          estDuration,
           result.translatedText || pendingVoice.transcript || ""
         );
-      } else if (result.translatedText && result.translatedText.trim()) {
-        setPendingVoice(null);
-        await dispatchTextMessage(result.translatedText.trim());
       } else {
         throw new Error(t.chatRoom.translationError);
       }
@@ -2610,20 +2717,24 @@ export function ChatRoom({
     const nextPrivacy = enable
       ? Array.from(new Set([...privacyIds, peer.id]))
       : privacyIds.filter((id) => id !== peer.id);
-    const nextTimers: Record<string, AutoDeleteDuration> = enable
-      ? autoDeleteTimers
-      : { ...autoDeleteTimers, [peer.id]: "off" };
+    const existingTimer = autoDeleteTimers[peer.id];
+    const defaultPrivacyTimer: AutoDeleteDuration =
+      existingTimer === "24h" || existingTimer === "7d" ? existingTimer : "on_exit";
+    const nextTimers: Record<string, AutoDeleteDuration> = {
+      ...autoDeleteTimers,
+      [peer.id]: enable ? defaultPrivacyTimer : "off",
+    };
     try {
       const updated = await authService.updatePreferences(token, {
         privacyConversationIds: nextPrivacy,
-        ...(enable ? {} : { autoDeleteTimers: nextTimers }),
+        autoDeleteTimers: nextTimers,
       });
       onUserUpdated(updated);
       if (!enable) {
         setPrivacyChatModalOpen(false);
       }
     } catch {
-      // Ignore
+      // Ignore offline errors safely
     } finally {
       setMenuActionLoading(false);
     }
@@ -2666,7 +2777,7 @@ export function ChatRoom({
       });
       onUserUpdated(updated);
       setAutoDeleteNow(Date.now());
-      if (duration !== "off") {
+      if (duration === "24h" || duration === "7d") {
         await dbService.purgeAutoDeletedMessages(token, peer.id, duration);
       }
     } catch (err: unknown) {
@@ -3055,12 +3166,12 @@ export function ChatRoom({
   const fontClass = CHAT_FONT_CLASSES[chatFontSize] || CHAT_FONT_CLASSES.medium;
 
   const autoDeleteLabelText =
-    autoDeleteMode === "24h"
-      ? t.chatRoom.autoDelete24h
-      : autoDeleteMode === "7d"
-        ? t.chatRoom.autoDelete7d
-        : autoDeleteMode === "30d"
-          ? t.chatRoom.autoDelete30d
+    autoDeleteMode === "on_exit"
+      ? t.chatRoom.autoDeleteOnExitShort
+      : autoDeleteMode === "24h"
+        ? t.chatRoom.autoDelete24h
+        : autoDeleteMode === "7d"
+          ? t.chatRoom.autoDelete7d
           : t.chatRoom.autoDeleteOff;
 
   const statusText = isGroup
@@ -4624,6 +4735,8 @@ export function ChatRoom({
                     key={opt.code}
                     type="button"
                     disabled={translatingSend}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onPointerDown={(e) => e.preventDefault()}
                     onClick={() => handleTranslateAndSendText(opt.code)}
                     className={`min-h-[36px] px-2 py-1 rounded-xl border text-xs font-semibold transition-colors disabled:opacity-50 ${
                       isPrivacyChat
@@ -4937,11 +5050,14 @@ export function ChatRoom({
                 </button>
               </div>
 
-              {/* Right Circular SUR Blue Mic / Send Button */}
+              {/* Right Circular SUR Blue Mic / Send Button (prevents blur so mobile keyboard stays open after sending) */}
               {draft.trim() ? (
                 <button
-                  type="submit"
-                  disabled={sending || translatingSend}
+                  type="button"
+                  disabled={translatingSend}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => void handleSendText()}
                   aria-label={t.chatRoom.send}
                   className="w-12 h-12 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-[0_6px_18px_rgba(11,132,232,0.28)] transition-all"
                 >
@@ -6312,19 +6428,43 @@ export function ChatRoom({
               </span>
             </button>
 
-            {/* Auto-Delete Timer inside Privacy Chat */}
-            <div className="space-y-2">
+            {/* Auto-Delete Timer inside Privacy Chat (Default: On Exit + Optional 24h / 7d) */}
+            <div className="space-y-2.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 px-0.5">
                 <Clock className="w-3.5 h-3.5 text-[#167BE0]" />
                 <span>{t.chatRoom.privacyAutoDeleteLabel}</span>
               </div>
+
+              {/* Primary Default Option: Delete Immediately on Exit */}
+              <button
+                type="button"
+                disabled={menuActionLoading}
+                onClick={() => handleSetAutoDelete("on_exit")}
+                className={`w-full p-3 rounded-2xl border flex items-center justify-between gap-2.5 text-start transition-colors ${
+                  autoDeleteMode === "on_exit"
+                    ? "bg-blue-50 border-[#167BE0] text-[#167BE0]"
+                    : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800"
+                }`}
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-bold leading-snug">
+                    {t.chatRoom.autoDeleteOnExit}
+                  </div>
+                  <div className="text-[11px] text-slate-500 leading-snug">
+                    {t.chatRoom.autoDeleteOnExitDesc}
+                  </div>
+                </div>
+                {autoDeleteMode === "on_exit" && (
+                  <Check className="w-4 h-4 text-[#167BE0] shrink-0" />
+                )}
+              </button>
+
+              {/* Optional Timed Choices: 24 Hours & 7 Days */}
               <div className="grid grid-cols-2 gap-2">
                 {(
                   [
-                    { id: "off", label: t.chatRoom.autoDeleteOff },
                     { id: "24h", label: t.chatRoom.autoDelete24h },
                     { id: "7d", label: t.chatRoom.autoDelete7d },
-                    { id: "30d", label: t.chatRoom.autoDelete30d },
                   ] as Array<{ id: AutoDeleteDuration; label: string }>
                 ).map((opt) => {
                   const selected = autoDeleteMode === opt.id;
@@ -6334,7 +6474,7 @@ export function ChatRoom({
                       type="button"
                       disabled={menuActionLoading}
                       onClick={() => handleSetAutoDelete(opt.id)}
-                      className={`min-h-[42px] px-3 rounded-2xl border flex items-center justify-between gap-2 text-xs font-semibold transition-colors ${
+                      className={`min-h-[44px] px-3.5 rounded-2xl border flex items-center justify-between gap-2 text-xs font-semibold transition-colors ${
                         selected
                           ? "bg-blue-50 border-[#167BE0] text-[#167BE0]"
                           : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-800"
@@ -6837,6 +6977,12 @@ export function ChatRoom({
                   )}
                 </button>
               </div>
+              {!pendingBatch.viewOnce && (
+                <div className="mt-2 flex items-center justify-center gap-1.5 text-[11px] text-white/75">
+                  <Clock className="w-3 h-3 shrink-0" />
+                  <span>{t.chatRoom.mediaRetention30dNotice}</span>
+                </div>
+              )}
             </div>
           </div>
         );
@@ -7139,14 +7285,25 @@ export function ChatRoom({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setLightboxMenuOpen((v) => !v)}
-              aria-label={t.chatRoom.mediaActionsAria}
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
-            >
-              <MoreVertical className="w-5 h-5" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
+                aria-label={t.chatRoom.downloadFile}
+                title={t.chatRoom.downloadFile}
+                className="w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm"
+              >
+                <Download className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setLightboxMenuOpen((v) => !v)}
+                aria-label={t.chatRoom.mediaActionsAria}
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+              >
+                <MoreVertical className="w-5 h-5" />
+              </button>
+            </div>
 
             {lightboxMenuOpen && (
               <div className="absolute end-3 top-14 z-20 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden">
@@ -7217,6 +7374,36 @@ export function ChatRoom({
                 className="max-h-full max-w-full rounded-xl object-contain"
               />
             )}
+          </div>
+
+          {/* 30-Day Media Retention Notice + Quick Save Bar */}
+          <div
+            className="px-4 py-2.5 pb-safe bg-black/75 border-t border-white/10 flex items-center justify-between gap-3 text-white shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-2 min-w-0 text-xs text-slate-200">
+              <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">
+                {(() => {
+                  const expAt =
+                    lightboxMedia.msg.expiresAt ??
+                    lightboxMedia.msg.createdAt + 30 * 24 * 60 * 60 * 1000;
+                  const daysLeft = Math.max(
+                    1,
+                    Math.ceil((expAt - Date.now()) / (24 * 60 * 60 * 1000))
+                  );
+                  return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
+                })()}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
+              className="px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>{t.chatRoom.downloadFile}</span>
+            </button>
           </div>
         </div>
       )}

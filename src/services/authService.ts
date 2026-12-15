@@ -15,6 +15,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   setDoc,
   updateDoc,
@@ -32,9 +33,19 @@ import {
   isValidE164,
 } from "../utils/phone";
 import {
+  claimSingleActiveSession,
+  generateLoginSessionNonce,
   getDeviceSessionId,
+  getLegacyDeviceSessionId,
+  getLocalSessionNonce,
+  getSessionInvalidationReason,
+  initDeviceSessionIdentity,
+  isCurrentSessionRevoked,
+  setLocalSessionNonce,
   upsertActiveSession,
+  type SessionInvalidationReason,
 } from "../utils/deviceSession";
+import { cleanupSessionResourcesOnLogout } from "../utils/sessionCleanup";
 import {
   firebaseAuth,
   firebaseDb,
@@ -48,6 +59,41 @@ import { localStore } from "./localStore";
 const TOKEN_STORAGE_KEY = "sur_auth_token";
 const DEVICE_ACCOUNTS_KEY = "sur_firebase_device_accounts_v1";
 const CACHED_USER_KEY = "sur_firebase_cached_user_v1";
+const FORCED_LOGOUT_REASON_KEY = "sur_forced_logout_reason_v1";
+
+/**
+ * Future OTP toggle: keep false right now so current Name + Phone login works directly.
+ * Setting VITE_SUR_REQUIRE_OTP=true activates Firebase Phone SMS OTP verification seamlessly.
+ */
+const REQUIRE_PHONE_OTP =
+  typeof import.meta !== "undefined" &&
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+    ?.VITE_SUR_REQUIRE_OTP === "true";
+
+function setForcedLogoutReason(reason: SessionInvalidationReason): void {
+  try {
+    if (typeof sessionStorage === "undefined") return;
+    if (reason) {
+      sessionStorage.setItem(FORCED_LOGOUT_REASON_KEY, reason);
+    } else {
+      sessionStorage.removeItem(FORCED_LOGOUT_REASON_KEY);
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+function consumeForcedLogoutReason(): SessionInvalidationReason {
+  try {
+    if (typeof sessionStorage === "undefined") return null;
+    const val = sessionStorage.getItem(FORCED_LOGOUT_REASON_KEY);
+    sessionStorage.removeItem(FORCED_LOGOUT_REASON_KEY);
+    if (val === "signed_in_elsewhere" || val === "revoked") return val;
+  } catch {
+    // Ignore storage restriction
+  }
+  return null;
+}
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   soundEnabled: true,
@@ -163,21 +209,21 @@ function loadDeviceAccounts(): SavedAccountMeta[] {
 function saveDeviceAccount(user: User): void {
   try {
     if (typeof localStorage === "undefined") return;
-    const list = loadDeviceAccounts().filter(
-      (u) => u.id !== user.id && u.phone !== user.phone
-    );
-    list.unshift({
-      id: user.id,
-      name: user.name,
-      phone: user.phone,
-      countryCode: user.countryCode,
-      avatar: user.avatar,
-      status: user.status,
-      preferredLanguage: user.preferredLanguage,
-      createdAt: user.createdAt,
-      lastSeenAt: user.lastSeenAt,
-    });
-    localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(list.slice(0, 8)));
+    // Single active SUR account per phone: keep only the active account to prevent multi-session conflicts
+    const singleAccount: SavedAccountMeta[] = [
+      {
+        id: user.id,
+        name: user.name,
+        phone: user.phone,
+        countryCode: user.countryCode,
+        avatar: user.avatar,
+        status: user.status,
+        preferredLanguage: user.preferredLanguage,
+        createdAt: user.createdAt,
+        lastSeenAt: user.lastSeenAt,
+      },
+    ];
+    localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(singleAccount));
   } catch {
     // Ignore
   }
@@ -295,6 +341,14 @@ export interface AuthProvider {
 }
 
 class SurAuthService implements AuthProvider {
+  isOtpVerificationEnabled(): boolean {
+    return REQUIRE_PHONE_OTP;
+  }
+
+  consumeLastForcedLogoutReason(): SessionInvalidationReason {
+    return consumeForcedLogoutReason();
+  }
+
   getInstantCachedSession(): AuthSession | null {
     const savedToken = getStoredToken();
     if (!savedToken) return null;
@@ -318,6 +372,7 @@ class SurAuthService implements AuthProvider {
 
   async restoreSession(): Promise<AuthSession | null> {
     testFirestoreConnection().catch(() => {});
+    await initDeviceSessionIdentity().catch(() => {});
     const savedToken = getStoredToken();
 
     try {
@@ -326,24 +381,56 @@ class SurAuthService implements AuthProvider {
         const profile = await fetchUserProfileWithSettings(firebaseUser.uid);
         if (profile) {
           const now = Date.now();
-          const deviceId = getDeviceSessionId();
-          const revoked = profile.preferences?.revokedSessionIds || [];
-          if (revoked.includes(deviceId)) {
+          const invalidReason = getSessionInvalidationReason(profile.preferences);
+          if (invalidReason) {
+            // Another phone logged into this number while this phone was closed/offline
+            setForcedLogoutReason(invalidReason);
             setStoredToken(null);
             setCachedUser(null);
+            cleanupSessionResourcesOnLogout({ broadcastCallEnd: false, clearLocalNonce: true });
             await firebaseSignOut(firebaseAuth).catch(() => {});
             return null;
           }
 
-          const updatedSessions = upsertActiveSession(
-            profile.preferences?.activeSessions,
-            revoked,
-            now
-          );
+          // Seamlessly preserve or migrate single-device session lock for the active owner
+          const existingRemoteNonce = profile.preferences?.activeSessionNonce;
+          const localNonce = getLocalSessionNonce();
+          let resolvedNonce = localNonce || existingRemoteNonce || generateLoginSessionNonce();
+          if (!localNonce) {
+            setLocalSessionNonce(resolvedNonce);
+          }
+
+          const deviceId = getDeviceSessionId();
+          const claimed =
+            !existingRemoteNonce || !profile.preferences?.activeSessionDeviceId
+              ? claimSingleActiveSession(
+                  profile.preferences?.activeSessions,
+                  profile.preferences?.revokedSessionIds,
+                  resolvedNonce,
+                  now
+                )
+              : {
+                  activeSessions: upsertActiveSession(
+                    profile.preferences?.activeSessions,
+                    profile.preferences?.revokedSessionIds,
+                    now,
+                    resolvedNonce
+                  ),
+                  revokedSessionIds: profile.preferences?.revokedSessionIds || [],
+                  activeSessionDeviceId: profile.preferences?.activeSessionDeviceId || deviceId,
+                  activeSessionNonce: existingRemoteNonce,
+                  activeSessionStartedAt:
+                    profile.preferences?.activeSessionStartedAt || now,
+                };
+
           const nextPrefs: UserPreferences = {
             ...DEFAULT_PREFERENCES,
             ...(profile.preferences || {}),
-            activeSessions: updatedSessions,
+            activeSessions: claimed.activeSessions,
+            revokedSessionIds: claimed.revokedSessionIds,
+            activeSessionDeviceId: claimed.activeSessionDeviceId,
+            activeSessionNonce: claimed.activeSessionNonce,
+            activeSessionStartedAt: claimed.activeSessionStartedAt,
           };
 
           updateDoc(doc(firebaseDb, "users", firebaseUser.uid), {
@@ -409,6 +496,20 @@ class SurAuthService implements AuthProvider {
 
     const email = phoneToInternalEmail(e164);
     const secret = phoneToInternalSecret(e164);
+
+    // Cleanly close any prior different-phone session on this phone (1 phone = 1 active SUR account)
+    const previousUid = firebaseAuth.currentUser?.uid;
+    const previousEmail = firebaseAuth.currentUser?.email;
+    if (previousUid && previousEmail && previousEmail.toLowerCase() !== email.toLowerCase()) {
+      updateDoc(doc(firebaseDb, "users", previousUid), {
+        online: false,
+        lastSeenAt: Date.now(),
+      }).catch(() => {});
+      await firebaseSignOut(firebaseAuth).catch(() => {});
+      setStoredToken(null);
+      setCachedUser(null);
+      setLocalSessionNonce(null);
+    }
 
     let firebaseUser: FirebaseUser;
     try {
@@ -493,22 +594,37 @@ class SurAuthService implements AuthProvider {
     let isNew = false;
     let finalUser: User;
 
+    await initDeviceSessionIdentity().catch(() => {});
     const deviceId = getDeviceSessionId();
+    // Mint a fresh per-login session nonce & atomically claim exclusive single-device ownership
+    const sessionNonce = generateLoginSessionNonce();
+    setLocalSessionNonce(sessionNonce);
+    setForcedLogoutReason(null);
+
     if (existingUser) {
       const nextLang = params.preferredLanguage || existingUser.preferredLanguage;
-      const nextRevoked = (existingUser.preferences?.revokedSessionIds || []).filter(
-        (id) => id !== deviceId
-      );
-      const nextSessions = upsertActiveSession(
+      const singleClaim = claimSingleActiveSession(
         existingUser.preferences?.activeSessions,
-        nextRevoked,
+        existingUser.preferences?.revokedSessionIds,
+        sessionNonce,
         now
       );
       const mergedPrefs: UserPreferences = {
         ...DEFAULT_PREFERENCES,
         ...(existingUser.preferences || {}),
-        activeSessions: nextSessions,
-        revokedSessionIds: nextRevoked,
+        activeSessions: singleClaim.activeSessions,
+        revokedSessionIds: singleClaim.revokedSessionIds,
+        activeSessionDeviceId: singleClaim.activeSessionDeviceId,
+        activeSessionNonce: singleClaim.activeSessionNonce,
+        activeSessionStartedAt: singleClaim.activeSessionStartedAt,
+        authVerification: {
+          mode: "direct_phone",
+          otpVerified: existingUser.preferences?.authVerification?.otpVerified ?? false,
+          verifiedPhone: e164,
+          phoneVerifiedAt: existingUser.preferences?.authVerification?.phoneVerifiedAt,
+          verifiedDeviceId: deviceId,
+          provider: "phone_direct",
+        },
       };
       const updatePayload = {
         name: cleanName.slice(0, 60),
@@ -523,14 +639,19 @@ class SurAuthService implements AuthProvider {
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
-      setDoc(
-        settingsRef,
-        {
-          preferences: mergedPrefs,
-          updatedAt: now,
-        },
-        { merge: true }
-      ).catch(() => {});
+      // Write session lock synchronously so any old phone receives instant displacement via onSnapshot
+      try {
+        await setDoc(
+          settingsRef,
+          {
+            preferences: mergedPrefs,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      } catch {
+        // Non-blocking fallback on transient network hiccup
+      }
       finalUser = {
         ...existingUser,
         ...updatePayload,
@@ -538,10 +659,21 @@ class SurAuthService implements AuthProvider {
       };
     } else {
       isNew = true;
+      const singleClaim = claimSingleActiveSession([], [], sessionNonce, now);
       const initialPrefs: UserPreferences = {
         ...DEFAULT_PREFERENCES,
-        activeSessions: upsertActiveSession([], [], now),
-        revokedSessionIds: [],
+        activeSessions: singleClaim.activeSessions,
+        revokedSessionIds: singleClaim.revokedSessionIds,
+        activeSessionDeviceId: singleClaim.activeSessionDeviceId,
+        activeSessionNonce: singleClaim.activeSessionNonce,
+        activeSessionStartedAt: singleClaim.activeSessionStartedAt,
+        authVerification: {
+          mode: "direct_phone",
+          otpVerified: false,
+          verifiedPhone: e164,
+          verifiedDeviceId: deviceId,
+          provider: "phone_direct",
+        },
       };
       const profileDoc = {
         id: uid,
@@ -591,13 +723,16 @@ class SurAuthService implements AuthProvider {
   }
 
   /**
-   * Prepared hook for the final step when real SIM SMS OTP is enabled in Firebase Console.
-   * Not invoked automatically during current sign-in.
+   * Prepared hook for future SIM SMS OTP verification via Firebase Phone Auth.
+   * Activated automatically whenever VITE_SUR_REQUIRE_OTP=true.
    */
   async requestPhoneOtp(
     e164Phone: string,
     recaptchaContainerId = "sur-recaptcha-container"
   ): Promise<OtpChallengeHandle> {
+    if (!isValidE164(e164Phone)) {
+      throw new Error("Please enter a valid phone number.");
+    }
     const verifier = new RecaptchaVerifier(firebaseAuth, recaptchaContainerId, {
       size: "invisible",
     });
@@ -613,46 +748,98 @@ class SurAuthService implements AuthProvider {
     };
   }
 
+  /**
+   * Verifies SMS OTP code and strictly binds account ownership & single-device session access
+   * exclusively to the verified phone number (regardless of device hardware).
+   */
   async verifyPhoneOtp(
     handle: OtpChallengeHandle,
     code: string,
-    name: string
+    name: string,
+    preferredLanguage: LanguageCode = "en"
   ): Promise<AuthSession> {
     if (!handle.confirmationResult) {
       throw new Error("OTP verification session is missing.");
     }
-    const cred = await handle.confirmationResult.confirm(code);
+    const cleanCode = code.trim();
+    if (!/^\d{4,8}$/.test(cleanCode)) {
+      throw new Error("Please enter a valid OTP verification code.");
+    }
+    await initDeviceSessionIdentity().catch(() => {});
+    const cred = await handle.confirmationResult.confirm(cleanCode);
+    const verifiedPhone = (cred.user.phoneNumber || "").trim();
+    if (!verifiedPhone || verifiedPhone !== handle.e164Phone) {
+      await firebaseSignOut(firebaseAuth).catch(() => {});
+      throw new Error("OTP phone verification mismatch. Access denied.");
+    }
+
     const uid = cred.user.uid;
     const now = Date.now();
     const existing = await fetchUserProfileWithSettings(uid);
-    const phoneVal = cred.user.phoneNumber || handle.e164Phone;
-    const nowSessions = upsertActiveSession(
+    const deviceId = getDeviceSessionId();
+    const sessionNonce = generateLoginSessionNonce();
+    setLocalSessionNonce(sessionNonce);
+    setForcedLogoutReason(null);
+
+    // Strictly claim single active session so only this OTP-verified device has access
+    const singleClaim = claimSingleActiveSession(
       existing?.preferences?.activeSessions,
       existing?.preferences?.revokedSessionIds,
+      sessionNonce,
       now
     );
+
+    const authVerification = {
+      mode: "otp_sms" as const,
+      otpVerified: true,
+      verifiedPhone,
+      phoneVerifiedAt: now,
+      verifiedDeviceId: deviceId,
+      provider: "firebase_phone_otp" as const,
+    };
+
     const user: User = existing
       ? {
           ...existing,
+          name: name.trim().slice(0, 60) || existing.name,
+          phone: verifiedPhone,
+          countryCode: inferCountryCode(verifiedPhone),
+          preferredLanguage: preferredLanguage || existing.preferredLanguage,
+          online: true,
+          lastSeenAt: now,
           preferences: {
             ...DEFAULT_PREFERENCES,
             ...(existing.preferences || {}),
-            activeSessions: nowSessions,
+            activeSessions: singleClaim.activeSessions,
+            revokedSessionIds: singleClaim.revokedSessionIds,
+            activeSessionDeviceId: singleClaim.activeSessionDeviceId,
+            activeSessionNonce: singleClaim.activeSessionNonce,
+            activeSessionStartedAt: singleClaim.activeSessionStartedAt,
+            authVerification,
           },
         }
       : {
           id: uid,
           name: name.trim().slice(0, 60) || "SUR User",
-          phone: phoneVal,
-          countryCode: inferCountryCode(phoneVal),
+          phone: verifiedPhone,
+          countryCode: inferCountryCode(verifiedPhone),
           avatar: "",
           status: "Available on SUR",
-          preferredLanguage: "en",
+          preferredLanguage,
           online: true,
           createdAt: now,
           lastSeenAt: now,
-          preferences: { ...DEFAULT_PREFERENCES, activeSessions: nowSessions },
+          preferences: {
+            ...DEFAULT_PREFERENCES,
+            activeSessions: singleClaim.activeSessions,
+            revokedSessionIds: singleClaim.revokedSessionIds,
+            activeSessionDeviceId: singleClaim.activeSessionDeviceId,
+            activeSessionNonce: singleClaim.activeSessionNonce,
+            activeSessionStartedAt: singleClaim.activeSessionStartedAt,
+            authVerification,
+          },
         };
+
     if (!existing) {
       await setDoc(doc(firebaseDb, "users", uid), {
         id: user.id,
@@ -670,7 +857,25 @@ class SurAuthService implements AuthProvider {
         preferences: user.preferences,
         updatedAt: now,
       });
+    } else {
+      await updateDoc(doc(firebaseDb, "users", uid), {
+        name: user.name,
+        phone: verifiedPhone,
+        countryCode: user.countryCode,
+        preferredLanguage: user.preferredLanguage,
+        online: true,
+        lastSeenAt: now,
+      }).catch(() => {});
+      await setDoc(
+        doc(firebaseDb, "users", uid, "private", "settings"),
+        {
+          preferences: user.preferences,
+          updatedAt: now,
+        },
+        { merge: true }
+      ).catch(() => {});
     }
+
     const token = await cred.user.getIdToken().catch(() => uid);
     setStoredToken(token);
     setCachedUser(user);
@@ -679,8 +884,11 @@ class SurAuthService implements AuthProvider {
   }
 
   async signOut(token?: string): Promise<void> {
+    const localNonceBeforeSignOut = getLocalSessionNonce();
     setStoredToken(null);
     setCachedUser(null);
+    cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
+
     if (token?.startsWith("local_tok_")) {
       localStore.signOut(token);
       return;
@@ -689,30 +897,43 @@ class SurAuthService implements AuthProvider {
     if (uid) {
       try {
         const current = await fetchUserProfileWithSettings(uid);
-        if (current?.preferences?.activeSessions) {
+        if (current?.preferences) {
           const deviceId = getDeviceSessionId();
-          const filtered = current.preferences.activeSessions.filter(
-            (s) => s.id !== deviceId
-          );
-          await setDoc(
-            doc(firebaseDb, "users", uid, "private", "settings"),
-            {
-              preferences: {
-                ...current.preferences,
-                activeSessions: filtered,
+          const ownsActiveLock =
+            (!current.preferences.activeSessionDeviceId ||
+              current.preferences.activeSessionDeviceId === deviceId) &&
+            (!current.preferences.activeSessionNonce ||
+              !localNonceBeforeSignOut ||
+              current.preferences.activeSessionNonce === localNonceBeforeSignOut);
+
+          // Only clear session lock & online flag if this device is still the active owner
+          // (never clobber a newer phone that already displaced this device!)
+          if (ownsActiveLock) {
+            const filtered = (current.preferences.activeSessions || []).filter(
+              (s) => s.id !== deviceId
+            );
+            await setDoc(
+              doc(firebaseDb, "users", uid, "private", "settings"),
+              {
+                preferences: {
+                  ...current.preferences,
+                  activeSessions: filtered,
+                  activeSessionDeviceId: "",
+                  activeSessionNonce: "",
+                },
+                updatedAt: Date.now(),
               },
-              updatedAt: Date.now(),
-            },
-            { merge: true }
-          ).catch(() => {});
+              { merge: true }
+            ).catch(() => {});
+            await updateDoc(doc(firebaseDb, "users", uid), {
+              online: false,
+              lastSeenAt: Date.now(),
+            }).catch(() => {});
+          }
         }
       } catch {
         // Best-effort session cleanup
       }
-      updateDoc(doc(firebaseDb, "users", uid), {
-        online: false,
-        lastSeenAt: Date.now(),
-      }).catch(() => {});
     }
     await firebaseSignOut(firebaseAuth).catch(() => {});
   }
@@ -965,7 +1186,154 @@ class SurAuthService implements AuthProvider {
     return updated;
   }
 
+  private lastSessionTouchAt = 0;
+
+  async touchActiveSession(token: string, force = false): Promise<User | null> {
+    const now = Date.now();
+    if (!force && now - this.lastSessionTouchAt < 90_000) {
+      return null;
+    }
+    this.lastSessionTouchAt = now;
+    await initDeviceSessionIdentity().catch(() => {});
+
+    if (token.startsWith("local_tok_")) {
+      return localStore.touchActiveSession(token);
+    }
+
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return null;
+    try {
+      const current = await fetchUserProfileWithSettings(uid);
+      if (!current) return null;
+      if (isCurrentSessionRevoked(current.preferences)) {
+        return null;
+      }
+      const revoked = current.preferences?.revokedSessionIds || [];
+      const nextSessions = upsertActiveSession(
+        current.preferences?.activeSessions,
+        revoked,
+        now
+      );
+      return await this.updatePreferences(token, {
+        activeSessions: nextSessions,
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  subscribeToSessionUpdates(
+    userId: string,
+    token: string,
+    callbacks: {
+      onPreferencesUpdated: (prefs: UserPreferences) => void;
+      onSessionRevoked: (reason: Exclude<SessionInvalidationReason, null>) => void;
+    }
+  ): () => void {
+    let revokedTriggered = false;
+    const triggerRevokedOnce = (reason: Exclude<SessionInvalidationReason, null>) => {
+      if (revokedTriggered) return;
+      revokedTriggered = true;
+      setStoredToken(null);
+      setCachedUser(null);
+      cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
+      if (!token.startsWith("local_tok_")) {
+        firebaseSignOut(firebaseAuth).catch(() => {});
+      }
+      callbacks.onSessionRevoked(reason);
+    };
+
+    if (token.startsWith("local_tok_")) {
+      const checkLocal = () => {
+        const currentUser = localStore.getSessionUser(token);
+        if (!currentUser) {
+          triggerRevokedOnce("signed_in_elsewhere");
+          return;
+        }
+        const invalidReason = getSessionInvalidationReason(currentUser.preferences);
+        if (invalidReason) {
+          triggerRevokedOnce(invalidReason);
+          return;
+        }
+        if (currentUser.preferences) {
+          callbacks.onPreferencesUpdated({
+            ...DEFAULT_PREFERENCES,
+            ...currentUser.preferences,
+          });
+        }
+      };
+
+      const onStorage = (e: StorageEvent) => {
+        if (!e.key || e.key.includes("sur_local_store") || e.key.includes("sur_active_session_nonce")) {
+          checkLocal();
+        }
+      };
+      window.addEventListener("storage", onStorage);
+
+      let bc: BroadcastChannel | null = null;
+      try {
+        if (typeof BroadcastChannel !== "undefined") {
+          bc = new BroadcastChannel("sur_session_sync_v1");
+          bc.onmessage = () => checkLocal();
+        }
+      } catch {
+        bc = null;
+      }
+
+      return () => {
+        window.removeEventListener("storage", onStorage);
+        try {
+          bc?.close();
+        } catch {
+          // Ignore close errors
+        }
+      };
+    }
+
+    const settingsRef = doc(firebaseDb, "users", userId, "private", "settings");
+    const unsubscribeSnap = onSnapshot(
+      settingsRef,
+      (snap) => {
+        if (revokedTriggered || !snap.exists()) return;
+        const data = snap.data() as { preferences?: Partial<UserPreferences> };
+        const mergedPrefs: UserPreferences = {
+          ...DEFAULT_PREFERENCES,
+          ...(data?.preferences || {}),
+        };
+        const invalidReason = getSessionInvalidationReason(mergedPrefs);
+        if (invalidReason) {
+          triggerRevokedOnce(invalidReason);
+          return;
+        }
+        callbacks.onPreferencesUpdated(mergedPrefs);
+      },
+      (err) => {
+        // Ignore transient offline or post-signout permission errors cleanly
+        if (revokedTriggered || !firebaseAuth.currentUser) return;
+        if (err && (err as { code?: string }).code === "permission-denied") {
+          handleFirestoreError(err, OperationType.GET, `users/${userId}/private/settings`);
+        }
+      }
+    );
+
+    return () => {
+      revokedTriggered = true;
+      unsubscribeSnap();
+    };
+  }
+
   async terminateSession(token: string, targetSessionId: string): Promise<User> {
+    const currentDeviceId = getDeviceSessionId();
+    if (targetSessionId === currentDeviceId) {
+      if (token.startsWith("local_tok_")) {
+        const localUser = localStore.getSessionUser(token);
+        if (localUser) return localUser;
+      } else if (firebaseAuth.currentUser?.uid) {
+        const existing = await fetchUserProfileWithSettings(firebaseAuth.currentUser.uid);
+        if (existing) return existing;
+      }
+      throw new Error("Cannot log out the current device from here.");
+    }
     if (token.startsWith("local_tok_")) {
       return localStore.terminateSession(token, targetSessionId);
     }
@@ -978,7 +1346,7 @@ class SurAuthService implements AuthProvider {
     );
     const nextRevoked = Array.from(
       new Set([...(prefs.revokedSessionIds || []), targetSessionId])
-    ).slice(-20);
+    ).slice(-30);
     return this.updatePreferences(token, {
       activeSessions: nextSessions,
       revokedSessionIds: nextRevoked,
@@ -998,12 +1366,16 @@ class SurAuthService implements AuthProvider {
     const removedIds = allSessions
       .filter((s) => s.id !== currentDeviceId)
       .map((s) => s.id);
-    const remaining = allSessions.filter((s) => s.id === currentDeviceId);
     const nextRevoked = Array.from(
       new Set([...(prefs.revokedSessionIds || []), ...removedIds])
-    ).slice(-20);
+    ).slice(-30);
+    const remaining = upsertActiveSession(
+      allSessions.filter((s) => s.id === currentDeviceId),
+      nextRevoked,
+      Date.now()
+    );
     return this.updatePreferences(token, {
-      activeSessions: remaining.length > 0 ? remaining : upsertActiveSession([], nextRevoked),
+      activeSessions: remaining,
       revokedSessionIds: nextRevoked,
     });
   }

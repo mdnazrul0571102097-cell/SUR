@@ -29,6 +29,11 @@ import {
   isWeakNetworkConnection,
   subscribeNetworkQuality,
 } from "../utils/audioClarity";
+import { firebaseAuth } from "../services/firebaseClient";
+import {
+  SurWebRtcCallSession,
+  type WebRtcConnectionState,
+} from "../services/webrtcCallService";
 import type { CallRingtoneId, LanguageCode, User } from "../types/chat";
 
 export type CallDirection = "outgoing" | "incoming";
@@ -43,7 +48,9 @@ interface AudioDeviceOption {
 }
 
 interface VoiceCallModalProps {
+  currentUser: User;
   peer: User | null;
+  callId?: string;
   callType?: "audio" | "video";
   direction?: CallDirection;
   language: LanguageCode;
@@ -51,6 +58,7 @@ interface VoiceCallModalProps {
   callSoundEnabled?: boolean;
   callRingtone?: CallRingtoneId;
   vibrationEnabled?: boolean;
+  onCallIdReady?: (callId: string) => void;
   onClose: (endedAsMissed?: boolean) => void;
   onDeclineWithMessage?: (text: string) => void | Promise<void>;
   onOpenPeerChat?: () => void;
@@ -90,7 +98,11 @@ const FILTER_STYLES: Record<
   },
 };
 
-function notifyNativeCallActive(active: boolean): void {
+function getSurBackNativePlugin(): {
+  setCallActive?: (opts: { active: boolean }) => Promise<void> | void;
+  setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<void> | void;
+  requestCallPermissions?: (opts: { video: boolean }) => Promise<{ granted?: boolean }>;
+} | null {
   try {
     const cap = (
       window as unknown as {
@@ -98,14 +110,43 @@ function notifyNativeCallActive(active: boolean): void {
           Plugins?: {
             SurBack?: {
               setCallActive?: (opts: { active: boolean }) => Promise<void> | void;
+              setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<void> | void;
+              requestCallPermissions?: (opts: { video: boolean }) => Promise<{ granted?: boolean }>;
             };
           };
         };
       }
     ).Capacitor;
-    cap?.Plugins?.SurBack?.setCallActive?.({ active });
+    return cap?.Plugins?.SurBack ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function notifyNativeCallActive(active: boolean): void {
+  try {
+    void getSurBackNativePlugin()?.setCallActive?.({ active });
   } catch {
     // Ignore outside Android Capacitor
+  }
+}
+
+function notifyNativeAudioOutput(mode: AudioOutputMode): void {
+  try {
+    void getSurBackNativePlugin()?.setAudioOutputMode?.({ mode });
+  } catch {
+    // Ignore outside Android Capacitor
+  }
+}
+
+async function ensureNativeCallPermissions(needVideo: boolean): Promise<void> {
+  try {
+    const plugin = getSurBackNativePlugin();
+    if (plugin?.requestCallPermissions) {
+      await plugin.requestCallPermissions({ video: needVideo });
+    }
+  } catch {
+    // WebView getUserMedia fallback handles browser permissions directly
   }
 }
 
@@ -116,7 +157,9 @@ function formatCallDuration(totalSeconds: number): string {
 }
 
 export function VoiceCallModal({
+  currentUser,
   peer,
+  callId,
   callType = "audio",
   direction = "outgoing",
   language,
@@ -124,6 +167,7 @@ export function VoiceCallModal({
   callSoundEnabled = true,
   callRingtone = "sur_chime",
   vibrationEnabled = true,
+  onCallIdReady,
   onClose,
   onDeclineWithMessage,
   onOpenPeerChat,
@@ -149,6 +193,8 @@ export function VoiceCallModal({
   const [ringElapsed, setRingElapsed] = useState(0);
   const [callSeconds, setCallSeconds] = useState(0);
   const [hasLiveVideo, setHasLiveVideo] = useState(false);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [rtcState, setRtcState] = useState<WebRtcConnectionState>("idle");
   const [permissionNotice, setPermissionNotice] = useState<string>("");
 
   // Draggable floating PiP window position
@@ -172,16 +218,37 @@ export function VoiceCallModal({
   const [selfCorner, setSelfCorner] = useState<"tr" | "tl" | "br" | "bl">("tr");
 
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const rtcSessionRef = useRef<SurWebRtcCallSession | null>(null);
   const audioCleanupRef = useRef<(() => void) | null>(null);
   const mainSelfVideoRef = useRef<HTMLVideoElement | null>(null);
   const cornerSelfVideoRef = useRef<HTMLVideoElement | null>(null);
   const pipSelfVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteMainVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteCornerVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remotePipVideoRef = useRef<HTMLVideoElement | null>(null);
   const audioSinkElRef = useRef<HTMLAudioElement | null>(null);
   const mountedRef = useRef(true);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  const cameraOffRef = useRef(cameraOff);
+  cameraOffRef.current = cameraOff;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onCallIdReadyRef = useRef(onCallIdReady);
+  onCallIdReadyRef.current = onCallIdReady;
+  const currentUserRef = useRef(currentUser);
+  currentUserRef.current = currentUser;
 
   const isVideo = callType === "video";
+  const isDemoOrGroupPeer = Boolean(
+    peer &&
+      (DEMO_AUTO_ANSWER_IDS.has(peer.id) ||
+        peer.id.startsWith("grp_") ||
+        !firebaseAuth.currentUser)
+  );
   const bluetoothDevices = useMemo(
     () => audioDevices.filter((d) => d.isBluetooth),
     [audioDevices]
@@ -224,6 +291,35 @@ export function VoiceCallModal({
     }
   }, []);
 
+  const attachRemoteStreamToElements = useCallback((stream: MediaStream | null) => {
+    const audioEl = audioSinkElRef.current;
+    if (audioEl) {
+      if (audioEl.srcObject !== stream) {
+        audioEl.srcObject = stream;
+      }
+      if (stream) {
+        audioEl.muted = false;
+        audioEl.volume = 1;
+        audioEl.play().catch(() => {});
+      }
+    }
+
+    const videoTargets = [
+      remoteMainVideoRef.current,
+      remoteCornerVideoRef.current,
+      remotePipVideoRef.current,
+    ];
+    for (const el of videoTargets) {
+      if (!el) continue;
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      if (stream) {
+        el.play().catch(() => {});
+      }
+    }
+  }, []);
+
   const stopAllMediaResources = useCallback(() => {
     if (audioCleanupRef.current) {
       try {
@@ -244,13 +340,26 @@ export function VoiceCallModal({
       });
       localStreamRef.current = null;
     }
+    const remote = remoteStreamRef.current;
+    if (remote) {
+      remote.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      remoteStreamRef.current = null;
+    }
     attachLocalStreamToVideos(null);
+    attachRemoteStreamToElements(null);
     setHasLiveVideo(false);
+    setHasRemoteVideo(false);
     if (typeof document !== "undefined" && document.pictureInPictureElement) {
       document.exitPictureInPicture().catch(() => {});
     }
     notifyNativeCallActive(false);
-  }, [attachLocalStreamToVideos]);
+  }, [attachLocalStreamToVideos, attachRemoteStreamToElements]);
 
   const refreshAudioOutputs = useCallback(async () => {
     if (
@@ -303,16 +412,22 @@ export function VoiceCallModal({
       wantVideo: boolean;
       facing: "user" | "environment";
       wantAudio: boolean;
-    }) => {
+    }): Promise<MediaStream | null> => {
+      if (!opts.wantVideo && !opts.wantAudio) {
+        return null;
+      }
       if (
         typeof navigator === "undefined" ||
         !navigator.mediaDevices?.getUserMedia
       ) {
         setPermissionNotice(t.callModal.cameraUnavailable);
-        return;
+        return null;
       }
 
       setPermissionNotice("");
+
+      // Request Android runtime mic/camera permissions cleanly before WebView getUserMedia
+      await ensureNativeCallPermissions(opts.wantVideo);
 
       if (audioCleanupRef.current) {
         try {
@@ -390,7 +505,7 @@ export function VoiceCallModal({
                         : t.callModal.cameraUnavailable
                     );
                   }
-                  return;
+                  return null;
                 }
               }
             } else {
@@ -403,7 +518,7 @@ export function VoiceCallModal({
                     : t.callModal.cameraUnavailable
                 );
               }
-              return;
+              return null;
             }
           }
         } else {
@@ -423,7 +538,7 @@ export function VoiceCallModal({
               if (mountedRef.current) {
                 setPermissionNotice(t.callModal.permissionDenied);
               }
-              return;
+              return null;
             }
           }
         }
@@ -431,7 +546,7 @@ export function VoiceCallModal({
 
       if (!mountedRef.current) {
         rawStream?.getTracks().forEach((tr) => tr.stop());
-        return;
+        return null;
       }
 
       if (rawStream) {
@@ -446,33 +561,41 @@ export function VoiceCallModal({
 
         // Preserve current mute / cameraOff states on newly acquired stream
         stream.getAudioTracks().forEach((tr) => {
-          tr.enabled = !muted;
+          tr.enabled = !mutedRef.current;
         });
         stream.getVideoTracks().forEach((tr) => {
-          tr.enabled = !cameraOff;
+          tr.enabled = !cameraOffRef.current;
         });
         localStreamRef.current = stream;
         const videoTracks = stream.getVideoTracks();
         setHasLiveVideo(videoTracks.length > 0 && videoTracks[0].readyState === "live");
         attachLocalStreamToVideos(stream);
+
+        // Seamlessly swap tracks on active WebRTC peer connection (e.g. camera flip or retry)
+        if (rtcSessionRef.current) {
+          void rtcSessionRef.current.replaceLocalStreamTracks(stream);
+        }
+
         void refreshAudioOutputs();
+        return stream;
       }
+      return null;
     },
     [
       attachLocalStreamToVideos,
-      cameraOff,
       lowDataMode,
-      muted,
       refreshAudioOutputs,
       t.callModal.cameraUnavailable,
       t.callModal.permissionDenied,
     ]
   );
 
-  // Dynamically adapt video call bandwidth when mobile network weakens so voice never drops
+  // Dynamically adapt video call bandwidth & WebRTC bitrates when mobile network weakens
   useEffect(() => {
-    if (!peer || !isVideo) return;
+    if (!peer) return;
     return subscribeNetworkQuality(() => {
+      void rtcSessionRef.current?.updateNetworkQuality(lowDataMode);
+      if (!isVideo) return;
       const stream = localStreamRef.current;
       const videoTrack = stream?.getVideoTracks()?.[0];
       if (!videoTrack || typeof videoTrack.applyConstraints !== "function") return;
@@ -482,16 +605,22 @@ export function VoiceCallModal({
     });
   }, [peer, isVideo, facingMode, lowDataMode]);
 
-  // Reset and initialize media when a call starts
+  // Reset, acquire media, and start/watch Peer-to-Peer WebRTC + Firebase signaling when a call starts
   useEffect(() => {
     mountedRef.current = true;
     if (!peer) {
+      void rtcSessionRef.current?.close();
+      rtcSessionRef.current = null;
       stopAllMediaResources();
       return;
     }
 
+    let cancelled = false;
     const initialPhase: CallPhase =
       direction === "incoming" ? "incoming" : "outgoing";
+    const initialAudioMode: AudioOutputMode =
+      callType === "video" ? "speaker" : "earpiece";
+
     setPhase(initialPhase);
     setMuted(false);
     setCameraOff(false);
@@ -504,17 +633,130 @@ export function VoiceCallModal({
     setSwappedVideo(false);
     setRingElapsed(0);
     setCallSeconds(0);
+    setHasRemoteVideo(false);
+    setRtcState("idle");
     setPermissionNotice("");
-    setAudioOutput(callType === "video" ? "speaker" : "earpiece");
+    setAudioOutput(initialAudioMode);
     notifyNativeCallActive(true);
+    notifyNativeAudioOutput(initialAudioMode);
 
-    // Camera ON immediately for BOTH Incoming Video Call (self-preview before Accept)
-    // and Outgoing Video Call (self-preview while ringing). Audio-only for Audio Call.
-    void acquireMedia({
-      wantVideo: callType === "video",
-      facing: "user",
-      wantAudio: initialPhase !== "incoming",
-    });
+    const isRealFirebasePeer =
+      !DEMO_AUTO_ANSWER_IDS.has(peer.id) &&
+      !peer.id.startsWith("grp_") &&
+      Boolean(firebaseAuth.currentUser);
+
+    const handleIncomingRemoteStream = (remoteStream: MediaStream) => {
+      if (cancelled || !mountedRef.current) return;
+      remoteStreamRef.current = remoteStream;
+      const hasLiveRemoteVid = remoteStream
+        .getVideoTracks()
+        .some((tr) => tr.readyState === "live");
+      setHasRemoteVideo(hasLiveRemoteVid);
+      remoteStream.getVideoTracks().forEach((tr) => {
+        tr.onended = () => {
+          if (mountedRef.current) setHasRemoteVideo(false);
+        };
+      });
+      attachRemoteStreamToElements(remoteStream);
+    };
+
+    // For incoming Firebase calls, attach the Firestore watcher IMMEDIATELY (before camera preview)
+    // so rapid Accept or rapid caller hangup never races with getUserMedia
+    if (isRealFirebasePeer && initialPhase === "incoming" && callId) {
+      const incomingRtcSession = new SurWebRtcCallSession({
+        callId,
+        role: "callee",
+        callType,
+        lowDataMode,
+        callbacks: {
+          onRemoteStream: handleIncomingRemoteStream,
+          onRemoteEnded: () => {
+            if (cancelled || !mountedRef.current) return;
+            void rtcSessionRef.current?.close();
+            rtcSessionRef.current = null;
+            stopAllMediaResources();
+            onCloseRef.current(false);
+          },
+          onConnectionStateChange: (state) => {
+            if (mountedRef.current) setRtcState(state);
+          },
+          onError: () => {
+            if (mountedRef.current) {
+              setRtcState("failed");
+            }
+          },
+        },
+      });
+      rtcSessionRef.current = incomingRtcSession;
+      incomingRtcSession.watchIncomingWhileRinging();
+    }
+
+    const initializeCall = async () => {
+      // Camera ON immediately for Incoming Video Call (self-preview before Accept)
+      // and Outgoing Video Call (self-preview while ringing).
+      // Incoming Audio Call acquires microphone right when user taps Accept.
+      const shouldAcquireNow =
+        callType === "video" || initialPhase !== "incoming";
+      let acquiredStream: MediaStream | null = null;
+      if (shouldAcquireNow && (initialPhase !== "incoming" || phaseRef.current === "incoming")) {
+        acquiredStream = await acquireMedia({
+          wantVideo: callType === "video",
+          facing: "user",
+          wantAudio: initialPhase !== "incoming",
+        });
+      }
+
+      if (cancelled || !mountedRef.current) return;
+      if (!isRealFirebasePeer) return;
+
+      if (initialPhase === "outgoing") {
+        // Ensure we have a MediaStream (even empty fallback if mic denied) to create SDP offer
+        const offerStream = acquiredStream || new MediaStream();
+        const rtcSession = new SurWebRtcCallSession({
+          role: "caller",
+          callType,
+          lowDataMode,
+          callbacks: {
+            onRemoteStream: handleIncomingRemoteStream,
+            onRemoteAccepted: () => {
+              if (cancelled || !mountedRef.current) return;
+              setPhase("active");
+            },
+            onRemoteEnded: (status) => {
+              if (cancelled || !mountedRef.current) return;
+              void rtcSessionRef.current?.close();
+              rtcSessionRef.current = null;
+              stopAllMediaResources();
+              onCloseRef.current(status === "missed");
+            },
+            onConnectionStateChange: (state) => {
+              if (mountedRef.current) setRtcState(state);
+            },
+            onError: () => {
+              if (mountedRef.current) {
+                setRtcState("failed");
+              }
+            },
+          },
+        });
+        rtcSessionRef.current = rtcSession;
+        onCallIdReadyRef.current?.(rtcSession.callId);
+
+        try {
+          await rtcSession.startOutgoingCall({
+            caller: currentUserRef.current,
+            calleeId: peer.id,
+            localStream: offerStream,
+          });
+        } catch {
+          if (mountedRef.current) {
+            setRtcState("failed");
+          }
+        }
+      }
+    };
+
+    void initializeCall();
 
     const handleDeviceChange = () => {
       void refreshAudioOutputs();
@@ -522,23 +764,40 @@ export function VoiceCallModal({
     navigator.mediaDevices?.addEventListener?.("devicechange", handleDeviceChange);
 
     return () => {
+      cancelled = true;
       mountedRef.current = false;
       navigator.mediaDevices?.removeEventListener?.(
         "devicechange",
         handleDeviceChange
       );
+      if (rtcSessionRef.current) {
+        void rtcSessionRef.current.close("ended");
+        rtcSessionRef.current = null;
+      }
       stopAllMediaResources();
     };
-    // Intentionally keyed on peer.id, callType, direction so a new call resets cleanly
+    // Intentionally keyed on peer.id, callType, direction, callId so a new call resets cleanly
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [peer?.id, callType, direction]);
+  }, [peer?.id, callType, direction, callId]);
 
-  // Re-attach live MediaStream whenever layout swaps between full-screen, corner PiP, or minimized PiP
+  // Re-attach live Local & Remote MediaStreams whenever layout swaps between full-screen, corner PiP, or minimized PiP
   useEffect(() => {
     if (localStreamRef.current) {
       attachLocalStreamToVideos(localStreamRef.current);
     }
-  }, [phase, minimized, swappedVideo, cameraOff, hasLiveVideo, attachLocalStreamToVideos]);
+    if (remoteStreamRef.current) {
+      attachRemoteStreamToElements(remoteStreamRef.current);
+    }
+  }, [
+    phase,
+    minimized,
+    swappedVideo,
+    cameraOff,
+    hasLiveVideo,
+    hasRemoteVideo,
+    attachLocalStreamToVideos,
+    attachRemoteStreamToElements,
+  ]);
 
   // Sync Mute state directly to live microphone tracks
   useEffect(() => {
@@ -558,6 +817,12 @@ export function VoiceCallModal({
     });
   }, [cameraOff]);
 
+  // Sync Android native audio routing whenever speaker / earpiece / bluetooth mode changes
+  useEffect(() => {
+    if (!peer) return;
+    notifyNativeAudioOutput(audioOutput);
+  }, [peer, audioOutput]);
+
   // Ringing timer & 30-second unanswered timeout
   useEffect(() => {
     if (!peer || phase === "active") return;
@@ -567,10 +832,10 @@ export function VoiceCallModal({
     return () => window.clearInterval(timer);
   }, [peer, phase]);
 
-  // Auto-connect demo/online contacts on Outgoing call so Active Call UI works seamlessly
+  // Auto-connect ONLY seeded offline demo contacts so real 2-phone calls wait for actual Answer
   useEffect(() => {
     if (!peer || phase !== "outgoing") return;
-    if (!DEMO_AUTO_ANSWER_IDS.has(peer.id) && !peer.online) return;
+    if (!DEMO_AUTO_ANSWER_IDS.has(peer.id)) return;
     const connectTimer = window.setTimeout(() => {
       setPhase("active");
     }, 2600);
@@ -605,6 +870,10 @@ export function VoiceCallModal({
   // Auto-end unanswered call after 30 seconds
   useEffect(() => {
     if (!peer || phase === "active" || ringElapsed < CALL_RING_TIMEOUT_SEC) return;
+    if (rtcSessionRef.current) {
+      void rtcSessionRef.current.close("missed");
+      rtcSessionRef.current = null;
+    }
     stopAllMediaResources();
     onCloseRef.current(true);
   }, [peer, phase, ringElapsed, stopAllMediaResources]);
@@ -616,7 +885,10 @@ export function VoiceCallModal({
       if (document.hidden) {
         setMinimized(true);
         const videoEl =
-          cornerSelfVideoRef.current || mainSelfVideoRef.current || pipSelfVideoRef.current;
+          remoteMainVideoRef.current ||
+          cornerSelfVideoRef.current ||
+          mainSelfVideoRef.current ||
+          pipSelfVideoRef.current;
         if (
           isVideo &&
           videoEl &&
@@ -633,18 +905,22 @@ export function VoiceCallModal({
     return () => document.removeEventListener("visibilitychange", handleVisibility);
   }, [peer, phase, isVideo, cameraOff]);
 
-  // Listen for cross-tab remote call accept/end signals
+  // Listen for cross-tab remote call accept/end signals (kept for same-device tab testing & logout cleanup)
   useEffect(() => {
     if (!peer || typeof BroadcastChannel === "undefined") return;
     let channel: BroadcastChannel | null = null;
     try {
       channel = new BroadcastChannel("sur_call_signal_v1");
       channel.onmessage = (ev) => {
-        const data = ev.data as { type?: string; peerId?: string } | null;
+        const data = ev.data as { type?: string; peerId?: string; reason?: string } | null;
         if (!data) return;
-        if (data.type === "call:accept" && phase === "outgoing") {
+        if (data.type === "call:accept" && phase === "outgoing" && isDemoOrGroupPeer) {
           setPhase("active");
         } else if (data.type === "call:end") {
+          if (rtcSessionRef.current) {
+            void rtcSessionRef.current.close("ended");
+            rtcSessionRef.current = null;
+          }
           stopAllMediaResources();
           onCloseRef.current(false);
         }
@@ -659,7 +935,7 @@ export function VoiceCallModal({
         // Ignore
       }
     };
-  }, [peer, phase, stopAllMediaResources]);
+  }, [peer, phase, isDemoOrGroupPeer, stopAllMediaResources]);
 
   const broadcastSignal = useCallback((type: "call:accept" | "call:end") => {
     if (typeof BroadcastChannel === "undefined") return;
@@ -673,7 +949,17 @@ export function VoiceCallModal({
   }, [peer?.id]);
 
   const handleEndCall = useCallback(() => {
-    const wasMissed = phase !== "active";
+    const wasMissed = phase === "outgoing";
+    const terminalStatus =
+      phase === "incoming"
+        ? "rejected"
+        : phase === "outgoing"
+          ? "missed"
+          : "ended";
+    if (rtcSessionRef.current) {
+      void rtcSessionRef.current.close(terminalStatus);
+      rtcSessionRef.current = null;
+    }
     broadcastSignal("call:end");
     stopAllMediaResources();
     onClose(wasMissed);
@@ -683,17 +969,30 @@ export function VoiceCallModal({
     setQuickReplyOpen(false);
     setPhase("active");
     broadcastSignal("call:accept");
-    // Ensure microphone is live alongside camera upon accepting
-    const stream = localStreamRef.current;
+
+    // Ensure microphone (+ camera for video calls) is live upon accepting
+    let stream = localStreamRef.current;
     const hasAudio = Boolean(stream && stream.getAudioTracks().length > 0);
     if (!hasAudio) {
-      await acquireMedia({
-        wantVideo: isVideo && !cameraOff,
+      stream = await acquireMedia({
+        wantVideo: isVideo && !cameraOffRef.current,
         facing: facingMode,
         wantAudio: true,
       });
     }
-  }, [acquireMedia, broadcastSignal, cameraOff, facingMode, isVideo]);
+
+    if (rtcSessionRef.current) {
+      try {
+        await rtcSessionRef.current.acceptIncomingCall(
+          stream || new MediaStream()
+        );
+      } catch {
+        if (mountedRef.current) {
+          setRtcState("failed");
+        }
+      }
+    }
+  }, [acquireMedia, broadcastSignal, facingMode, isVideo]);
 
   const handleFlipCamera = useCallback(async () => {
     if (!isVideo) return;
@@ -726,6 +1025,7 @@ export function VoiceCallModal({
   const handleSelectAudioOutput = useCallback(
     (mode: AudioOutputMode, deviceId?: string) => {
       setAudioOutput(mode);
+      notifyNativeAudioOutput(mode);
       if (deviceId) {
         setSelectedSinkId(deviceId);
         void applySinkId(deviceId);
@@ -738,6 +1038,10 @@ export function VoiceCallModal({
   const handleQuickReplySelect = useCallback(
     async (text: string) => {
       setQuickReplyOpen(false);
+      if (rtcSessionRef.current) {
+        void rtcSessionRef.current.close("rejected");
+        rtcSessionRef.current = null;
+      }
       broadcastSignal("call:end");
       stopAllMediaResources();
       if (onDeclineWithMessage) {
@@ -750,6 +1054,10 @@ export function VoiceCallModal({
 
   const handleOpenChatFromIncoming = useCallback(() => {
     setQuickReplyOpen(false);
+    if (rtcSessionRef.current) {
+      void rtcSessionRef.current.close("rejected");
+      rtcSessionRef.current = null;
+    }
     broadcastSignal("call:end");
     stopAllMediaResources();
     onClose(false);
@@ -849,7 +1157,7 @@ export function VoiceCallModal({
   if (minimized) {
     return (
       <>
-        <audio ref={audioSinkElRef} className="hidden" />
+        <audio ref={audioSinkElRef} autoPlay playsInline className="hidden" />
         <div
           style={{
             transform: `translate3d(${pipPos.x}px, ${pipPos.y}px, 0)`,
@@ -865,8 +1173,16 @@ export function VoiceCallModal({
         >
           {isVideo ? (
             <div className="relative w-full h-full flex flex-col justify-between">
-              {/* Live filtered camera video inside floating PiP */}
-              {hasLiveVideo && !cameraOff ? (
+              {/* Live remote peer video (when active) or filtered self camera video inside floating PiP */}
+              {phase === "active" && hasRemoteVideo ? (
+                <video
+                  ref={remotePipVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+              ) : hasLiveVideo && !cameraOff ? (
                 <>
                   <video
                     ref={pipSelfVideoRef}
@@ -1015,7 +1331,7 @@ export function VoiceCallModal({
   if (!isVideo) {
     return (
       <div className="fixed inset-0 z-50 bg-[linear-gradient(180deg,#1580EA_0%,#167BE0_48%,#1166C2_100%)] text-white flex flex-col justify-between px-6 py-8 pt-safe pb-safe overflow-hidden select-none">
-        <audio ref={audioSinkElRef} className="hidden" />
+        <audio ref={audioSinkElRef} autoPlay playsInline className="hidden" />
 
         {/* Top Bar: Minimize + Signal Status + Bluetooth Output */}
         <div className="relative z-10 w-full max-w-md mx-auto flex items-center justify-between pt-2">
@@ -1030,9 +1346,11 @@ export function VoiceCallModal({
 
           <div className="flex items-center gap-2 text-sm font-medium text-white/95">
             <Radio
-              className={`w-4 h-4 text-[#4ADE80] shrink-0 ${
-                phase !== "active" ? "animate-pulse" : ""
-              }`}
+              className={`w-4 h-4 shrink-0 ${
+                rtcState === "reconnecting"
+                  ? "text-amber-300 animate-pulse"
+                  : "text-[#4ADE80]"
+              } ${phase !== "active" ? "animate-pulse" : ""}`}
             />
             <span className="tabular-nums">
               {phase === "incoming"
@@ -1389,7 +1707,7 @@ export function VoiceCallModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col justify-between overflow-hidden select-none">
-      <audio ref={audioSinkElRef} className="hidden" />
+      <audio ref={audioSinkElRef} autoPlay playsInline className="hidden" />
 
       {/* MAIN FULL-SCREEN VIDEO CANVAS */}
       <div className="absolute inset-0 bg-slate-950">
@@ -1422,8 +1740,19 @@ export function VoiceCallModal({
               )}
             </div>
           )
+        ) : hasRemoteVideo ? (
+          /* Active Call Live Peer Video Stream */
+          <div className="relative w-full h-full overflow-hidden bg-[#0E1726]">
+            <video
+              ref={remoteMainVideoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-cover"
+            />
+          </div>
         ) : (
-          /* Active Call Peer Full-Screen Stage */
+          /* Active Call Peer Full-Screen Stage (Fallback when remote camera is off or connecting) */
           <div className="relative w-full h-full overflow-hidden bg-[#0E1726] flex items-center justify-center">
             {peer.avatar ? (
               <>
@@ -1625,12 +1954,22 @@ export function VoiceCallModal({
           className={`absolute ${cornerPositionClass} z-20 w-28 h-40 sm:w-32 sm:h-44 rounded-2xl overflow-hidden border-2 border-white/40 shadow-[0_12px_32px_rgba(0,0,0,0.45)] bg-slate-900 cursor-pointer active:scale-95 transition-transform`}
         >
           {swappedVideo ? (
-            <div className="w-full h-full bg-[#1268C4] flex flex-col items-center justify-center p-2 text-center">
-              <Avatar name={peer.name} src={peer.avatar} size="md" />
-              <span className="mt-1.5 text-[11px] font-semibold text-white truncate max-w-full">
-                {peer.name}
-              </span>
-            </div>
+            hasRemoteVideo ? (
+              <video
+                ref={remoteCornerVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div className="w-full h-full bg-[#1268C4] flex flex-col items-center justify-center p-2 text-center">
+                <Avatar name={peer.name} src={peer.avatar} size="md" />
+                <span className="mt-1.5 text-[11px] font-semibold text-white truncate max-w-full">
+                  {peer.name}
+                </span>
+              </div>
+            )
           ) : hasLiveVideo && !cameraOff ? (
             <>
               <video

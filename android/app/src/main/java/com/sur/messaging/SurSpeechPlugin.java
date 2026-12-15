@@ -11,15 +11,22 @@ import android.os.ParcelFileDescriptor;
 import android.speech.RecognitionListener;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import android.util.Base64;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @CapacitorPlugin(name = "SurSpeech")
 public class SurSpeechPlugin extends Plugin {
@@ -33,6 +40,151 @@ public class SurSpeechPlugin extends Plugin {
         result.put("available", available);
         result.put("supportsAudioSource", supportsAudioSource);
         call.resolve(result);
+    }
+
+    @PluginMethod
+    public void synthesizeSpeech(PluginCall call) {
+        final String text = call.getString("text", "").trim();
+        final String localeTag = call.getString("locale", "en-US");
+        final String gender = call.getString("gender", "female");
+        final Context ctx = getContext();
+
+        if (ctx == null || text.isEmpty()) {
+            JSObject result = new JSObject();
+            result.put("audioBase64", "");
+            result.put("mimeType", "audio/wav");
+            call.resolve(result);
+            return;
+        }
+
+        final Handler mainHandler = new Handler(Looper.getMainLooper());
+        final AtomicBoolean finished = new AtomicBoolean(false);
+        final AtomicReference<TextToSpeech> ttsRef = new AtomicReference<>(null);
+        final File outFile = new File(ctx.getCacheDir(), "sur_tts_" + UUID.randomUUID().toString().replace("-", "") + ".wav");
+
+        final Runnable cleanupAndFinishEmpty = () -> {
+            if (finished.compareAndSet(false, true)) {
+                TextToSpeech engine = ttsRef.getAndSet(null);
+                if (engine != null) {
+                    try {
+                        engine.stop();
+                        engine.shutdown();
+                    } catch (Exception ignored) {
+                    }
+                }
+                try {
+                    if (outFile.exists()) outFile.delete();
+                } catch (Exception ignored) {
+                }
+                JSObject result = new JSObject();
+                result.put("audioBase64", "");
+                result.put("mimeType", "audio/wav");
+                call.resolve(result);
+            }
+        };
+
+        mainHandler.postDelayed(cleanupAndFinishEmpty, 15000);
+
+        try {
+            final TextToSpeech[] holder = new TextToSpeech[1];
+            holder[0] = new TextToSpeech(ctx.getApplicationContext(), status -> {
+                TextToSpeech engine = holder[0];
+                ttsRef.set(engine);
+                if (status != TextToSpeech.SUCCESS || engine == null) {
+                    mainHandler.removeCallbacks(cleanupAndFinishEmpty);
+                    cleanupAndFinishEmpty.run();
+                    return;
+                }
+
+                try {
+                    Locale targetLocale = Locale.forLanguageTag(localeTag.replace('_', '-'));
+                    int langRes = engine.setLanguage(targetLocale);
+                    if (langRes == TextToSpeech.LANG_MISSING_DATA || langRes == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        String langOnly = localeTag.contains("-") ? localeTag.split("-")[0] : localeTag;
+                        engine.setLanguage(new Locale(langOnly));
+                    }
+                    engine.setSpeechRate(0.98f);
+                    engine.setPitch("male".equalsIgnoreCase(gender) ? 0.85f : 1.06f);
+
+                    final String utteranceId = "sur_utt_" + UUID.randomUUID().toString();
+                    engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                        @Override
+                        public void onStart(String id) {}
+
+                        @Override
+                        public void onDone(String id) {
+                            if (!utteranceId.equals(id)) return;
+                            new Thread(() -> {
+                                String encoded = "";
+                                try {
+                                    if (outFile.exists() && outFile.length() > 44) {
+                                        byte[] data = new byte[(int) outFile.length()];
+                                        try (FileInputStream fis = new FileInputStream(outFile)) {
+                                            int offset = 0;
+                                            while (offset < data.length) {
+                                                int read = fis.read(data, offset, data.length - offset);
+                                                if (read < 0) break;
+                                                offset += read;
+                                            }
+                                        }
+                                        encoded = Base64.encodeToString(data, Base64.NO_WRAP);
+                                    }
+                                } catch (Exception ignored) {
+                                } finally {
+                                    try {
+                                        if (outFile.exists()) outFile.delete();
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                                if (finished.compareAndSet(false, true)) {
+                                    mainHandler.removeCallbacks(cleanupAndFinishEmpty);
+                                    TextToSpeech active = ttsRef.getAndSet(null);
+                                    if (active != null) {
+                                        try {
+                                            active.shutdown();
+                                        } catch (Exception ignored) {
+                                        }
+                                    }
+                                    JSObject result = new JSObject();
+                                    result.put("audioBase64", encoded);
+                                    result.put("mimeType", "audio/wav");
+                                    call.resolve(result);
+                                }
+                            }, "sur-tts-read").start();
+                        }
+
+                        @Override
+                        public void onError(String id) {
+                            if (utteranceId.equals(id)) {
+                                mainHandler.removeCallbacks(cleanupAndFinishEmpty);
+                                cleanupAndFinishEmpty.run();
+                            }
+                        }
+
+                        @Override
+                        public void onError(String id, int errorCode) {
+                            if (utteranceId.equals(id)) {
+                                mainHandler.removeCallbacks(cleanupAndFinishEmpty);
+                                cleanupAndFinishEmpty.run();
+                            }
+                        }
+                    });
+
+                    Bundle params = new Bundle();
+                    int synthRes = engine.synthesizeToFile(text, params, outFile, utteranceId);
+                    if (synthRes != TextToSpeech.SUCCESS) {
+                        mainHandler.removeCallbacks(cleanupAndFinishEmpty);
+                        cleanupAndFinishEmpty.run();
+                    }
+                } catch (Exception e) {
+                    mainHandler.removeCallbacks(cleanupAndFinishEmpty);
+                    cleanupAndFinishEmpty.run();
+                }
+            });
+        } catch (Exception e) {
+            mainHandler.removeCallbacks(cleanupAndFinishEmpty);
+            cleanupAndFinishEmpty.run();
+        }
     }
 
     @PluginMethod

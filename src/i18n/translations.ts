@@ -18,6 +18,13 @@ export interface TranslationStrings {
   continueButton: string;
   signingIn: string;
   otpReadyNote: string;
+  signedOutElsewhereNotice: string;
+  singleDevicePolicyNote: string;
+  otpCodeLabel: string;
+  otpCodePlaceholder: string;
+  verifyOtpButton: string;
+  resendOtpButton: string;
+  otpSentToLabel: string;
   languageLabel: string;
   tabs: {
     chats: string;
@@ -390,10 +397,16 @@ export interface TranslationStrings {
     menuAutoDelete: string;
     autoDeleteTitle: string;
     autoDeleteOff: string;
+    autoDeleteOnExit: string;
+    autoDeleteOnExitDesc: string;
+    autoDeleteOnExitShort: string;
     autoDelete24h: string;
     autoDelete7d: string;
     autoDelete30d: string;
     autoDeleteBanner: string;
+    mediaRetention30dNotice: string;
+    mediaDaysLeftSuffix: string;
+    savedToDeviceToast: string;
     menuReport: string;
     menuBlock: string;
     menuUnblock: string;
@@ -622,6 +635,14 @@ export interface TranslationStrings {
       lastActiveJustNow: string;
       logoutDevice: string;
       logoutAllOtherDevices: string;
+      activeCountLabel: string;
+      onlineCountLabel: string;
+      deviceOnlineStatus: string;
+      deviceAppClient: string;
+      deviceBrowserClient: string;
+      otherDevicesHeading: string;
+      deviceLoggedOutToast: string;
+      allOtherDevicesLoggedOut: string;
       noOtherDevices: string;
       helpTitle: string;
       helpSubtitle: string;
@@ -738,6 +759,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
     continueButton: "Continue to SUR",
     signingIn: "Signing in...",
     otpReadyNote: "Instant preview sign-in (ready for SMS OTP verification).",
+    signedOutElsewhereNotice:
+      "You were signed out because this phone number logged in on another device.",
+    singleDevicePolicyNote:
+      "One phone, one active SUR session. Logging in on another device automatically logs out this phone.",
+    otpCodeLabel: "OTP Verification Code",
+    otpCodePlaceholder: "Enter 6-digit OTP",
+    verifyOtpButton: "Verify OTP & Continue",
+    resendOtpButton: "Resend OTP",
+    otpSentToLabel: "Verification code sent to",
     languageLabel: "App Language",
     tabs: {
       chats: "Chats",
@@ -1117,10 +1147,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       menuAutoDelete: "Auto-Delete",
       autoDeleteTitle: "Auto-Delete Messages",
       autoDeleteOff: "Off",
+      autoDeleteOnExit: "Delete on exit (Default)",
+      autoDeleteOnExitDesc: "Messages & media erase immediately when you leave this chat",
+      autoDeleteOnExitShort: "Deletes on exit",
       autoDelete24h: "24 Hours",
       autoDelete7d: "7 Days",
       autoDelete30d: "30 Days",
       autoDeleteBanner: "Auto-Delete active",
+      mediaRetention30dNotice: "Photos & videos auto-delete after 30 days · Save to keep",
+      mediaDaysLeftSuffix: "days left",
+      savedToDeviceToast: "Saved to your phone",
       menuReport: "Report",
       menuBlock: "Block",
       menuUnblock: "Unblock",
@@ -1349,6 +1385,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         lastActiveJustNow: "Active now",
         logoutDevice: "Log out",
         logoutAllOtherDevices: "Log out all other devices",
+        activeCountLabel: "Active",
+        onlineCountLabel: "Online",
+        deviceOnlineStatus: "Online now",
+        deviceAppClient: "SUR App",
+        deviceBrowserClient: "Web Browser",
+        otherDevicesHeading: "Other active devices",
+        deviceLoggedOutToast: "Device logged out remotely.",
+        allOtherDevicesLoggedOut: "All other devices logged out.",
         noOtherDevices: "No other active devices.",
         helpTitle: "Need help or have feedback?",
         helpSubtitle: "Send us your questions, bug reports, or suggestions directly by email.",
@@ -1429,6 +1473,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
     signingIn: "প্রবেশ করা হচ্ছে...",
     otpReadyNote:
       "টেস্টিং ভার্সন: বর্তমানে SMS OTP ছাড়াই লগইন (ভবিষ্যতে OTP-র জন্য প্রস্তুত)।",
+    signedOutElsewhereNotice:
+      "অন্য একটি ফোনে আপনার নম্বর দিয়ে লগইন হওয়ায় এই ফোন থেকে স্বয়ংক্রিয়ভাবে লগআউট করা হয়েছে।",
+    singleDevicePolicyNote:
+      "এক ফোনে এক SUR: অন্য ফোনে একই নম্বর দিয়ে লগইন হলে এই ফোনের সেশন সাথে সাথে বন্ধ হয়ে যাবে।",
+    otpCodeLabel: "OTP ভেরিফিকেশন কোড",
+    otpCodePlaceholder: "৬ সংখ্যার OTP লিখুন",
+    verifyOtpButton: "OTP যাচাই করে প্রবেশ করুন",
+    resendOtpButton: "পুনরায় OTP পাঠান",
+    otpSentToLabel: "ভেরিফিকেশন কোড পাঠানো হয়েছে",
     languageLabel: "অ্যাপের ভাষা",
     tabs: {
       chats: "চ্যাট",
@@ -1808,10 +1861,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       menuAutoDelete: "অটো-ডিলিট",
       autoDeleteTitle: "অটো-ডিলিট মেসেজ",
       autoDeleteOff: "বন্ধ",
+      autoDeleteOnExit: "বেরোলেই মুছে যাবে (ডিফল্ট)",
+      autoDeleteOnExitDesc: "চ্যাট থেকে বেরোলেই মেসেজ ও মিডিয়া সাথে সাথে মুছে যাবে",
+      autoDeleteOnExitShort: "বেরোলেই মুছে যাবে",
       autoDelete24h: "২৪ ঘণ্টা",
       autoDelete7d: "৭ দিন",
       autoDelete30d: "৩০ দিন",
       autoDeleteBanner: "অটো-ডিলিট চালু",
+      mediaRetention30dNotice: "ফটো ও ভিডিও ৩০ দিন পর স্বয়ংক্রিয়ভাবে মুছে যায় · রাখতে সেভ করুন",
+      mediaDaysLeftSuffix: "দিন বাকি",
+      savedToDeviceToast: "ফোনে সেভ হয়েছে",
       menuReport: "রিপোর্ট",
       menuBlock: "ব্লক",
       menuUnblock: "আনব্লক",
@@ -2040,6 +2099,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         lastActiveJustNow: "এখন সক্রিয়",
         logoutDevice: "লগ আউট",
         logoutAllOtherDevices: "অন্য সব ডিভাইস লগ আউট",
+        activeCountLabel: "সক্রিয়",
+        onlineCountLabel: "অনলাইন",
+        deviceOnlineStatus: "এখন অনলাইন",
+        deviceAppClient: "SUR অ্যাপ",
+        deviceBrowserClient: "ওয়েব ব্রাউজার",
+        otherDevicesHeading: "অন্যান্য সক্রিয় ডিভাইস",
+        deviceLoggedOutToast: "ডিভাইসটি রিমোটলি লগ আউট করা হয়েছে।",
+        allOtherDevicesLoggedOut: "অন্য সব ডিভাইস লগ আউট হয়েছে।",
         noOtherDevices: "অন্য কোনো ডিভাইস সক্রিয় নেই।",
         helpTitle: "সাহায্য বা মতামত প্রয়োজন?",
         helpSubtitle: "যেকোনো প্রশ্ন, সমস্যার কথা বা পরামর্শ সরাসরি আমাদের ইমেইলে পাঠান।",
@@ -2119,6 +2186,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
     signingIn: "جارٍ تسجيل الدخول...",
     otpReadyNote:
       "تسجيل دخول تجريبي فوري (جاهز للتحقق عبر SMS OTP مستقبلاً).",
+    signedOutElsewhereNotice:
+      "تم تسجيل خروجك تلقائياً لأن هذا الرقم سجل الدخول على جهاز آخر.",
+    singleDevicePolicyNote:
+      "جهاز واحد لكل حساب SUR: تسجيل الدخول على هاتف آخر يسجل الخروج من هذا الهاتف فوراً.",
+    otpCodeLabel: "رمز التحقق OTP",
+    otpCodePlaceholder: "أدخل رمز OTP المكون من 6 أرقام",
+    verifyOtpButton: "تأكيد الرمز والمتابعة",
+    resendOtpButton: "إعادة إرسال الرمز",
+    otpSentToLabel: "تم إرسال رمز التحقق إلى",
     languageLabel: "لغة التطبيق",
     tabs: {
       chats: "الدردشات",
@@ -2498,10 +2574,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       menuAutoDelete: "الحذف التلقائي",
       autoDeleteTitle: "الحذف التلقائي للرسائل",
       autoDeleteOff: "إيقاف",
+      autoDeleteOnExit: "حذف عند الخروج (افتراضي)",
+      autoDeleteOnExitDesc: "تُحذف الرسائل والوسائط فوراً بمجرد مغادرة هذه المحادثة",
+      autoDeleteOnExitShort: "يُحذف عند الخروج",
       autoDelete24h: "24 ساعة",
       autoDelete7d: "7 أيام",
       autoDelete30d: "30 يوماً",
       autoDeleteBanner: "الحذف التلقائي مفعّل",
+      mediaRetention30dNotice: "تُحذف الصور والفيديوهات تلقائياً بعد 30 يوماً · احفظها للاحتفاظ بها",
+      mediaDaysLeftSuffix: "أيام متبقية",
+      savedToDeviceToast: "تم الحفظ في هاتفك",
       menuReport: "إبلاغ",
       menuBlock: "حظر",
       menuUnblock: "إلغاء الحظر",
@@ -2730,6 +2812,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         lastActiveJustNow: "نشط الآن",
         logoutDevice: "تسجيل خروج",
         logoutAllOtherDevices: "إخراج جميع الأجهزة الأخرى",
+        activeCountLabel: "نشط",
+        onlineCountLabel: "متصل",
+        deviceOnlineStatus: "متصل الآن",
+        deviceAppClient: "تطبيق SUR",
+        deviceBrowserClient: "متصفح الويب",
+        otherDevicesHeading: "الأجهزة النشطة الأخرى",
+        deviceLoggedOutToast: "تم تسجيل خروج الجهاز عن بُعد.",
+        allOtherDevicesLoggedOut: "تم تسجيل خروج جميع الأجهزة الأخرى.",
         noOtherDevices: "لا توجد أجهزة أخرى نشطة.",
         helpTitle: "هل تحتاج مساعدة أو لديك ملاحظة؟",
         helpSubtitle: "راسلنا مباشرة عبر البريد الإلكتروني لأي استفسار أو اقتراح.",
@@ -2809,6 +2899,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
     signingIn: "سائن ان ہو رہا ہے...",
     otpReadyNote:
       "فوری پریویو سائن ان (مستقبل میں SMS OTP تصدیق کے لیے تیار)۔",
+    signedOutElsewhereNotice:
+      "اس نمبر سے کسی دوسرے فون پر لاگ ان ہونے کی وجہ سے اس فون سے خودکار لاگ آؤٹ کر دیا گیا ہے۔",
+    singleDevicePolicyNote:
+      "ایک فون، ایک فعال SUR سیشن: دوسرے فون پر لاگ ان ہونے سے یہ سیشن فوراً بند ہو جاتا ہے۔",
+    otpCodeLabel: "OTP تصدیقی کوڈ",
+    otpCodePlaceholder: "6 ہندسوں کا OTP درج کریں",
+    verifyOtpButton: "OTP کی تصدیق کریں",
+    resendOtpButton: "OTP دوبارہ بھیجیں",
+    otpSentToLabel: "تصدیقی کوڈ بھیجا گیا",
     languageLabel: "ایپ کی زبان",
     tabs: {
       chats: "چیٹس",
@@ -3188,10 +3287,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       menuAutoDelete: "آٹو ڈیلیٹ",
       autoDeleteTitle: "پیغامات خودکار حذف کریں",
       autoDeleteOff: "بند",
+      autoDeleteOnExit: "باہر نکلتے ہی حذف (ڈیفالٹ)",
+      autoDeleteOnExitDesc: "چیٹ سے نکلتے ہی پیغامات اور میڈیا فوراً حذف ہو جائیں گے",
+      autoDeleteOnExitShort: "نکلتے ہی حذف",
       autoDelete24h: "24 گھنٹے",
       autoDelete7d: "7 دن",
       autoDelete30d: "30 دن",
       autoDeleteBanner: "آٹو ڈیلیٹ فعال ہے",
+      mediaRetention30dNotice: "تصاویر اور ویڈیوز 30 دن بعد خودکار حذف ہو جاتی ہیں · محفوظ کرنے کے لیے سیو کریں",
+      mediaDaysLeftSuffix: "دن باقی",
+      savedToDeviceToast: "فون میں محفوظ ہو گیا",
       menuReport: "رپورٹ",
       menuBlock: "بلاک",
       menuUnblock: "ان بلاک",
@@ -3420,6 +3525,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         lastActiveJustNow: "ابھی فعال",
         logoutDevice: "لاگ آؤٹ",
         logoutAllOtherDevices: "باقی تمام آلات سے لاگ آؤٹ",
+        activeCountLabel: "فعال",
+        onlineCountLabel: "آن لائن",
+        deviceOnlineStatus: "ابھی آن لائن",
+        deviceAppClient: "SUR ایپ",
+        deviceBrowserClient: "ویب براؤزر",
+        otherDevicesHeading: "دیگر فعال آلات",
+        deviceLoggedOutToast: "ڈیوائس ریموٹلی لاگ آؤٹ ہو گئی۔",
+        allOtherDevicesLoggedOut: "باقی تمام آلات سے لاگ آؤٹ ہو گیا۔",
         noOtherDevices: "کوئی اور آلہ لاگ ان نہیں ہے۔",
         helpTitle: "مدد یا رائے دینا چاہتے ہیں؟",
         helpSubtitle: "کسی بھی سوال، مسئلے یا تجویز کے لیے براہِ راست ای میل کریں۔",
@@ -3499,6 +3612,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
     signingIn: "साइन इन हो रहा है...",
     otpReadyNote:
       "त्वरित प्रीव्यू साइन-इन (भविष्य में SMS OTP सत्यापन के लिए तैयार)।",
+    signedOutElsewhereNotice:
+      "इस नंबर से किसी अन्य फोन पर लॉगिन होने के कारण इस डिवाइस से स्वतः लॉगआउट कर दिया गया है।",
+    singleDevicePolicyNote:
+      "एक फोन, एक सक्रिय SUR सत्र: दूसरे फोन पर लॉगिन होने पर यह सत्र तुरंत बंद हो जाता है।",
+    otpCodeLabel: "OTP सत्यापन कोड",
+    otpCodePlaceholder: "6 अंकों का OTP दर्ज करें",
+    verifyOtpButton: "OTP सत्यापित करें",
+    resendOtpButton: "OTP पुनः भेजें",
+    otpSentToLabel: "सत्यापन कोड भेजा गया",
     languageLabel: "ऐप की भाषा",
     tabs: {
       chats: "चैट",
@@ -3879,10 +4001,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       menuAutoDelete: "ऑटो-डिलीट",
       autoDeleteTitle: "संदेश ऑटो-डिलीट",
       autoDeleteOff: "बंद",
+      autoDeleteOnExit: "बाहर निकलते ही डिलीट (डिफ़ॉल्ट)",
+      autoDeleteOnExitDesc: "चैट से बाहर निकलते ही संदेश और मीडिया तुरंत हट जाएंगे",
+      autoDeleteOnExitShort: "निकलते ही डिलीट",
       autoDelete24h: "24 घंटे",
       autoDelete7d: "7 दिन",
       autoDelete30d: "30 दिन",
       autoDeleteBanner: "ऑटो-डिलीट सक्रिय",
+      mediaRetention30dNotice: "फ़ोटो और वीडियो 30 दिन बाद अपने आप हट जाते हैं · रखने के लिए सेव करें",
+      mediaDaysLeftSuffix: "दिन शेष",
+      savedToDeviceToast: "फ़ोन में सेव हो गया",
       menuReport: "रिपोर्ट",
       menuBlock: "ब्लॉक",
       menuUnblock: "अनब्लॉक",
@@ -4111,6 +4239,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         lastActiveJustNow: "अभी सक्रिय",
         logoutDevice: "लॉग आउट",
         logoutAllOtherDevices: "अन्य सभी डिवाइस से लॉग आउट",
+        activeCountLabel: "सक्रिय",
+        onlineCountLabel: "ऑनलाइन",
+        deviceOnlineStatus: "अभी ऑनलाइन",
+        deviceAppClient: "SUR ऐप",
+        deviceBrowserClient: "वेब ब्राउज़र",
+        otherDevicesHeading: "अन्य सक्रिय डिवाइस",
+        deviceLoggedOutToast: "डिवाइस रिमोटली लॉग आउट हो गया।",
+        allOtherDevicesLoggedOut: "अन्य सभी डिवाइस लॉग आउट हो गए।",
         noOtherDevices: "कोई अन्य डिवाइस सक्रिय नहीं है।",
         helpTitle: "मदद चाहिए या सुझाव देना है?",
         helpSubtitle: "किसी भी प्रश्न, समस्या या सुझाव के लिए सीधे हमें ईमेल भेजें।",
@@ -4191,6 +4327,15 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
     signingIn: "Iniciando sesión...",
     otpReadyNote:
       "Inicio de sesión instantáneo (listo para verificación SMS OTP).",
+    signedOutElsewhereNotice:
+      "Se cerró tu sesión porque este número inició sesión en otro dispositivo.",
+    singleDevicePolicyNote:
+      "Un teléfono, una sesión activa de SUR. Al iniciar sesión en otro dispositivo, esta sesión se cierra automáticamente.",
+    otpCodeLabel: "Código OTP",
+    otpCodePlaceholder: "Ingresa el OTP de 6 dígitos",
+    verifyOtpButton: "Verificar OTP y continuar",
+    resendOtpButton: "Reenviar OTP",
+    otpSentToLabel: "Código enviado a",
     languageLabel: "Idioma de la app",
     tabs: {
       chats: "Chats",
@@ -4572,10 +4717,16 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       menuAutoDelete: "Auto-eliminar",
       autoDeleteTitle: "Auto-eliminar mensajes",
       autoDeleteOff: "Desactivado",
+      autoDeleteOnExit: "Eliminar al salir (Predeterminado)",
+      autoDeleteOnExitDesc: "Los mensajes y archivos se borran al salir de este chat",
+      autoDeleteOnExitShort: "Se borra al salir",
       autoDelete24h: "24 horas",
       autoDelete7d: "7 días",
       autoDelete30d: "30 días",
       autoDeleteBanner: "Auto-eliminar activo",
+      mediaRetention30dNotice: "Fotos y videos se borran tras 30 días · Guarda para conservar",
+      mediaDaysLeftSuffix: "días restantes",
+      savedToDeviceToast: "Guardado en tu teléfono",
       menuReport: "Reportar",
       menuBlock: "Bloquear",
       menuUnblock: "Desbloquear",
@@ -4804,6 +4955,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         lastActiveJustNow: "Activo ahora",
         logoutDevice: "Cerrar",
         logoutAllOtherDevices: "Cerrar sesión en otros dispositivos",
+        activeCountLabel: "Activos",
+        onlineCountLabel: "En línea",
+        deviceOnlineStatus: "En línea ahora",
+        deviceAppClient: "App SUR",
+        deviceBrowserClient: "Navegador web",
+        otherDevicesHeading: "Otros dispositivos activos",
+        deviceLoggedOutToast: "Sesión cerrada de forma remota.",
+        allOtherDevicesLoggedOut: "Sesión cerrada en todos los demás dispositivos.",
         noOtherDevices: "No hay otros dispositivos activos.",
         helpTitle: "¿Necesitas ayuda o tienes comentarios?",
         helpSubtitle: "Escríbenos directamente por correo si tienes dudas, fallos o sugerencias.",

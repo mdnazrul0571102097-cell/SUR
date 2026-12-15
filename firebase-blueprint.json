@@ -137,6 +137,42 @@
         "expiresAt": { "type": "number" }
       },
       "required": ["id", "userId", "userName", "type", "text", "privacy", "allowShare", "createdAt", "expiresAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "1-to-1 Peer-to-Peer WebRTC call signaling document (SDP offer/answer and call lifecycle).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "callerName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "callerPhone": { "type": "string", "maxLength": 24 },
+        "callerAvatar": { "type": "string", "maxLength": 2048 },
+        "callType": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "accepted", "rejected", "ended", "missed", "busy"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "endedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "callerId", "calleeId", "participantIds", "callerName", "callType", "status", "offer", "createdAt", "updatedAt"]
+    },
+    "CallIceCandidate": {
+      "title": "CallIceCandidate",
+      "description": "WebRTC ICE candidate exchanged between caller and callee.",
+      "type": "object",
+      "properties": {
+        "candidate": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "sdpMid": { "type": "string", "maxLength": 64 },
+        "sdpMLineIndex": { "type": "number" },
+        "usernameFragment": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["candidate", "senderId", "createdAt"]
     }
   },
   "firestore": {
@@ -171,6 +207,18 @@
     "/statuses/{statusId}": {
       "schema": { "$ref": "#/entities/StatusUpdate" },
       "description": "24-hour SUR status updates."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "1-to-1 Peer-to-Peer WebRTC call signaling documents."
+    },
+    "/calls/{callId}/callerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/CallIceCandidate" },
+      "description": "ICE candidates published by the caller."
+    },
+    "/calls/{callId}/calleeCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/CallIceCandidate" },
+      "description": "ICE candidates published by the callee."
     }
   }
 }

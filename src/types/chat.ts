@@ -49,15 +49,34 @@ export type MessageToneId =
 export type AutoDownloadMode = "wifi" | "mobile" | "never";
 export type FileCategory = "photos" | "voice" | "videos" | "documents";
 export type TranslationVoiceGender = "female" | "male";
-export type AutoDeleteDuration = "off" | "24h" | "7d" | "30d";
+export type AutoDeleteDuration = "off" | "on_exit" | "24h" | "7d" | "30d";
 
 export type AppLockMethod = "pin" | "pattern";
 
+export type AuthVerificationMode = "direct_phone" | "otp_sms";
+
+export interface AuthVerificationMeta {
+  mode: AuthVerificationMode;
+  otpVerified: boolean;
+  verifiedPhone: string;
+  phoneVerifiedAt?: number;
+  verifiedDeviceId?: string;
+  provider: "phone_direct" | "firebase_phone_otp";
+}
+
 export interface ActiveSessionInfo {
   id: string;
+  sessionNonce?: string;
   deviceLabel: string;
+  deviceModel?: string;
   platform: string;
+  osVersion?: string;
   browser: string;
+  clientType?: "app" | "browser";
+  appVersion?: string;
+  status?: "active" | "logged_out";
+  online?: boolean;
+  isRevoked?: boolean;
   createdAt: number;
   lastActiveAt: number;
 }
@@ -90,6 +109,10 @@ export interface UserPreferences {
   appLockDigest?: string;
   activeSessions?: ActiveSessionInfo[];
   revokedSessionIds?: string[];
+  activeSessionNonce?: string;
+  activeSessionDeviceId?: string;
+  activeSessionStartedAt?: number;
+  authVerification?: AuthVerificationMeta;
   twoStepEnabled: boolean;
   translationLanguage?: LanguageCode;
   translationVoiceGender?: TranslationVoiceGender;

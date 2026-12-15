@@ -556,15 +556,120 @@ interface SurSpeechPluginLike {
     pcmBase64: string;
     locale: string;
   }) => Promise<{ transcript?: string; supported?: boolean }>;
+  synthesizeSpeech?: (opts: {
+    text: string;
+    locale: string;
+    gender?: string;
+  }) => Promise<{ audioBase64?: string; mimeType?: string }>;
+}
+
+function splitTextForTts(text: string, maxLen = 175): string[] {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return [];
+  if (clean.length <= maxLen) return [clean];
+  const chunks: string[] = [];
+  let rest = clean;
+  while (rest.length > maxLen) {
+    let idx = rest.lastIndexOf(" ", maxLen);
+    if (idx < Math.floor(maxLen * 0.4)) idx = maxLen;
+    chunks.push(rest.slice(0, idx).trim());
+    rest = rest.slice(idx).trim();
+  }
+  if (rest) chunks.push(rest);
+  return chunks.slice(0, 6);
+}
+
+export function estimateSpeechDurationSec(text: string, fallbackSec = 2): number {
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  if (words <= 0) return Math.max(1, Math.round(fallbackSec));
+  return Math.max(1, Math.min(60, Math.round(words / 2.2)));
+}
+
+/**
+ * Synthesizes real playable audio (WAV via Android native TTS or MP3 via Google Translate TTS)
+ * so outbound translated voice notes ALWAYS send as translated voice messages even in standalone APK.
+ */
+export async function synthesizeTranslatedAudioDirect(
+  text: string,
+  targetLanguage: LanguageCode,
+  voiceGender: TranslationVoiceGender = "female"
+): Promise<{ audioBase64: string; mimeType: string } | null> {
+  const clean = text.trim();
+  if (!clean || typeof window === "undefined") return null;
+
+  // 1) Native Android TextToSpeech -> real WAV file (works offline & online in all languages)
+  try {
+    const cap = (
+      window as unknown as {
+        Capacitor?: { Plugins?: { SurSpeech?: SurSpeechPluginLike } };
+      }
+    ).Capacitor;
+    const plugin = cap?.Plugins?.SurSpeech;
+    if (plugin && typeof plugin.synthesizeSpeech === "function") {
+      const locale = SPEECH_LOCALE_MAP[targetLanguage] || "en-US";
+      const nativeRes = await plugin.synthesizeSpeech({
+        text: clean,
+        locale,
+        gender: voiceGender,
+      });
+      if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) {
+        return {
+          audioBase64: nativeRes.audioBase64,
+          mimeType: nativeRes.mimeType || "audio/wav",
+        };
+      }
+    }
+  } catch {
+    // Fall through to HTTPS TTS
+  }
+
+  // 2) Direct HTTPS Google Translate TTS (returns real audio/mpeg playable on Android & browsers)
+  try {
+    const chunks = splitTextForTts(clean, 175);
+    const parts: Uint8Array[] = [];
+    let totalBytes = 0;
+    for (const chunk of chunks) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 9000);
+      const url = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(
+        targetLanguage
+      )}&q=${encodeURIComponent(chunk)}`;
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timer);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const arr = new Uint8Array(await res.arrayBuffer());
+      if (arr.length > 100) {
+        parts.push(arr);
+        totalBytes += arr.length;
+      }
+    }
+    if (parts.length > 0 && totalBytes > 100) {
+      const merged = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const p of parts) {
+        merged.set(p, offset);
+        offset += p.length;
+      }
+      return {
+        audioBase64: uint8ToBase64(merged),
+        mimeType: "audio/mpeg",
+      };
+    }
+  } catch {
+    // Unable to fetch direct HTTPS TTS
+  }
+
+  return null;
 }
 
 /**
  * Uses the native Android 13+ SpeechRecognizer audio-source plugin (SurSpeech)
  * to transcribe recorded/received 16kHz PCM voice messages in standalone APK mode.
+ * Always tries the speaker's likely spoken language FIRST (not the target translation language).
  */
 export async function transcribeAudioOnNativeAndroid(
   pcm16kBase64: string,
-  preferredLanguage: LanguageCode
+  spokenLanguageHint: LanguageCode
 ): Promise<string> {
   if (!pcm16kBase64 || typeof window === "undefined") return "";
   const cap = (
@@ -575,7 +680,7 @@ export async function transcribeAudioOnNativeAndroid(
   const plugin = cap?.Plugins?.SurSpeech;
   if (!plugin || typeof plugin.transcribePcm !== "function") return "";
 
-  const preferredLocale = SPEECH_LOCALE_MAP[preferredLanguage] || "en-US";
+  const preferredLocale = SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD";
   const localesToTry = Array.from(
     new Set([preferredLocale, "bn-BD", "en-US", "ar-SA", "hi-IN", "ur-PK"])
   ).slice(0, 3);

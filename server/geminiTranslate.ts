@@ -313,7 +313,53 @@ export async function synthesizeSpeechWithGemini(
       if (attempt < modelsToTry.length - 1) await sleep(300);
     }
   }
+
+  // Fallback to Google Translate TTS HTTPS MP3 so translated voice notes never degrade into plain text
+  try {
+    const chunks = splitSpeechChunks(cleanText, 180);
+    const buffers: Buffer[] = [];
+    for (const chunk of chunks) {
+      const ttsUrl = `https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=${encodeURIComponent(
+        targetLanguage
+      )}&q=${encodeURIComponent(chunk)}`;
+      const res = await fetch(ttsUrl, {
+        signal: AbortSignal.timeout(10000),
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36",
+        },
+      });
+      if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 100) buffers.push(buf);
+    }
+    if (buffers.length > 0) {
+      const fallbackResult = {
+        audioBase64: Buffer.concat(buffers).toString("base64"),
+        mimeType: "audio/mpeg",
+      };
+      setCachedTts(cacheKey, fallbackResult);
+      return fallbackResult;
+    }
+  } catch {
+    // Throw original Gemini error below
+  }
+
   throw formatReadableGeminiError(lastError);
+}
+
+function splitSpeechChunks(text: string, maxLen: number): string[] {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return [clean];
+  const chunks: string[] = [];
+  let remaining = clean;
+  while (remaining.length > maxLen) {
+    let splitIdx = remaining.lastIndexOf(" ", maxLen);
+    if (splitIdx < Math.floor(maxLen * 0.4)) splitIdx = maxLen;
+    chunks.push(remaining.slice(0, splitIdx).trim());
+    remaining = remaining.slice(splitIdx).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks.slice(0, 6);
 }
 
 const execFileAsync = promisify(execFile);

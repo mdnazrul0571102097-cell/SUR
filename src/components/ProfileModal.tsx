@@ -96,7 +96,12 @@ import {
   normalizePatternSequence,
   saveLocalAppLock,
 } from "../utils/appLock";
-import { getCurrentDeviceInfo, getDeviceSessionId } from "../utils/deviceSession";
+import {
+  getCurrentDeviceInfo,
+  getDeviceSessionId,
+  initDeviceSessionIdentity,
+  isSessionOnline,
+} from "../utils/deviceSession";
 import type {
   AppLockMethod,
   AutoDownloadMode,
@@ -284,6 +289,21 @@ export function ProfileModal({
   const [sessionBusyId, setSessionBusyId] = useState<string | null>(null);
   const [loggingOutOthers, setLoggingOutOthers] = useState(false);
 
+  useEffect(() => {
+    if (!open || subPage !== "security") return;
+    let active = true;
+    void (async () => {
+      await initDeviceSessionIdentity().catch(() => {});
+      const refreshed = await authService.touchActiveSession(token, true);
+      if (active && refreshed) {
+        onUserUpdated(refreshed);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [open, subPage, token]);
+
   // Help & Logout modal state
   const [helpEmailCopied, setHelpEmailCopied] = useState(false);
   const [logoutPopupOpen, setLogoutPopupOpen] = useState(false);
@@ -352,7 +372,7 @@ export function ProfileModal({
       () => {
         stopRingtonePreview();
       },
-      rid === "sur_chime" || rid === "custom" ? 6000 : 2200
+      rid === "custom" ? 8000 : 6500
     );
   };
 
@@ -3214,136 +3234,257 @@ export function ProfileModal({
             </section>
 
             {/* Active Devices / Logged-in Sessions */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-3.5 space-y-2.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <Smartphone className="w-4 h-4 text-[#167BE0]" />
-                <span>{s.activeDevices}</span>
-              </div>
-              <p className="text-xs text-slate-500">{s.activeDevicesDesc}</p>
-
+            <section className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3.5 shadow-xs">
               {(() => {
+                const now = Date.now();
                 const currentId = getDeviceSessionId();
                 const revoked = new Set(prefs.revokedSessionIds || []);
-                const sessions = (
+                const fallbackCurrent = {
+                  ...getCurrentDeviceInfo(),
+                  createdAt: user.createdAt,
+                  lastActiveAt: now,
+                };
+                const rawList =
                   prefs.activeSessions && prefs.activeSessions.length > 0
                     ? prefs.activeSessions
-                    : [
-                        {
-                          ...getCurrentDeviceInfo(),
-                          createdAt: user.createdAt,
-                          lastActiveAt: Date.now(),
-                        },
-                      ]
-                ).filter((sess) => !revoked.has(sess.id));
-                const hasOthers = sessions.some((sess) => sess.id !== currentId);
+                    : [fallbackCurrent];
 
-                return (
-                  <div className="space-y-2">
-                    <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl overflow-hidden">
-                      {sessions.map((sess) => {
-                        const isThisDevice = sess.id === currentId;
-                        const isDesktop = /Windows|macOS|Linux/i.test(
-                          `${sess.deviceLabel} ${sess.platform}`
-                        );
-                        const DevIcon = isDesktop ? Laptop : Smartphone;
-                        return (
-                          <div
-                            key={sess.id}
-                            className="p-2.5 flex items-center justify-between gap-2.5 bg-slate-50/45"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-8 h-8 rounded-lg bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0">
-                                <DevIcon className="w-4 h-4" />
+                // Deduplicate by ID and exclude revoked / logged-out sessions
+                const dedupedMap = new Map<string, (typeof rawList)[number]>();
+                for (const item of rawList) {
+                  if (!item || !item.id) continue;
+                  if (revoked.has(item.id) || item.isRevoked || item.status === "logged_out") {
+                    continue;
+                  }
+                  const prev = dedupedMap.get(item.id);
+                  if (!prev || (item.lastActiveAt || 0) >= (prev.lastActiveAt || 0)) {
+                    dedupedMap.set(item.id, item);
+                  }
+                }
+                if (!dedupedMap.has(currentId)) {
+                  dedupedMap.set(currentId, fallbackCurrent);
+                }
+
+                const currentSession = dedupedMap.get(currentId) || fallbackCurrent;
+                const otherSessions = Array.from(dedupedMap.values())
+                  .filter((sess) => sess.id !== currentId)
+                  .sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0));
+
+                const allActive = [currentSession, ...otherSessions];
+                const totalActiveCount = allActive.length;
+                const onlineCount = allActive.filter((sess) =>
+                  isSessionOnline(sess, sess.id === currentId, now)
+                ).length;
+
+                const renderDeviceCard = (
+                  sess: (typeof allActive)[number],
+                  isThisDevice: boolean
+                ) => {
+                  const isOnline = isSessionOnline(sess, isThisDevice, now);
+                  const primaryModel =
+                    (sess.deviceModel && sess.deviceModel.trim()) ||
+                    (sess.deviceLabel ? sess.deviceLabel.split("·")[0].trim() : "") ||
+                    sess.platform ||
+                    "SUR Device";
+                  const isDesktop = /Windows|macOS|Mac|Linux/i.test(
+                    `${primaryModel} ${sess.platform} ${sess.osVersion || ""}`
+                  );
+                  const DevIcon = isDesktop ? Laptop : Smartphone;
+                  const clientTypeLabel =
+                    sess.clientType === "app" || /SUR App/i.test(sess.browser || "")
+                      ? s.deviceAppClient
+                      : sess.browser || s.deviceBrowserClient;
+                  const metaLine = [
+                    [clientTypeLabel, sess.appVersion].filter(Boolean).join(" "),
+                    sess.osVersion || sess.platform,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+
+                  return (
+                    <div
+                      key={sess.id}
+                      className={`p-3 rounded-xl border transition-colors ${
+                        isThisDevice
+                          ? "bg-blue-50/55 border-blue-200/80"
+                          : "bg-slate-50/60 border-slate-200/70"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start gap-3 min-w-0 flex-1">
+                          <div className="relative shrink-0 mt-0.5">
+                            <div
+                              className={`w-10 h-10 rounded-xl flex items-center justify-center ${
+                                isThisDevice
+                                  ? "bg-[#167BE0] text-white shadow-xs"
+                                  : "bg-white text-[#167BE0] border border-blue-100"
+                              }`}
+                            >
+                              <DevIcon className="w-5 h-5" />
+                            </div>
+                            <span
+                              className={`absolute -bottom-0.5 -end-0.5 w-3 h-3 rounded-full border-2 border-white ${
+                                isOnline ? "bg-emerald-500" : "bg-slate-300"
+                              }`}
+                            />
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[13.5px] font-bold text-slate-900 truncate">
+                                {primaryModel}
+                              </span>
+                              {isThisDevice && (
+                                <span className="px-2 py-0.5 rounded-md bg-[#167BE0] text-white text-[10px] font-bold tracking-wide">
+                                  {s.thisDevice}
+                                </span>
+                              )}
+                            </div>
+
+                            {metaLine && (
+                              <div className="text-[11.5px] font-medium text-slate-600 truncate">
+                                {metaLine}
                               </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-xs font-semibold text-slate-900 truncate">
-                                    {sess.deviceLabel}
-                                  </span>
-                                  {isThisDevice && (
-                                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">
-                                      {s.thisDevice}
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[11px] text-slate-500">
-                                  {isThisDevice
-                                    ? s.lastActiveJustNow
+                            )}
+
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <span
+                                className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  isOnline ? "bg-emerald-500" : "bg-slate-400"
+                                }`}
+                              />
+                              <span
+                                className={
+                                  isOnline
+                                    ? "font-semibold text-emerald-700"
+                                    : "text-slate-500"
+                                }
+                              >
+                                {isThisDevice
+                                  ? s.deviceOnlineStatus
+                                  : isOnline
+                                    ? s.deviceOnlineStatus
                                     : new Date(sess.lastActiveAt).toLocaleString(locale, {
                                         month: "short",
                                         day: "numeric",
                                         hour: "2-digit",
                                         minute: "2-digit",
                                       })}
-                                </div>
-                              </div>
+                              </span>
                             </div>
-
-                            {!isThisDevice && (
-                              <button
-                                type="button"
-                                disabled={sessionBusyId === sess.id}
-                                onClick={async () => {
-                                  setError("");
-                                  setSessionBusyId(sess.id);
-                                  try {
-                                    const updated = await authService.terminateSession(
-                                      token,
-                                      sess.id
-                                    );
-                                    onUserUpdated(updated);
-                                  } catch (err: unknown) {
-                                    setError(
-                                      err instanceof Error
-                                        ? err.message
-                                        : t.errors.generic
-                                    );
-                                  } finally {
-                                    setSessionBusyId(null);
-                                  }
-                                }}
-                                className="min-h-[32px] px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-semibold shrink-0 disabled:opacity-50"
-                              >
-                                {s.logoutDevice}
-                              </button>
-                            )}
                           </div>
-                        );
-                      })}
+                        </div>
+
+                        {!isThisDevice && (
+                          <button
+                            type="button"
+                            disabled={sessionBusyId === sess.id || loggingOutOthers}
+                            onClick={async () => {
+                              setError("");
+                              setSessionBusyId(sess.id);
+                              try {
+                                const updated = await authService.terminateSession(
+                                  token,
+                                  sess.id
+                                );
+                                onUserUpdated(updated);
+                                setSavedMsg(s.deviceLoggedOutToast);
+                                setTimeout(() => setSavedMsg(""), 1800);
+                              } catch (err: unknown) {
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : t.errors.generic
+                                );
+                              } finally {
+                                setSessionBusyId(null);
+                              }
+                            }}
+                            className="min-h-[34px] px-3 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-600 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-50"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>
+                              {sessionBusyId === sess.id ? "..." : s.logoutDevice}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                };
+
+                return (
+                  <>
+                    {/* Header + Live Active / Online Status Count */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                          <Smartphone className="w-4 h-4 text-[#167BE0] shrink-0" />
+                          <span>{s.activeDevices}</span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">{s.activeDevicesDesc}</p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="px-2 py-1 rounded-lg bg-blue-50 border border-blue-100 text-[#167BE0] text-[11px] font-bold tabular-nums">
+                          {totalActiveCount} {s.activeCountLabel}
+                        </span>
+                        <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-700 text-[11px] font-bold tabular-nums inline-flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                          {onlineCount} {s.onlineCountLabel}
+                        </span>
+                      </div>
                     </div>
 
-                    {hasOthers ? (
-                      <button
-                        type="button"
-                        disabled={loggingOutOthers}
-                        onClick={async () => {
-                          setError("");
-                          setLoggingOutOthers(true);
-                          try {
-                            const updated = await authService.terminateOtherSessions(
-                              token
-                            );
-                            onUserUpdated(updated);
-                            setSavedMsg(t.settings.savedSuccess);
-                            setTimeout(() => setSavedMsg(""), 1500);
-                          } catch (err: unknown) {
-                            setError(
-                              err instanceof Error ? err.message : t.errors.generic
-                            );
-                          } finally {
-                            setLoggingOutOthers(false);
-                          }
-                        }}
-                        className="w-full min-h-[38px] rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-semibold transition-colors disabled:opacity-50"
-                      >
-                        {s.logoutAllOtherDevices}
-                      </button>
+                    {/* Current Device Card (No Log out button to prevent accidental self-logout) */}
+                    {renderDeviceCard(currentSession, true)}
+
+                    {/* Other Active Devices */}
+                    {otherSessions.length > 0 ? (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex items-center justify-between px-0.5">
+                          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                            {s.otherDevicesHeading} ({otherSessions.length})
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {otherSessions.map((sess) => renderDeviceCard(sess, false))}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={loggingOutOthers || Boolean(sessionBusyId)}
+                          onClick={async () => {
+                            setError("");
+                            setLoggingOutOthers(true);
+                            try {
+                              const updated = await authService.terminateOtherSessions(
+                                token
+                              );
+                              onUserUpdated(updated);
+                              setSavedMsg(s.allOtherDevicesLoggedOut);
+                              setTimeout(() => setSavedMsg(""), 1800);
+                            } catch (err: unknown) {
+                              setError(
+                                err instanceof Error ? err.message : t.errors.generic
+                              );
+                            } finally {
+                              setLoggingOutOthers(false);
+                            }
+                          }}
+                          className="w-full min-h-[40px] rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200/80 text-rose-600 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>
+                            {loggingOutOthers ? "..." : s.logoutAllOtherDevices}
+                          </span>
+                        </button>
+                      </div>
                     ) : (
-                      <p className="text-[11px] text-slate-400 px-0.5">
-                        {s.noOtherDevices}
-                      </p>
+                      <div className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600 leading-relaxed">
+                        {t.singleDevicePolicyNote}
+                      </div>
                     )}
-                  </div>
+                  </>
                 );
               })()}
             </section>

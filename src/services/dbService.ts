@@ -59,6 +59,7 @@ import {
 import { localStore } from "./localStore";
 import {
   normalizeAudioForSpeech,
+  synthesizeTranslatedAudioDirect,
   transcribeAudioOnNativeAndroid,
   translateTextDirect,
   translateVoiceFromTranscriptDirect,
@@ -68,7 +69,7 @@ const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 const STATUS_EXPIRY_MS = 24 * 60 * 60 * 1000;
 const REPORTS_STORAGE_KEY = "sur_user_reports_v1";
 export const BLOCKED_USERS_CHANGED_EVENT = "sur:blocked-changed";
-const AUTO_DELETE_MS: Record<Exclude<AutoDeleteDuration, "off">, number> = {
+const AUTO_DELETE_MS: Partial<Record<AutoDeleteDuration, number>> = {
   "24h": 24 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
   "30d": 30 * 24 * 60 * 60 * 1000,
@@ -167,10 +168,13 @@ async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
   );
 
   if (isExpired && isExpirableChatMedia && !rec.mediaExpired) {
-    // Automatically scrub expired chat photo/video/voice metadata in Firestore after 30 days
+    // Automatically scrub expired chat photo/video media after 30 days (offline-safe)
+    if (rec.mediaStoragePath) {
+      deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+    }
     updateDoc(
       doc(firebaseDb, "conversations", rec.conversationId, "messages", rec.id),
-      { mediaExpired: true, mediaUrl: "", audioUrl: "" }
+      { mediaExpired: true, mediaUrl: "", audioUrl: "", hasMedia: false }
     ).catch(() => {});
   }
 
@@ -474,9 +478,19 @@ class SurDatabaseService {
       const convId = getConversationId(uid, peerId);
       const existingConv = convsById.get(convId);
       let lastMessage = peerLastMessage.get(peerId) || null;
+      // Preserve Privacy Chat auto-delete rules even in contact list previews on re-login
+      const isPrivacyPeer = (settingsPrefs.privacyConversationIds || []).includes(peerId);
+      if (isPrivacyPeer && lastMessage) {
+        const timerMode: AutoDeleteDuration =
+          settingsPrefs.autoDeleteTimers?.[peerId] || "on_exit";
+        const ttlMs = AUTO_DELETE_MS[timerMode] || 0;
+        if (timerMode === "on_exit" || (ttlMs > 0 && lastMessage.createdAt <= Date.now() - ttlMs)) {
+          lastMessage = null;
+        }
+      }
       if (!existingConv && demoIds.has(peerId)) {
         const starter = getDemoStarterMessage(uid, peerId, convId);
-        if (starter) {
+        if (starter && !isPrivacyPeer) {
           lastMessage = {
             id: starter.id,
             senderId: starter.senderId,
@@ -1601,15 +1615,15 @@ class SurDatabaseService {
       if (sSnap.exists()) {
         const sPrefs = (sSnap.data() as { preferences?: Partial<UserPreferences> }).preferences;
         const isPrivacy = (sPrefs?.privacyConversationIds || []).includes(peerId);
-        autoDeleteDuration = isPrivacy ? sPrefs?.autoDeleteTimers?.[peerId] || "off" : "off";
+        autoDeleteDuration = isPrivacy
+          ? sPrefs?.autoDeleteTimers?.[peerId] || "on_exit"
+          : "off";
       }
     } catch {
-      // Ignore settings read error
+      // Ignore settings read error (offline-safe)
     }
-    const cutoff =
-      autoDeleteDuration !== "off" && AUTO_DELETE_MS[autoDeleteDuration]
-        ? Date.now() - AUTO_DELETE_MS[autoDeleteDuration]
-        : 0;
+    const autoDeleteMs = AUTO_DELETE_MS[autoDeleteDuration] || 0;
+    const cutoff = autoDeleteMs > 0 ? Date.now() - autoDeleteMs : 0;
 
     const starter = getDemoStarterMessage(uid, peerId, convId);
     try {
@@ -1657,7 +1671,8 @@ class SurDatabaseService {
     peerId: string,
     duration: AutoDeleteDuration
   ): Promise<void> {
-    if (duration === "off" || !AUTO_DELETE_MS[duration]) return;
+    const durationMs = AUTO_DELETE_MS[duration] || 0;
+    if (!durationMs) return;
     if (token.startsWith("local_tok_")) {
       localStore.purgeAutoDeletedMessages(token, peerId, duration);
       return;
@@ -1665,7 +1680,7 @@ class SurDatabaseService {
     const uid = firebaseAuth.currentUser?.uid;
     if (!uid) return;
     const convId = getConversationId(uid, peerId);
-    const cutoff = Date.now() - AUTO_DELETE_MS[duration];
+    const cutoff = Date.now() - durationMs;
     try {
       const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
       if (!convSnap.exists()) return;
@@ -1705,6 +1720,34 @@ class SurDatabaseService {
     } catch {
       // Non-fatal auto-delete cleanup
     }
+  }
+
+  /**
+   * Enforces Privacy Chat auto-delete rules across logout, forced logout, and phone re-login:
+   * - "on_exit" (default): erases any leftover Privacy Chat messages & media
+   * - "24h" / "7d": purges expired Privacy Chat messages while keeping active non-expired ones
+   * Regular (non-privacy) text messages are NEVER touched.
+   */
+  async enforcePrivacyChatRetention(
+    token: string,
+    prefs?: Partial<UserPreferences> | null
+  ): Promise<void> {
+    const privacyIds = Array.isArray(prefs?.privacyConversationIds)
+      ? prefs!.privacyConversationIds
+      : [];
+    if (privacyIds.length === 0) return;
+
+    await Promise.allSettled(
+      privacyIds.map(async (peerId) => {
+        const mode: AutoDeleteDuration =
+          prefs?.autoDeleteTimers?.[peerId] || "on_exit";
+        if (mode === "on_exit") {
+          await this.clearChatHistory(token, peerId);
+        } else if (AUTO_DELETE_MS[mode]) {
+          await this.purgeAutoDeletedMessages(token, peerId, mode);
+        }
+      })
+    );
   }
 
   async fetchMessageMedia(
@@ -2368,11 +2411,54 @@ class SurDatabaseService {
     targetLanguage: LanguageCode,
     includeAudio = true,
     voiceGender: TranslationVoiceGender = "female",
-    fallbackTranscript?: string
+    fallbackTranscript?: string,
+    sourceLanguageHint?: LanguageCode
   ): Promise<VoiceTranslationResult> {
     const normalized = audioBase64
       ? await normalizeAudioForSpeech(audioBase64, mimeType)
       : { base64: "", mimeType: mimeType || "audio/webm", pcm16kBase64: undefined };
+
+    const attachTranslatedAudioIfNeeded = async (
+      res: VoiceTranslationResult
+    ): Promise<VoiceTranslationResult> => {
+      if (!includeAudio || res.translatedAudioBase64 || !res.translatedText.trim()) {
+        return res;
+      }
+      // Try server /api/tts first if backend is reachable
+      if (!isStandaloneNative() && !token.startsWith("local_tok_")) {
+        try {
+          const speech = await this.speakText(
+            token,
+            res.translatedText,
+            targetLanguage,
+            voiceGender
+          );
+          if (speech?.audioBase64) {
+            return {
+              ...res,
+              translatedAudioBase64: speech.audioBase64,
+              translatedAudioMimeType: speech.mimeType || "audio/wav",
+            };
+          }
+        } catch {
+          // Fall through to native Android / direct HTTPS TTS
+        }
+      }
+      // Native Android TextToSpeech WAV -> Direct HTTPS TTS MP3
+      const directSpeech = await synthesizeTranslatedAudioDirect(
+        res.translatedText,
+        targetLanguage,
+        voiceGender
+      );
+      if (directSpeech?.audioBase64) {
+        return {
+          ...res,
+          translatedAudioBase64: directSpeech.audioBase64,
+          translatedAudioMimeType: directSpeech.mimeType,
+        };
+      }
+      return res;
+    };
 
     let serverErrorMessage = "";
 
@@ -2406,10 +2492,11 @@ class SurDatabaseService {
           res = await sendToServer(true);
         }
         if (res.ok) {
-          return await parseJsonResponse<VoiceTranslationResult>(
+          const parsed = await parseJsonResponse<VoiceTranslationResult>(
             res,
             "Voice translation failed."
           );
+          return attachTranslatedAudioIfNeeded(parsed);
         }
         try {
           const errPayload = (await res.json()) as { error?: string };
@@ -2425,16 +2512,25 @@ class SurDatabaseService {
     }
 
     if (fallbackTranscript && fallbackTranscript.trim()) {
-      return translateVoiceFromTranscriptDirect(fallbackTranscript, targetLanguage);
+      const directResult = await translateVoiceFromTranscriptDirect(
+        fallbackTranscript,
+        targetLanguage
+      );
+      return attachTranslatedAudioIfNeeded(directResult);
     }
 
     if (normalized.pcm16kBase64) {
+      const spokenLang = sourceLanguageHint || targetLanguage;
       const nativeTranscript = await transcribeAudioOnNativeAndroid(
         normalized.pcm16kBase64,
-        targetLanguage
+        spokenLang
       );
       if (nativeTranscript) {
-        return translateVoiceFromTranscriptDirect(nativeTranscript, targetLanguage);
+        const directResult = await translateVoiceFromTranscriptDirect(
+          nativeTranscript,
+          targetLanguage
+        );
+        return attachTranslatedAudioIfNeeded(directResult);
       }
     }
 
@@ -2473,6 +2569,7 @@ class SurDatabaseService {
 
     const knownLastMessageByConv = new Map<string, string>();
     let initialLoad = true;
+    let disconnected = false;
 
     const convQuery = query(
       collection(firebaseDb, "conversations"),
@@ -2483,6 +2580,7 @@ class SurDatabaseService {
     const unsubscribeConvs = onSnapshot(
       convQuery,
       async (snapshot) => {
+        if (disconnected || !firebaseAuth.currentUser) return;
         if (initialLoad) {
           for (const d of snapshot.docs) {
             const conv = d.data() as ConversationDoc;
@@ -2498,6 +2596,7 @@ class SurDatabaseService {
         }
 
         for (const change of snapshot.docChanges()) {
+          if (disconnected || !firebaseAuth.currentUser) return;
           const conv = change.doc.data() as ConversationDoc;
           const lm = conv.lastMessage;
           if (!lm) continue;
@@ -2513,7 +2612,7 @@ class SurDatabaseService {
               const msgSnap = await getDoc(
                 doc(firebaseDb, "conversations", conv.id, "messages", lm.id)
               );
-              if (msgSnap.exists()) {
+              if (!disconnected && msgSnap.exists()) {
                 const hydrated = await hydrateMessage(
                   msgSnap.data() as FirestoreMessageRecord
                 );
@@ -2535,11 +2634,14 @@ class SurDatabaseService {
         }
       },
       (error) => {
+        // Ignore post-logout or torn-down listener errors silently so forced logout never crashes
+        if (disconnected || !firebaseAuth.currentUser) return;
         handleFirestoreError(error, OperationType.LIST, "conversations");
       }
     );
 
     return () => {
+      disconnected = true;
       unsubscribeConvs();
     };
   }

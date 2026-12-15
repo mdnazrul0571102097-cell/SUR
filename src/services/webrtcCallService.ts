@@ -1,0 +1,836 @@
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from "firebase/firestore";
+import { firebaseAuth, firebaseDb } from "./firebaseClient";
+import { isUltraWeakNetwork, isWeakNetworkConnection } from "../utils/audioClarity";
+import type { User } from "../types/chat";
+
+export type CallKind = "audio" | "video";
+
+export type CallSignalStatus =
+  | "ringing"
+  | "accepted"
+  | "rejected"
+  | "ended"
+  | "missed"
+  | "busy";
+
+export type WebRtcConnectionState =
+  | "idle"
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "failed"
+  | "closed";
+
+export interface SerializedSdp {
+  type: "offer" | "answer";
+  sdp: string;
+}
+
+export interface CallSignalDoc {
+  id: string;
+  callerId: string;
+  calleeId: string;
+  participantIds: string[];
+  callerName: string;
+  callerPhone?: string;
+  callerAvatar?: string;
+  callType: CallKind;
+  status: CallSignalStatus;
+  offer?: SerializedSdp;
+  answer?: SerializedSdp;
+  endedBy?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface IncomingCallEvent {
+  callId: string;
+  callType: CallKind;
+  caller: User;
+  createdAt: number;
+}
+
+export interface IceCandidatePayload {
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+  senderId: string;
+  createdAt: number;
+}
+
+/**
+ * Stale ringing calls older than 45s are ignored (beyond the 30s ring timeout)
+ * so offline/crashed callers never ghost-ring a phone later.
+ */
+const MAX_INCOMING_CALL_AGE_MS = 45_000;
+
+/**
+ * Free public STUN servers for Peer-to-Peer WebRTC NAT traversal (zero paid minutes).
+ * Optional custom TURN env vars can be supplied later without code changes.
+ */
+export function buildRtcConfiguration(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
+    {
+      urls: [
+        "stun:stun.l.google.com:19302",
+        "stun:stun1.l.google.com:19302",
+        "stun:stun2.l.google.com:19302",
+        "stun:stun3.l.google.com:19302",
+        "stun:stun4.l.google.com:19302",
+        "stun:global.stun.twilio.com:3478",
+      ],
+    },
+  ];
+
+  // Optional free/self-hosted TURN server support via Vite env vars (never paid SDK)
+  const env = (
+    import.meta as unknown as { env?: Record<string, string | undefined> }
+  )?.env;
+  const turnUrl = env?.VITE_SUR_TURN_URL?.trim();
+  if (turnUrl) {
+    iceServers.push({
+      urls: turnUrl.split(",").map((u) => u.trim()).filter(Boolean),
+      username: env?.VITE_SUR_TURN_USERNAME || undefined,
+      credential: env?.VITE_SUR_TURN_CREDENTIAL || undefined,
+    });
+  }
+
+  return {
+    iceServers,
+    iceCandidatePoolSize: 8,
+    bundlePolicy: "max-bundle",
+    rtcpMuxPolicy: "require",
+  };
+}
+
+function generateCallId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `call_${Date.now()}_${rand}`;
+}
+
+function sanitizeAvatarForSignal(avatar?: string): string {
+  if (!avatar) return "";
+  // Keep signaling document lightweight (< 4 KB): only embed compact HTTPS URLs
+  if (avatar.length <= 2048 && /^https?:\/\//i.test(avatar)) {
+    return avatar;
+  }
+  return "";
+}
+
+function isCallDocActiveStatus(status: CallSignalStatus): boolean {
+  return status === "ringing" || status === "accepted";
+}
+
+/**
+ * Apply low-network adaptive bitrate limits to WebRTC senders so voice stays crystal-clear
+ * even on slow 2G/3G/4G connections.
+ */
+export async function applyAdaptiveRtcBitrates(
+  pc: RTCPeerConnection,
+  lowDataMode: boolean
+): Promise<void> {
+  const ultraWeak = isUltraWeakNetwork();
+  const weak = isWeakNetworkConnection(lowDataMode);
+  const senders = pc.getSenders();
+
+  for (const sender of senders) {
+    const track = sender.track;
+    if (!track || typeof sender.getParameters !== "function") continue;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      if (track.kind === "audio") {
+        // Clear mono Opus speech: 16 kbps ultra-weak, 22 kbps weak, 32 kbps normal
+        params.encodings[0].maxBitrate = ultraWeak
+          ? 16_000
+          : weak
+            ? 22_000
+            : 32_000;
+      } else if (track.kind === "video") {
+        // Step down video bitrate aggressively on weak networks so audio never drops
+        params.encodings[0].maxBitrate = ultraWeak
+          ? 160_000
+          : weak
+            ? 380_000
+            : 950_000;
+        params.encodings[0].maxFramerate = ultraWeak ? 12 : weak ? 18 : 24;
+      }
+      await sender.setParameters(params);
+    } catch {
+      // Some WebViews do not allow modifying all RTCRtpEncodingParameters fields
+    }
+  }
+}
+
+/**
+ * Deletes a call document and its ICE candidate subcollections to keep Firestore clean & low-quota.
+ */
+export async function cleanupCallDocument(callId: string): Promise<void> {
+  if (!callId || !firebaseAuth.currentUser) return;
+  try {
+    const callRef = doc(firebaseDb, "calls", callId);
+    const [callerCands, calleeCands] = await Promise.all([
+      getDocs(collection(callRef, "callerCandidates")).catch(() => null),
+      getDocs(collection(callRef, "calleeCandidates")).catch(() => null),
+    ]);
+
+    const deletions: Promise<void>[] = [];
+    callerCands?.forEach((snap) => {
+      deletions.push(deleteDoc(snap.ref).catch(() => {}));
+    });
+    calleeCands?.forEach((snap) => {
+      deletions.push(deleteDoc(snap.ref).catch(() => {}));
+    });
+    await Promise.all(deletions);
+    await deleteDoc(callRef).catch(() => {});
+  } catch {
+    // Ignore cleanup errors (other peer may have already deleted it)
+  }
+}
+
+/**
+ * Updates a call document status to a terminal state (ended, rejected, missed, busy)
+ * so the remote device immediately stops ringing or closes the call.
+ */
+export async function endCallSignal(
+  callId: string,
+  status: Extract<CallSignalStatus, "ended" | "rejected" | "missed" | "busy"> = "ended",
+  scheduleDelete = false
+): Promise<void> {
+  if (!callId) return;
+  const uid = firebaseAuth.currentUser?.uid;
+  if (!uid) return;
+  try {
+    const callRef = doc(firebaseDb, "calls", callId);
+    await updateDoc(callRef, {
+      status,
+      endedBy: uid,
+      updatedAt: Date.now(),
+    });
+    if (scheduleDelete) {
+      window.setTimeout(() => {
+        void cleanupCallDocument(callId);
+      }, 6000);
+    }
+  } catch {
+    // Call doc may already be ended or deleted
+  }
+}
+
+/**
+ * Subscribes to live incoming calls addressed to `currentUserId` via Firestore.
+ * Automatically ignores stale (>45s) or already-seen call IDs.
+ */
+export function subscribeToIncomingCalls(
+  currentUserId: string,
+  onIncomingCall: (event: IncomingCallEvent) => void,
+  resolvePeerFromLocalContacts?: (userId: string) => User | undefined
+): Unsubscribe {
+  if (!currentUserId) return () => {};
+
+  const handledCallIds = new Set<string>();
+  const q = query(
+    collection(firebaseDb, "calls"),
+    where("calleeId", "==", currentUserId),
+    where("status", "==", "ringing"),
+    limit(5)
+  );
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const now = Date.now();
+      for (const change of snapshot.docChanges()) {
+        if (change.type !== "added" && change.type !== "modified") continue;
+        const data = change.doc.data() as Partial<CallSignalDoc>;
+        const callId = data.id || change.doc.id;
+        if (!callId || handledCallIds.has(callId)) continue;
+        if (data.status !== "ringing") continue;
+        if (!data.callerId || data.callerId === currentUserId) continue;
+
+        const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
+        if (now - createdAt > MAX_INCOMING_CALL_AGE_MS) {
+          // Stale ringing call from an earlier crashed session
+          handledCallIds.add(callId);
+          void endCallSignal(callId, "missed", true);
+          continue;
+        }
+
+        handledCallIds.add(callId);
+
+        const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
+        const caller: User = knownPeer
+          ? {
+              ...knownPeer,
+              name: knownPeer.name || data.callerName || "SUR User",
+              avatar: knownPeer.avatar || data.callerAvatar || "",
+              phone: knownPeer.phone || data.callerPhone || "",
+            }
+          : {
+              id: data.callerId,
+              name: data.callerName || "SUR User",
+              phone: data.callerPhone || "",
+              countryCode: "",
+              avatar: data.callerAvatar || "",
+              status: "Available on SUR",
+              preferredLanguage: "en",
+              online: true,
+              createdAt,
+              lastSeenAt: now,
+            };
+
+        onIncomingCall({
+          callId,
+          callType: data.callType === "video" ? "video" : "audio",
+          caller,
+          createdAt,
+        });
+      }
+    },
+    (err) => {
+      console.warn("Incoming call listener error:", err?.message || err);
+    }
+  );
+}
+
+export interface WebRtcSessionCallbacks {
+  onRemoteStream: (stream: MediaStream) => void;
+  onRemoteAccepted?: () => void;
+  onRemoteEnded: (status: CallSignalStatus) => void;
+  onConnectionStateChange?: (state: WebRtcConnectionState) => void;
+  onError?: (message: string) => void;
+}
+
+/**
+ * Manages a single 1-to-1 Peer-to-Peer WebRTC call backed by Firebase Firestore signaling.
+ */
+export class SurWebRtcCallSession {
+  readonly callId: string;
+  readonly role: "caller" | "callee";
+  readonly callType: CallKind;
+
+  private pc: RTCPeerConnection | null = null;
+  private remoteStream: MediaStream | null = null;
+  private pendingRemoteCandidates: RTCIceCandidateInit[] = [];
+  private remoteDescriptionApplied = false;
+  private unsubCallDoc: Unsubscribe | null = null;
+  private unsubRemoteCandidates: Unsubscribe | null = null;
+  private closed = false;
+  private remoteEndedNotified = false;
+  private reconnectTimer: number | null = null;
+  private iceRestartAttempted = false;
+  private lowDataMode: boolean;
+  private callbacks: WebRtcSessionCallbacks;
+
+  constructor(opts: {
+    callId?: string;
+    role: "caller" | "callee";
+    callType: CallKind;
+    lowDataMode: boolean;
+    callbacks: WebRtcSessionCallbacks;
+  }) {
+    this.callId = opts.callId || generateCallId();
+    this.role = opts.role;
+    this.callType = opts.callType;
+    this.lowDataMode = opts.lowDataMode;
+    this.callbacks = opts.callbacks;
+  }
+
+  private ensurePeerConnection(localStream: MediaStream): RTCPeerConnection {
+    if (this.pc) return this.pc;
+
+    const pc = new RTCPeerConnection(buildRtcConfiguration());
+    this.pc = pc;
+    this.remoteStream = new MediaStream();
+
+    // Attach all local audio/video tracks to the peer connection
+    localStream.getTracks().forEach((track) => {
+      pc.addTrack(track, localStream);
+    });
+
+    // Apply adaptive Opus & video bitrates for low-bandwidth mobile reliability
+    void applyAdaptiveRtcBitrates(pc, this.lowDataMode);
+
+    // Collect incoming remote audio/video tracks
+    pc.ontrack = (event) => {
+      if (this.closed) return;
+      if (!this.remoteStream) {
+        this.remoteStream = new MediaStream();
+      }
+      if (event.streams && event.streams[0]) {
+        event.streams[0].getTracks().forEach((track) => {
+          if (!this.remoteStream!.getTracks().some((t) => t.id === track.id)) {
+            this.remoteStream!.addTrack(track);
+          }
+        });
+      } else if (event.track) {
+        if (!this.remoteStream.getTracks().some((t) => t.id === event.track.id)) {
+          this.remoteStream.addTrack(event.track);
+        }
+      }
+      // Emit a fresh MediaStream wrapper reference so React state updates reliably
+      this.callbacks.onRemoteStream(new MediaStream(this.remoteStream.getTracks()));
+    };
+
+    // Publish local ICE candidates to Firestore subcollection
+    const localCandidatesSub =
+      this.role === "caller" ? "callerCandidates" : "calleeCandidates";
+    pc.onicecandidate = (event) => {
+      if (this.closed || !event.candidate) return;
+      const uid = firebaseAuth.currentUser?.uid;
+      if (!uid) return;
+      const candJson = event.candidate.toJSON();
+      if (!candJson.candidate) return;
+
+      const payload: IceCandidatePayload = {
+        candidate: candJson.candidate.slice(0, 2048),
+        sdpMid: candJson.sdpMid ?? null,
+        sdpMLineIndex:
+          typeof candJson.sdpMLineIndex === "number" ? candJson.sdpMLineIndex : null,
+        usernameFragment: candJson.usernameFragment ?? null,
+        senderId: uid,
+        createdAt: Date.now(),
+      };
+
+      const candCol = collection(
+        firebaseDb,
+        "calls",
+        this.callId,
+        localCandidatesSub
+      );
+      void addDoc(candCol, payload).catch(() => {
+        // Ignore late ICE write if call already ended
+      });
+    };
+
+    const handleStateTransition = () => {
+      if (this.closed || !this.pc) return;
+      const iceState = this.pc.iceConnectionState;
+      const connState = this.pc.connectionState;
+
+      if (
+        iceState === "connected" ||
+        iceState === "completed" ||
+        connState === "connected"
+      ) {
+        if (this.reconnectTimer !== null) {
+          window.clearTimeout(this.reconnectTimer);
+          this.reconnectTimer = null;
+        }
+        this.iceRestartAttempted = false;
+        this.callbacks.onConnectionStateChange?.("connected");
+      } else if (iceState === "disconnected" || connState === "disconnected") {
+        this.callbacks.onConnectionStateChange?.("reconnecting");
+        if (this.reconnectTimer === null) {
+          this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.closed || !this.pc) return;
+            if (
+              this.pc.iceConnectionState === "disconnected" &&
+              !this.iceRestartAttempted &&
+              typeof this.pc.restartIce === "function"
+            ) {
+              this.iceRestartAttempted = true;
+              try {
+                this.pc.restartIce();
+              } catch {
+                // Ignore if not supported
+              }
+            }
+          }, 4500);
+        }
+      } else if (iceState === "failed" || connState === "failed") {
+        this.callbacks.onConnectionStateChange?.("failed");
+      } else if (iceState === "checking" || connState === "connecting") {
+        this.callbacks.onConnectionStateChange?.("connecting");
+      }
+    };
+
+    pc.oniceconnectionstatechange = handleStateTransition;
+    pc.onconnectionstatechange = handleStateTransition;
+
+    return pc;
+  }
+
+  private async enqueueOrAddRemoteCandidate(
+    candidateInit: RTCIceCandidateInit
+  ): Promise<void> {
+    if (this.closed || !this.pc) return;
+    if (!this.remoteDescriptionApplied || !this.pc.remoteDescription) {
+      this.pendingRemoteCandidates.push(candidateInit);
+      return;
+    }
+    try {
+      await this.pc.addIceCandidate(new RTCIceCandidate(candidateInit));
+    } catch {
+      // Ignore duplicate or malformed ICE candidates
+    }
+  }
+
+  private async flushPendingRemoteCandidates(): Promise<void> {
+    if (this.closed || !this.pc || !this.pc.remoteDescription) return;
+    const queued = this.pendingRemoteCandidates.splice(0);
+    for (const cand of queued) {
+      try {
+        await this.pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // Ignore individual candidate failures
+      }
+    }
+  }
+
+  private subscribeRemoteCandidates(): void {
+    const remoteCandidatesSub =
+      this.role === "caller" ? "calleeCandidates" : "callerCandidates";
+    const remoteCol = collection(
+      firebaseDb,
+      "calls",
+      this.callId,
+      remoteCandidatesSub
+    );
+
+    this.unsubRemoteCandidates = onSnapshot(
+      remoteCol,
+      (snapshot) => {
+        if (this.closed) return;
+        for (const change of snapshot.docChanges()) {
+          if (change.type !== "added") continue;
+          const data = change.doc.data() as Partial<IceCandidatePayload>;
+          if (!data.candidate) continue;
+          void this.enqueueOrAddRemoteCandidate({
+            candidate: data.candidate,
+            sdpMid: data.sdpMid ?? undefined,
+            sdpMLineIndex:
+              typeof data.sdpMLineIndex === "number"
+                ? data.sdpMLineIndex
+                : undefined,
+            usernameFragment: data.usernameFragment ?? undefined,
+          });
+        }
+      },
+      () => {
+        // Ignore listener error after cleanup
+      }
+    );
+  }
+
+  private notifyRemoteEndedOnce(status: CallSignalStatus): void {
+    if (this.remoteEndedNotified) return;
+    this.remoteEndedNotified = true;
+    this.callbacks.onRemoteEnded(status);
+  }
+
+  /**
+   * Caller flow: creates SDP offer, writes `/calls/{callId}` to Firestore,
+   * and listens for callee's SDP answer + ICE candidates + hangup/reject.
+   */
+  async startOutgoingCall(params: {
+    caller: User;
+    calleeId: string;
+    localStream: MediaStream;
+  }): Promise<string> {
+    const uid = firebaseAuth.currentUser?.uid || params.caller.id;
+    const pc = this.ensurePeerConnection(params.localStream);
+    this.callbacks.onConnectionStateChange?.("connecting");
+
+    const offer = await pc.createOffer({
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: this.callType === "video",
+    });
+    await pc.setLocalDescription(offer);
+
+    const now = Date.now();
+    const callDoc: CallSignalDoc = {
+      id: this.callId,
+      callerId: uid,
+      calleeId: params.calleeId,
+      participantIds: [uid, params.calleeId],
+      callerName: (params.caller.name || "SUR User").slice(0, 60),
+      callerPhone: (params.caller.phone || "").slice(0, 24),
+      callerAvatar: sanitizeAvatarForSignal(params.caller.avatar),
+      callType: this.callType,
+      status: "ringing",
+      offer: {
+        type: "offer",
+        sdp: offer.sdp || "",
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const callRef = doc(firebaseDb, "calls", this.callId);
+    await setDoc(callRef, callDoc);
+
+    // Subscribe to callee's ICE candidates
+    this.subscribeRemoteCandidates();
+
+    // Watch call document for answer or remote reject/busy/end
+    let answerHandled = false;
+    this.unsubCallDoc = onSnapshot(
+      callRef,
+      async (snap) => {
+        if (this.closed) return;
+        if (!snap.exists()) {
+          this.notifyRemoteEndedOnce("ended");
+          return;
+        }
+        const data = snap.data() as Partial<CallSignalDoc>;
+        const status = data.status;
+
+        if (status && !isCallDocActiveStatus(status)) {
+          this.notifyRemoteEndedOnce(status);
+          return;
+        }
+
+        if (
+          !answerHandled &&
+          data.answer?.sdp &&
+          this.pc &&
+          !this.pc.currentRemoteDescription
+        ) {
+          answerHandled = true;
+          try {
+            await this.pc.setRemoteDescription(
+              new RTCSessionDescription({
+                type: "answer",
+                sdp: data.answer.sdp,
+              })
+            );
+            this.remoteDescriptionApplied = true;
+            await this.flushPendingRemoteCandidates();
+            this.callbacks.onRemoteAccepted?.();
+          } catch (err) {
+            this.callbacks.onError?.(
+              err instanceof Error ? err.message : "Failed to apply call answer"
+            );
+          }
+        }
+      },
+      (err) => {
+        this.callbacks.onError?.(err?.message || "Call signaling error");
+      }
+    );
+
+    return this.callId;
+  }
+
+  /**
+   * Callee pre-accept watch: monitors the incoming call doc while ringing so if
+   * the caller cancels before the callee answers, the incoming screen closes immediately.
+   */
+  watchIncomingWhileRinging(): void {
+    const callRef = doc(firebaseDb, "calls", this.callId);
+    this.unsubCallDoc = onSnapshot(
+      callRef,
+      (snap) => {
+        if (this.closed) return;
+        if (!snap.exists()) {
+          this.notifyRemoteEndedOnce("ended");
+          return;
+        }
+        const data = snap.data() as Partial<CallSignalDoc>;
+        if (data.status && !isCallDocActiveStatus(data.status)) {
+          this.notifyRemoteEndedOnce(data.status);
+        }
+      },
+      () => {
+        // Ignore transient read error
+      }
+    );
+  }
+
+  /**
+   * Callee accept flow: reads caller's SDP offer, sets remote description,
+   * creates SDP answer, updates `/calls/{callId}`, and exchanges ICE candidates.
+   */
+  async acceptIncomingCall(localStream: MediaStream): Promise<void> {
+    const callRef = doc(firebaseDb, "calls", this.callId);
+    const snap = await getDoc(callRef);
+    if (!snap.exists()) {
+      this.notifyRemoteEndedOnce("ended");
+      return;
+    }
+
+    const data = snap.data() as Partial<CallSignalDoc>;
+    if (!data.offer?.sdp || (data.status && !isCallDocActiveStatus(data.status))) {
+      this.notifyRemoteEndedOnce(data.status || "ended");
+      return;
+    }
+
+    const pc = this.ensurePeerConnection(localStream);
+    this.callbacks.onConnectionStateChange?.("connecting");
+
+    await pc.setRemoteDescription(
+      new RTCSessionDescription({
+        type: "offer",
+        sdp: data.offer.sdp,
+      })
+    );
+    this.remoteDescriptionApplied = true;
+
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+
+    await updateDoc(callRef, {
+      status: "accepted",
+      answer: {
+        type: "answer",
+        sdp: answer.sdp || "",
+      },
+      updatedAt: Date.now(),
+    });
+
+    // Subscribe to caller's ICE candidates & flush any queued ones
+    this.subscribeRemoteCandidates();
+    await this.flushPendingRemoteCandidates();
+
+    // Ensure doc watch is active for remote hangup
+    if (!this.unsubCallDoc) {
+      this.watchIncomingWhileRinging();
+    }
+  }
+
+  /**
+   * Seamlessly replaces the outgoing audio or video track (e.g., camera flip or mic re-acquire)
+   * on an active RTCPeerConnection without dropping the call.
+   */
+  async replaceLocalStreamTracks(newStream: MediaStream): Promise<void> {
+    if (this.closed || !this.pc) return;
+
+    const senders = this.pc.getSenders();
+    const newAudio = newStream.getAudioTracks()[0] || null;
+    const newVideo = newStream.getVideoTracks()[0] || null;
+
+    const audioSender = senders.find((s) => s.track?.kind === "audio");
+    if (audioSender && newAudio) {
+      try {
+        await audioSender.replaceTrack(newAudio);
+      } catch {
+        // Ignore replaceTrack error
+      }
+    } else if (!audioSender && newAudio) {
+      try {
+        this.pc.addTrack(newAudio, newStream);
+      } catch {
+        // Ignore
+      }
+    }
+
+    if (this.callType === "video") {
+      const videoSender = senders.find((s) => s.track?.kind === "video");
+      if (videoSender && newVideo) {
+        try {
+          await videoSender.replaceTrack(newVideo);
+        } catch {
+          // Ignore replaceTrack error
+        }
+      } else if (!videoSender && newVideo) {
+        try {
+          this.pc.addTrack(newVideo, newStream);
+        } catch {
+          // Ignore
+        }
+      }
+    }
+
+    await applyAdaptiveRtcBitrates(this.pc, this.lowDataMode);
+  }
+
+  /**
+   * Re-applies bitrate targets when network quality changes mid-call.
+   */
+  async updateNetworkQuality(lowDataMode: boolean): Promise<void> {
+    this.lowDataMode = lowDataMode;
+    if (this.closed || !this.pc) return;
+    await applyAdaptiveRtcBitrates(this.pc, lowDataMode);
+  }
+
+  /**
+   * Cleanly closes RTCPeerConnection and Firestore listeners, optionally updating
+   * Firestore call status so the other phone hangs up immediately.
+   */
+  async close(
+    signalTerminalStatus?: Extract<
+      CallSignalStatus,
+      "ended" | "rejected" | "missed" | "busy"
+    >
+  ): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    if (this.unsubCallDoc) {
+      try {
+        this.unsubCallDoc();
+      } catch {
+        // Ignore
+      }
+      this.unsubCallDoc = null;
+    }
+
+    if (this.unsubRemoteCandidates) {
+      try {
+        this.unsubRemoteCandidates();
+      } catch {
+        // Ignore
+      }
+      this.unsubRemoteCandidates = null;
+    }
+
+    if (this.pc) {
+      try {
+        this.pc.ontrack = null;
+        this.pc.onicecandidate = null;
+        this.pc.oniceconnectionstatechange = null;
+        this.pc.onconnectionstatechange = null;
+        this.pc.close();
+      } catch {
+        // Ignore
+      }
+      this.pc = null;
+    }
+
+    if (this.remoteStream) {
+      this.remoteStream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      this.remoteStream = null;
+    }
+
+    this.pendingRemoteCandidates = [];
+    this.callbacks.onConnectionStateChange?.("closed");
+
+    if (signalTerminalStatus) {
+      await endCallSignal(
+        this.callId,
+        signalTerminalStatus,
+        this.role === "caller"
+      );
+    }
+  }
+}

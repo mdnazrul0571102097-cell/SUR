@@ -24,14 +24,21 @@ import {
   saveGroupPhoto,
 } from "../utils/groupPhotoStore";
 import { formatPhoneE164, isValidE164 } from "../utils/phone";
-import { getDeviceSessionId, upsertActiveSession } from "../utils/deviceSession";
+import {
+  claimSingleActiveSession,
+  generateLoginSessionNonce,
+  getDeviceSessionId,
+  isCurrentSessionRevoked,
+  setLocalSessionNonce,
+  upsertActiveSession,
+} from "../utils/deviceSession";
 import type { SignInParams } from "./authService";
 
 const LOCAL_STORE_KEY = "sur_local_store_v1";
 const REPORTS_STORAGE_KEY = "sur_user_reports_v1";
 const MEDIA_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 const STATUS_EXPIRY_MS = 24 * 60 * 60 * 1000;
-const AUTO_DELETE_MS: Record<Exclude<AutoDeleteDuration, "off">, number> = {
+const AUTO_DELETE_MS: Partial<Record<AutoDeleteDuration, number>> = {
   "24h": 24 * 60 * 60 * 1000,
   "7d": 7 * 24 * 60 * 60 * 1000,
   "30d": 30 * 24 * 60 * 60 * 1000,
@@ -357,15 +364,14 @@ class LocalSurStore {
     }
     const user = data.users[sess.userId];
     if (!user) return null;
-    const deviceId = getDeviceSessionId();
-    const revoked = user.preferences?.revokedSessionIds || [];
-    if (revoked.includes(deviceId)) {
+    if (isCurrentSessionRevoked(user.preferences)) {
       delete data.sessions[token];
       this.save(data);
       return null;
     }
     const now = Date.now();
     user.lastSeenAt = now;
+    const revoked = user.preferences?.revokedSessionIds || [];
     user.preferences = {
       ...DEFAULT_PREFERENCES,
       ...(user.preferences || {}),
@@ -507,19 +513,41 @@ class LocalSurStore {
       });
     }
 
-    if (!data.deviceAccounts.includes(user.id)) {
-      data.deviceAccounts.push(user.id);
-    }
+    // Single active SUR account per phone: keep only the active account to prevent multi-session conflicts
+    data.deviceAccounts = [user.id];
 
     const deviceId = getDeviceSessionId();
-    const nextRevoked = (user.preferences?.revokedSessionIds || []).filter(
-      (id) => id !== deviceId
+    const sessionNonce = generateLoginSessionNonce();
+    setLocalSessionNonce(sessionNonce);
+
+    // Invalidate all previous sessions for this user (single active device per phone number)
+    for (const [tokKey, existingSess] of Object.entries(data.sessions)) {
+      if (existingSess.userId === user.id || existingSess.deviceId === deviceId) {
+        delete data.sessions[tokKey];
+      }
+    }
+
+    const singleClaim = claimSingleActiveSession(
+      user.preferences?.activeSessions,
+      user.preferences?.revokedSessionIds,
+      sessionNonce,
+      now
     );
     user.preferences = {
       ...DEFAULT_PREFERENCES,
       ...(user.preferences || {}),
-      revokedSessionIds: nextRevoked,
-      activeSessions: upsertActiveSession(user.preferences?.activeSessions, nextRevoked, now),
+      activeSessions: singleClaim.activeSessions,
+      revokedSessionIds: singleClaim.revokedSessionIds,
+      activeSessionDeviceId: singleClaim.activeSessionDeviceId,
+      activeSessionNonce: singleClaim.activeSessionNonce,
+      activeSessionStartedAt: singleClaim.activeSessionStartedAt,
+      authVerification: {
+        mode: "direct_phone",
+        otpVerified: user.preferences?.authVerification?.otpVerified ?? false,
+        verifiedPhone: e164,
+        verifiedDeviceId: deviceId,
+        provider: "phone_direct",
+      },
     };
 
     const token = makeId("local_tok");
@@ -530,6 +558,15 @@ class LocalSurStore {
       expiresAt: now + 1000 * 60 * 60 * 24 * 30,
     };
     this.save(data);
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        const bc = new BroadcastChannel("sur_session_sync_v1");
+        bc.postMessage({ type: "session_claimed", userId: user.id, deviceId, sessionNonce });
+        bc.close();
+      }
+    } catch {
+      // Ignore BroadcastChannel restriction
+    }
 
     return {
       user: toPublicUser(user),
@@ -544,11 +581,17 @@ class LocalSurStore {
     const sess = data.sessions[token];
     if (sess) {
       const user = data.users[sess.userId];
-      if (user?.preferences?.activeSessions) {
+      if (user?.preferences) {
         const deviceId = sess.deviceId || getDeviceSessionId();
-        user.preferences.activeSessions = user.preferences.activeSessions.filter(
-          (s) => s.id !== deviceId
-        );
+        if (user.preferences.activeSessions) {
+          user.preferences.activeSessions = user.preferences.activeSessions.filter(
+            (s) => s.id !== deviceId
+          );
+        }
+        if (user.preferences.activeSessionDeviceId === deviceId) {
+          user.preferences.activeSessionDeviceId = "";
+          user.preferences.activeSessionNonce = "";
+        }
       }
       delete data.sessions[token];
       this.save(data);
@@ -649,16 +692,60 @@ class LocalSurStore {
     return toPublicUser(user);
   }
 
+  private broadcastSessionSync(): void {
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        const bc = new BroadcastChannel("sur_session_sync_v1");
+        bc.postMessage({ type: "sessions_updated", at: Date.now() });
+        bc.close();
+      }
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }
+
+  getSessionUser(token: string): User | null {
+    const data = this.load();
+    const sess = data.sessions[token];
+    if (!sess) return null;
+    const user = data.users[sess.userId];
+    return user ? toPublicUser(user) : null;
+  }
+
+  touchActiveSession(token: string): User | null {
+    const data = this.load();
+    const sess = data.sessions[token];
+    if (!sess) return null;
+    const user = data.users[sess.userId];
+    if (!user) return null;
+    const now = Date.now();
+    const prefs = { ...DEFAULT_PREFERENCES, ...(user.preferences || {}) };
+    prefs.activeSessions = upsertActiveSession(
+      prefs.activeSessions,
+      prefs.revokedSessionIds,
+      now
+    );
+    user.preferences = prefs;
+    user.lastSeenAt = now;
+    this.save(data);
+    this.broadcastSessionSync();
+    return toPublicUser(user);
+  }
+
   terminateSession(token: string, targetSessionId: string): User {
     const data = this.load();
     const user = this.requireUser(data, token);
+    const currentDeviceId = getDeviceSessionId();
+    if (targetSessionId === currentDeviceId) {
+      return toPublicUser(user);
+    }
     const prefs = { ...DEFAULT_PREFERENCES, ...(user.preferences || {}) };
     prefs.activeSessions = (prefs.activeSessions || []).filter(
       (s) => s.id !== targetSessionId
     );
     prefs.revokedSessionIds = Array.from(
       new Set([...(prefs.revokedSessionIds || []), targetSessionId])
-    ).slice(-20);
+    ).slice(-30);
     for (const [tok, sess] of Object.entries(data.sessions)) {
       if (sess.userId === user.id && sess.deviceId === targetSessionId) {
         delete data.sessions[tok];
@@ -666,6 +753,7 @@ class LocalSurStore {
     }
     user.preferences = prefs;
     this.save(data);
+    this.broadcastSessionSync();
     return toPublicUser(user);
   }
 
@@ -682,11 +770,12 @@ class LocalSurStore {
     );
     prefs.revokedSessionIds = Array.from(
       new Set([...(prefs.revokedSessionIds || []), ...removedIds])
-    ).slice(-20);
-    prefs.activeSessions =
-      remaining.length > 0
-        ? remaining
-        : upsertActiveSession([], prefs.revokedSessionIds);
+    ).slice(-30);
+    prefs.activeSessions = upsertActiveSession(
+      remaining,
+      prefs.revokedSessionIds,
+      Date.now()
+    );
     for (const [tok, sess] of Object.entries(data.sessions)) {
       if (sess.userId === user.id && tok !== token && sess.deviceId !== currentDeviceId) {
         delete data.sessions[tok];
@@ -694,6 +783,7 @@ class LocalSurStore {
     }
     user.preferences = prefs;
     this.save(data);
+    this.broadcastSessionSync();
     return toPublicUser(user);
   }
 
@@ -753,9 +843,10 @@ class LocalSurStore {
 
     const now = Date.now();
     for (const [peerId, dur] of Object.entries(timers)) {
-      if (privacySet.has(peerId) && dur && dur !== "off" && AUTO_DELETE_MS[dur]) {
+      const durMs = dur ? AUTO_DELETE_MS[dur] || 0 : 0;
+      if (privacySet.has(peerId) && durMs > 0) {
         const convId = getConversationId(me.id, peerId);
-        const cutoff = now - AUTO_DELETE_MS[dur];
+        const cutoff = now - durMs;
         const before = data.messages.length;
         data.messages = data.messages.filter(
           (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
@@ -1387,9 +1478,12 @@ class LocalSurStore {
     let changed = this.purgeExpired(data);
     const convId = getConversationId(me.id, peerId);
     const isPrivacy = (me.preferences?.privacyConversationIds || []).includes(peerId);
-    const dur = isPrivacy ? me.preferences?.autoDeleteTimers?.[peerId] || "off" : "off";
-    if (dur !== "off" && AUTO_DELETE_MS[dur]) {
-      const cutoff = Date.now() - AUTO_DELETE_MS[dur];
+    const dur: AutoDeleteDuration = isPrivacy
+      ? me.preferences?.autoDeleteTimers?.[peerId] || "on_exit"
+      : "off";
+    const durMs = AUTO_DELETE_MS[dur] || 0;
+    if (durMs > 0) {
+      const cutoff = Date.now() - durMs;
       const before = data.messages.length;
       data.messages = data.messages.filter(
         (m) => !(m.conversationId === convId && m.createdAt <= cutoff)
@@ -1409,11 +1503,12 @@ class LocalSurStore {
     peerId: string,
     duration: AutoDeleteDuration
   ): number {
-    if (duration === "off" || !AUTO_DELETE_MS[duration]) return 0;
+    const durMs = AUTO_DELETE_MS[duration] || 0;
+    if (!durMs) return 0;
     const data = this.load();
     const me = this.requireUser(data, token);
     const convId = getConversationId(me.id, peerId);
-    const cutoff = Date.now() - AUTO_DELETE_MS[duration];
+    const cutoff = Date.now() - durMs;
     const before = data.messages.length;
     data.messages = data.messages.filter(
       (m) => !(m.conversationId === convId && m.createdAt <= cutoff)

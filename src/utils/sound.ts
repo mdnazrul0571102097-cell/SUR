@@ -1,5 +1,11 @@
 import surDefaultNotificationUrl from "../assets/audio/sur_default_notification.mp3";
+import surNotifCrispSnapUrl from "../assets/audio/sur_notif_crisp_snap.mp3";
+import surNotifSharpAlertUrl from "../assets/audio/sur_notif_sharp_alert.mp3";
 import surDefaultRingtoneUrl from "../assets/audio/sur_default_ringtone.mp3";
+import surSoftMarimbaUrl from "../assets/audio/sur_soft_marimba.mp3";
+import surCrystalBellUrl from "../assets/audio/sur_crystal_bell.mp3";
+import surClassicRingUrl from "../assets/audio/sur_classic_ring.mp3";
+import surGentlePulseUrl from "../assets/audio/sur_gentle_pulse.mp3";
 import { getCustomToneUrl, getCustomToneUrlSync } from "./customToneStore";
 import type { CallRingtoneId, MessageToneId } from "../types/chat";
 
@@ -12,6 +18,14 @@ export const RINGTONE_IDS: Array<Exclude<CallRingtoneId, "custom">> = [
   "classic_ring",
   "gentle_pulse",
 ];
+
+const BUILTIN_RINGTONE_URLS: Record<Exclude<CallRingtoneId, "custom">, string> = {
+  sur_chime: surDefaultRingtoneUrl,
+  soft_marimba: surSoftMarimbaUrl,
+  crystal_bell: surCrystalBellUrl,
+  classic_ring: surClassicRingUrl,
+  gentle_pulse: surGentlePulseUrl,
+};
 
 export const MESSAGE_TONE_IDS: Array<Exclude<MessageToneId, "custom">> = [
   "sur_note",
@@ -234,6 +248,45 @@ function createWarmOutputBus(ctx: AudioContext): AudioNode {
   return ctx.destination;
 }
 
+const activeSoundStoppers = new Set<() => void>();
+
+function registerSoundStopper(stop: () => void): () => void {
+  let released = false;
+  const wrapped = () => {
+    if (released) return;
+    released = true;
+    activeSoundStoppers.delete(wrapped);
+    try {
+      stop();
+    } catch {
+      // Ignore audio cleanup errors
+    }
+  };
+  activeSoundStoppers.add(wrapped);
+  return wrapped;
+}
+
+export function stopAllAppSounds(): void {
+  for (const stop of Array.from(activeSoundStoppers)) {
+    stop();
+  }
+  activeSoundStoppers.clear();
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(0);
+    }
+  } catch {
+    // Ignore vibration cancel errors
+  }
+  try {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  } catch {
+    // Ignore speechSynthesis errors
+  }
+}
+
 export function triggerVibration(
   enabled: boolean,
   pattern: number | number[] = 60
@@ -260,6 +313,7 @@ function playSynthSteps(
   let stopped = false;
   let ctx: AudioContext | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let unregister: () => void = () => {};
 
   try {
     ctx = new AudioCtx();
@@ -297,13 +351,14 @@ function playSynthSteps(
         ctx.close().catch(() => {});
         ctx = null;
       }
+      unregister();
       if (!stopped) onEnded?.();
     }, Math.ceil((maxEnd + 0.18) * 1000));
   } catch {
     if (!stopped) onEnded?.();
   }
 
-  return () => {
+  const stop = () => {
     stopped = true;
     if (closeTimer) clearTimeout(closeTimer);
     if (ctx) {
@@ -313,6 +368,8 @@ function playSynthSteps(
       ctx = null;
     }
   };
+  unregister = registerSoundStopper(stop);
+  return unregister;
 }
 
 function playAudioUrl(
@@ -333,10 +390,13 @@ function playAudioUrl(
   audio.volume = volume;
   audio.preload = "auto";
 
+  let unregister: () => void = () => {};
+
   const finish = () => {
     if (stopped) return;
     stopped = true;
     if (capTimer) clearTimeout(capTimer);
+    unregister();
     onEnded?.();
   };
 
@@ -365,7 +425,7 @@ function playAudioUrl(
     }, maxDurationMs);
   }
 
-  return () => {
+  const stop = () => {
     stopped = true;
     if (capTimer) clearTimeout(capTimer);
     audio.onended = null;
@@ -381,6 +441,8 @@ function playAudioUrl(
       fallbackStop = null;
     }
   };
+  unregister = registerSoundStopper(stop);
+  return unregister;
 }
 
 export function playMessageSound(
@@ -440,6 +502,24 @@ export function playMessageSound(
     );
   }
 
+  if (messageTone === "crisp_snap") {
+    return playAudioUrl(
+      surNotifCrispSnapUrl,
+      0.95,
+      onEnded,
+      () => playSynthSteps(MESSAGE_TONE_PATTERNS.crisp_snap, onEnded)
+    );
+  }
+
+  if (messageTone === "sharp_alert") {
+    return playAudioUrl(
+      surNotifSharpAlertUrl,
+      0.95,
+      onEnded,
+      () => playSynthSteps(MESSAGE_TONE_PATTERNS.sharp_alert, onEnded)
+    );
+  }
+
   const steps = MESSAGE_TONE_PATTERNS[messageTone] || MESSAGE_TONE_PATTERNS.sur_note;
   return playSynthSteps(steps, onEnded);
 }
@@ -486,23 +566,16 @@ export function playRingtonePreview(
     };
   }
 
-  if (ringtoneId === "sur_chime") {
-    return playAudioUrl(
-      surDefaultRingtoneUrl,
-      0.85,
-      onEnded,
-      () => playSynthSteps(RINGTONE_PATTERNS.sur_chime, onEnded)
-    );
-  }
-
-  const steps = RINGTONE_PATTERNS[ringtoneId] || RINGTONE_PATTERNS.sur_chime;
-  return playSynthSteps(steps, onEnded);
+  const audioUrl = BUILTIN_RINGTONE_URLS[ringtoneId] || surDefaultRingtoneUrl;
+  const fallbackSteps = RINGTONE_PATTERNS[ringtoneId] || RINGTONE_PATTERNS.sur_chime;
+  return playAudioUrl(audioUrl, 0.85, onEnded, () =>
+    playSynthSteps(fallbackSteps, onEnded)
+  );
 }
 
 /**
  * Plays international ringing cadence with gentle breathing pauses between rings:
- * - Default soft SUR tone (~4.3s audio + ~1.7s pause = 6s cycle)
- * - Musical call ringtones (~2.8s-3.2s rhythmic phrase + ~1.8s pause = ~4.8s-5.0s cycle)
+ * - Clean SUR call ringtones (~4.3s-4.5s MP3 + ~1.7s pause = ~6s cycle)
  * Caller stops cleanly at CALL_RING_TIMEOUT_SEC (30 seconds).
  */
 export function startCallRingback(
@@ -514,8 +587,7 @@ export function startCallRingback(
   let pauseTimer: ReturnType<typeof setTimeout> | null = null;
   let active = true;
 
-  const pauseBetweenRingsMs =
-    ringtoneId === "sur_chime" || ringtoneId === "custom" ? 1700 : 1800;
+  const pauseBetweenRingsMs = 1700;
 
   const scheduleNextCycle = () => {
     if (!active) return;
@@ -543,9 +615,9 @@ export function startCallRingback(
 
   playCycle();
 
-  return () => {
+  return registerSoundStopper(() => {
     active = false;
     if (pauseTimer) clearTimeout(pauseTimer);
     stopCurrent();
-  };
+  });
 }

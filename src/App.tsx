@@ -8,6 +8,10 @@ import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { authService, DEFAULT_PREFERENCES } from "./services/authService";
 import { dbService } from "./services/dbService";
 import {
+  endCallSignal,
+  subscribeToIncomingCalls,
+} from "./services/webrtcCallService";
+import {
   ensureGlobalBackListener,
   subscribeRootBackToast,
   useBackHandler,
@@ -16,6 +20,8 @@ import { playMessageSound, triggerVibration } from "./utils/sound";
 import { preloadCustomTones } from "./utils/customToneStore";
 import { preloadCustomWallpaper } from "./utils/customWallpaperStore";
 import { GROUP_PHOTO_CHANGED_EVENT } from "./utils/groupPhotoStore";
+import { initDeviceSessionIdentity } from "./utils/deviceSession";
+import { cleanupSessionResourcesOnLogout } from "./utils/sessionCleanup";
 import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import { isQuietHoursActive } from "./utils/quietHours";
 import {
@@ -120,6 +126,7 @@ export default function App() {
     peer: User;
     callType: "audio" | "video";
     direction?: "outgoing" | "incoming";
+    callId?: string;
   } | null>(null);
   const [showExitToast, setShowExitToast] = useState(false);
   const [isAppLocked, setIsAppLocked] = useState(() => {
@@ -131,6 +138,7 @@ export default function App() {
   });
   const [hiddenBarRevealed, setHiddenBarRevealed] = useState(false);
   const [hiddenFolderOpen, setHiddenFolderOpen] = useState(false);
+  const [sessionNotice, setSessionNotice] = useState("");
   const lowDataMode = session?.user.preferences?.weakNetworkMode ?? true;
 
   const pendingQueueRef = useRef<Message[]>([]);
@@ -138,16 +146,20 @@ export default function App() {
   prefsRef.current = session?.user.preferences;
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const contactsRef = useRef(contacts);
+  contactsRef.current = contacts;
   const activePeerIdRef = useRef(activePeerId);
   activePeerIdRef.current = activePeerId;
   const hiddenAtRef = useRef<number | null>(null);
   const viewingHiddenChatRef = useRef(false);
   const callStateRef = useRef(callState);
   callStateRef.current = callState;
+  const activeCallIdRef = useRef<string | null>(null);
   const isAppLockedRef = useRef(isAppLocked);
   isAppLockedRef.current = isAppLocked;
 
   const startOutgoingCall = useCallback((peer: User, callType: "audio" | "video" = "audio") => {
+    activeCallIdRef.current = null;
     setCallState({ peer, callType, direction: "outgoing" });
     if (typeof BroadcastChannel !== "undefined" && sessionRef.current?.user) {
       try {
@@ -289,6 +301,7 @@ export default function App() {
       void loadSearchContactsTab();
       void loadProfileModal();
       void loadPlusActionSheet();
+      void loadVoiceCallModal();
     }, 300);
 
     // Never keep splash visible longer than MAX_SPLASH_WAIT_MS
@@ -303,18 +316,34 @@ export default function App() {
       .then((restored) => {
         if (!active) return;
         if (!restored) {
-          // If cached session existed but Firebase confirmed sign-out/revocation, return to AuthScreen
+          const forcedReason = authService.consumeLastForcedLogoutReason();
+          if (forcedReason) {
+            const langCode =
+              (initialCachedSession?.user.preferredLanguage as LanguageCode | undefined) ||
+              "en";
+            setSessionNotice(TRANSLATIONS[langCode].signedOutElsewhereNotice);
+          }
+          // If cached session existed but Firebase confirmed sign-out/displacement, clean up & return to AuthScreen
           if (hadCached) {
+            cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
+            pendingQueueRef.current = [];
+            setCallState(null);
+            setActivePeerId(null);
+            setContacts([]);
+            setMessagesByPeer({});
             setSession(null);
             setIsAppLocked(false);
           }
           return;
         }
+        setSessionNotice("");
         setSession(restored);
         if (restored.user.preferredLanguage) {
           setLanguage(restored.user.preferredLanguage);
         }
         const prefs = restored.user.preferences;
+        // Preserve Privacy Chat auto-delete rules across app restarts & re-logins
+        void dbService.enforcePrivacyChatRetention(restored.token, prefs).catch(() => {});
         if (prefs?.autoClearCache) {
           void clearSurCache();
         }
@@ -655,13 +684,157 @@ export default function App() {
     };
   }, [sessionUserId, sessionToken, loadContacts, flushPendingMessages, triggerMessageAlert]);
 
+  // Real-time Firestore listener for cross-device 1-to-1 incoming Audio/Video calls
+  useEffect(() => {
+    if (!sessionUserId || !sessionToken || sessionToken.startsWith("local_tok_")) {
+      return;
+    }
+
+    const unsubscribeCalls = subscribeToIncomingCalls(
+      sessionUserId,
+      (incoming) => {
+        const currentSession = sessionRef.current;
+        if (!currentSession || currentSession.user.id !== sessionUserId) return;
+
+        // If already in a call on this device, signal busy immediately
+        if (callStateRef.current) {
+          void endCallSignal(incoming.callId, "busy");
+          return;
+        }
+
+        // Respect App Lock, hidden chats, and Who Can Call Me privacy settings
+        if (isAppLockedRef.current) {
+          void endCallSignal(incoming.callId, "rejected");
+          return;
+        }
+        const prefs = prefsRef.current;
+        const hiddenIds = new Set(prefs?.hiddenConversationIds || []);
+        if (hiddenIds.has(incoming.caller.id)) {
+          void endCallSignal(incoming.callId, "rejected");
+          return;
+        }
+        const whoCanCall = prefs?.whoCanCallMe || "everyone";
+        if (whoCanCall === "nobody") {
+          void endCallSignal(incoming.callId, "rejected");
+          return;
+        }
+        if (
+          whoCanCall === "contacts" &&
+          !contactsRef.current.some((c) => c.user.id === incoming.caller.id)
+        ) {
+          void endCallSignal(incoming.callId, "rejected");
+          return;
+        }
+
+        activeCallIdRef.current = incoming.callId;
+        setCallState({
+          peer: incoming.caller,
+          callType: incoming.callType,
+          direction: "incoming",
+          callId: incoming.callId,
+        });
+      },
+      (callerId) => contactsRef.current.find((c) => c.user.id === callerId)?.user
+    );
+
+    return () => {
+      unsubscribeCalls();
+    };
+  }, [sessionUserId, sessionToken]);
+
+  // Real-time Active Devices & Remote Logout enforcement (immediately drops revoked devices to Login screen)
+  useEffect(() => {
+    void initDeviceSessionIdentity();
+    if (!sessionUserId || !sessionToken) return;
+
+    const unsubscribe = authService.subscribeToSessionUpdates(
+      sessionUserId,
+      sessionToken,
+      {
+        onPreferencesUpdated: (nextPrefs) => {
+          setSession((prev) => {
+            if (!prev || prev.user.id !== sessionUserId) return prev;
+            const prevJson = JSON.stringify(prev.user.preferences?.activeSessions || []);
+            const nextJson = JSON.stringify(nextPrefs.activeSessions || []);
+            const prevRevoked = JSON.stringify(prev.user.preferences?.revokedSessionIds || []);
+            const nextRevoked = JSON.stringify(nextPrefs.revokedSessionIds || []);
+            if (prevJson === nextJson && prevRevoked === nextRevoked) return prev;
+            return {
+              ...prev,
+              user: {
+                ...prev.user,
+                preferences: {
+                  ...DEFAULT_PREFERENCES,
+                  ...(prev.user.preferences || {}),
+                  activeSessions: nextPrefs.activeSessions,
+                  revokedSessionIds: nextPrefs.revokedSessionIds,
+                },
+              },
+            };
+          });
+        },
+        onSessionRevoked: (_reason) => {
+          // Immediately shut down ongoing calls, ringtones, notifications, chat state, and real-time listeners
+          const activeId = activeCallIdRef.current || callStateRef.current?.callId;
+          if (activeId) {
+            void endCallSignal(activeId, "ended", true);
+            activeCallIdRef.current = null;
+          }
+          cleanupSessionResourcesOnLogout({
+            broadcastCallEnd: Boolean(callStateRef.current),
+            clearLocalNonce: true,
+          });
+          pendingQueueRef.current = [];
+          setCallState(null);
+          setActivePeerId(null);
+          setContacts([]);
+          setMessagesByPeer({});
+          setProfileOpen(false);
+          setPlusMenuOpen(false);
+          setIsAppLocked(false);
+          setHiddenFolderOpen(false);
+          setHiddenBarRevealed(false);
+          const currentLang = sessionRef.current?.user.preferredLanguage || language;
+          setSessionNotice(TRANSLATIONS[currentLang].signedOutElsewhereNotice);
+          setSession(null);
+        },
+      }
+    );
+
+    const handleActiveHeartbeat = () => {
+      if (document.visibilityState === "hidden") return;
+      const tok = sessionRef.current?.token;
+      if (tok) {
+        void authService.touchActiveSession(tok);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleActiveHeartbeat);
+    window.addEventListener("focus", handleActiveHeartbeat);
+
+    return () => {
+      unsubscribe();
+      document.removeEventListener("visibilitychange", handleActiveHeartbeat);
+      window.removeEventListener("focus", handleActiveHeartbeat);
+    };
+  }, [sessionUserId, sessionToken, language]);
+
   const handleAuthenticated = (authSession: AuthSession) => {
+    setSessionNotice("");
+    pendingQueueRef.current = [];
+    setMessagesByPeer({});
+    setCallState(null);
     setSession(authSession);
     setContacts(readCachedContacts(authSession.user.id));
     setLanguage(authSession.user.preferredLanguage || language);
     setActiveTab("chats");
     setActivePeerId(null);
     const prefs = authSession.user.preferences;
+    // Enforce Privacy Chat auto-delete rules on re-login while restoring normal chats, contacts & profile
+    void dbService
+      .enforcePrivacyChatRetention(authSession.token, prefs)
+      .then(() => loadContacts(authSession.token))
+      .catch(() => {});
     if (prefs?.appLockEnabled && prefs.appLockDigest) {
       saveLocalAppLock(authSession.user.id, {
         enabled: true,
@@ -873,6 +1046,8 @@ export default function App() {
       <>
         <AuthScreen
           language={language}
+          sessionNotice={sessionNotice}
+          onDismissNotice={() => setSessionNotice("")}
           onChangeLanguage={setLanguage}
           onAuthenticated={handleAuthenticated}
         />
@@ -1133,7 +1308,9 @@ export default function App() {
       {callState && (
         <Suspense fallback={null}>
           <VoiceCallModal
+            currentUser={session.user}
             peer={callState.peer}
+            callId={callState.callId}
             callType={callState.callType}
             direction={callState.direction ?? "outgoing"}
             language={language}
@@ -1149,6 +1326,9 @@ export default function App() {
               !isQuietHoursActive(session.user.preferences) &&
               !(callState.peer.id && hiddenSet.has(callState.peer.id))
             }
+            onCallIdReady={(id) => {
+              activeCallIdRef.current = id;
+            }}
             onDeclineWithMessage={async (text) => {
               const currentCall = callState;
               if (!currentCall || !text.trim() || currentCall.peer.id.startsWith("grp_")) {
@@ -1172,6 +1352,7 @@ export default function App() {
             }}
             onClose={async (endedAsMissed) => {
               const currentCall = callState;
+              activeCallIdRef.current = null;
               setCallState(null);
               if (endedAsMissed && currentCall && !currentCall.peer.id.startsWith("grp_")) {
                 try {
@@ -1207,6 +1388,11 @@ export default function App() {
             onChangeLanguage={setLanguage}
             onUserUpdated={handleUserUpdated}
             onSessionSwitched={({ user: nextUser, token: nextToken }) => {
+              cleanupSessionResourcesOnLogout({
+                broadcastCallEnd: Boolean(callStateRef.current),
+                clearLocalNonce: false,
+              });
+              setCallState(null);
               pendingQueueRef.current = [];
               setMessagesByPeer({});
               setActivePeerId(null);
@@ -1216,12 +1402,27 @@ export default function App() {
               setHiddenBarRevealed(false);
               setSession({ user: nextUser, token: nextToken, isNew: false });
               setLanguage(nextUser.preferredLanguage || language);
+              void dbService
+                .enforcePrivacyChatRetention(nextToken, nextUser.preferences)
+                .then(() => loadContacts(nextToken))
+                .catch(() => {});
             }}
             onLogout={async () => {
+              const activeId = activeCallIdRef.current || callStateRef.current?.callId;
+              if (activeId) {
+                await endCallSignal(activeId, "ended", true).catch(() => {});
+                activeCallIdRef.current = null;
+              }
               setIsAppLocked(false);
               setHiddenFolderOpen(false);
               setHiddenBarRevealed(false);
+              setCallState(null);
               clearLocalAppLock(session.user.id);
+              // Enforce Privacy Chat auto-delete before signing out of Firebase Auth
+              await dbService
+                .enforcePrivacyChatRetention(session.token, session.user.preferences)
+                .catch(() => {});
+              cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
               await authService.signOut(session.token);
               pendingQueueRef.current = [];
               setMessagesByPeer({});
@@ -1266,7 +1467,12 @@ export default function App() {
               setIsAppLocked(false);
               setHiddenFolderOpen(false);
               setHiddenBarRevealed(false);
+              setCallState(null);
               clearLocalAppLock(session.user.id);
+              await dbService
+                .enforcePrivacyChatRetention(session.token, session.user.preferences)
+                .catch(() => {});
+              cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
               await authService.signOut(session.token);
               pendingQueueRef.current = [];
               setMessagesByPeer({});

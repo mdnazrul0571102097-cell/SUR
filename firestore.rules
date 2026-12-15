@@ -153,6 +153,67 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid in conv.participantIds;
     }
 
+    function isValidSdpMap(sdpMap, expectedType) {
+      return sdpMap is map
+        && sdpMap.keys().hasAll(['type', 'sdp'])
+        && sdpMap.keys().hasOnly(['type', 'sdp'])
+        && sdpMap.type == expectedType
+        && sdpMap.sdp is string
+        && sdpMap.sdp.size() <= 32000;
+    }
+
+    function isValidCallSignal(data, callId) {
+      return data.keys().hasAll(['id', 'callerId', 'calleeId', 'participantIds', 'callerName', 'callType', 'status', 'offer', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'callerId', 'calleeId', 'participantIds', 'callerName', 'callerPhone',
+          'callerAvatar', 'callType', 'status', 'offer', 'answer', 'endedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == callId
+        && isValidId(data.callerId)
+        && isValidId(data.calleeId)
+        && data.callerId != data.calleeId
+        && data.participantIds is list
+        && data.participantIds.size() == 2
+        && data.participantIds[0] == data.callerId
+        && data.participantIds[1] == data.calleeId
+        && data.callerName is string && data.callerName.size() >= 1 && data.callerName.size() <= 60
+        && (!('callerPhone' in data) || (data.callerPhone is string && data.callerPhone.size() <= 24))
+        && (!('callerAvatar' in data) || (data.callerAvatar is string && data.callerAvatar.size() <= 2048))
+        && data.callType in ['audio', 'video']
+        && data.status in ['ringing', 'accepted', 'rejected', 'ended', 'missed', 'busy']
+        && isValidSdpMap(data.offer, 'offer')
+        && (!('answer' in data) || isValidSdpMap(data.answer, 'answer'))
+        && (!('endedBy' in data) || isValidId(data.endedBy))
+        && data.createdAt is number
+        && data.updatedAt is number;
+    }
+
+    function isValidIceCandidate(data) {
+      return data.keys().hasAll(['candidate', 'senderId', 'createdAt'])
+        && data.keys().hasOnly(['candidate', 'sdpMid', 'sdpMLineIndex', 'usernameFragment', 'senderId', 'createdAt'])
+        && data.candidate is string && data.candidate.size() >= 1 && data.candidate.size() <= 2048
+        && (!('sdpMid' in data) || data.sdpMid == null || (data.sdpMid is string && data.sdpMid.size() <= 64))
+        && (!('sdpMLineIndex' in data) || data.sdpMLineIndex == null || data.sdpMLineIndex is number)
+        && (!('usernameFragment' in data) || data.usernameFragment == null || (data.usernameFragment is string && data.usernameFragment.size() <= 128))
+        && data.senderId == request.auth.uid
+        && data.createdAt is number;
+    }
+
+    function isCallParticipant(callId) {
+      let callData = get(/databases/$(database)/documents/calls/$(callId)).data;
+      return isSignedIn() && (callData.callerId == request.auth.uid || callData.calleeId == request.auth.uid);
+    }
+
+    function isCallCaller(callId) {
+      let callData = get(/databases/$(database)/documents/calls/$(callId)).data;
+      return isSignedIn() && callData.callerId == request.auth.uid;
+    }
+
+    function isCallCallee(callId) {
+      let callData = get(/databases/$(database)/documents/calls/$(callId)).data;
+      return isSignedIn() && callData.calleeId == request.auth.uid;
+    }
+
     // Startup connectivity check document
     match /test/connection {
       allow get: if true;
@@ -258,6 +319,70 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(statusId) && isValidStatus(incoming(), statusId);
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(statusId) && existing().userId == request.auth.uid;
+    }
+
+    // 1-to-1 Peer-to-Peer WebRTC Call Signaling
+    match /calls/{callId} {
+      allow get: if isSignedIn() && isValidId(callId)
+        && (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid);
+      allow list: if isSignedIn()
+        && (resource.data.calleeId == request.auth.uid || resource.data.callerId == request.auth.uid);
+      allow create: if isSignedIn() && isValidId(callId)
+        && isValidCallSignal(incoming(), callId)
+        && incoming().callerId == request.auth.uid
+        && incoming().status == 'ringing'
+        && !('answer' in incoming())
+        && !('endedBy' in incoming());
+      allow update: if isSignedIn() && isValidId(callId)
+        && isValidCallSignal(incoming(), callId)
+        && (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid)
+        && existing().status in ['ringing', 'accepted']
+        && incoming().id == existing().id
+        && incoming().callerId == existing().callerId
+        && incoming().calleeId == existing().calleeId
+        && incoming().participantIds == existing().participantIds
+        && incoming().callType == existing().callType
+        && incoming().offer == existing().offer
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Callee accepts ringing call with SDP answer
+          (
+            existing().calleeId == request.auth.uid
+            && existing().status == 'ringing'
+            && incoming().status == 'accepted'
+            && 'answer' in incoming()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])
+          )
+          ||
+          // Action 2: Caller or Callee ends, rejects, marks missed, or marks busy
+          (
+            incoming().status in ['rejected', 'ended', 'missed', 'busy']
+            && incoming().endedBy == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedBy', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(callId)
+        && (existing().callerId == request.auth.uid || existing().calleeId == request.auth.uid);
+
+      match /callerCandidates/{candidateId} {
+        allow get: if isValidId(callId) && isValidId(candidateId) && isCallParticipant(callId);
+        allow list: if isValidId(callId) && isCallParticipant(callId);
+        allow create: if isSignedIn() && isValidId(callId) && isValidId(candidateId)
+          && isValidIceCandidate(incoming())
+          && isCallCaller(callId);
+        allow update: if false;
+        allow delete: if isValidId(callId) && isValidId(candidateId) && isCallParticipant(callId);
+      }
+
+      match /calleeCandidates/{candidateId} {
+        allow get: if isValidId(callId) && isValidId(candidateId) && isCallParticipant(callId);
+        allow list: if isValidId(callId) && isCallParticipant(callId);
+        allow create: if isSignedIn() && isValidId(callId) && isValidId(candidateId)
+          && isValidIceCandidate(incoming())
+          && isCallCallee(callId);
+        allow update: if false;
+        allow delete: if isValidId(callId) && isValidId(candidateId) && isCallParticipant(callId);
+      }
     }
   }
 }
