@@ -13,7 +13,12 @@ import {
   where,
   type Unsubscribe,
 } from "firebase/firestore";
-import { firebaseAuth, firebaseDb } from "./firebaseClient";
+import {
+  firebaseAuth,
+  firebaseDb,
+  isBrowserOffline,
+  withNetworkTimeout,
+} from "./firebaseClient";
 import { isUltraWeakNetwork, isWeakNetworkConnection } from "../utils/audioClarity";
 import type { User } from "../types/chat";
 
@@ -253,61 +258,100 @@ export function subscribeToIncomingCalls(
     limit(5)
   );
 
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const now = Date.now();
-      for (const change of snapshot.docChanges()) {
-        if (change.type !== "added" && change.type !== "modified") continue;
-        const data = change.doc.data() as Partial<CallSignalDoc>;
-        const callId = data.id || change.doc.id;
-        if (!callId || handledCallIds.has(callId)) continue;
-        if (data.status !== "ringing") continue;
-        if (!data.callerId || data.callerId === currentUserId) continue;
+  let disposed = false;
+  let activeUnsub: Unsubscribe | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryDelayMs = 3000;
 
-        const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
-        if (now - createdAt > MAX_INCOMING_CALL_AGE_MS) {
-          // Stale ringing call from an earlier crashed session
+  const attach = () => {
+    if (disposed || !firebaseAuth.currentUser) return;
+    activeUnsub?.();
+    activeUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        retryDelayMs = 3000;
+        const now = Date.now();
+        for (const change of snapshot.docChanges()) {
+          if (change.type !== "added" && change.type !== "modified") continue;
+          const data = change.doc.data() as Partial<CallSignalDoc>;
+          const callId = data.id || change.doc.id;
+          if (!callId || handledCallIds.has(callId)) continue;
+          if (data.status !== "ringing") continue;
+          if (!data.callerId || data.callerId === currentUserId) continue;
+
+          const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
+          if (now - createdAt > MAX_INCOMING_CALL_AGE_MS) {
+            // Stale ringing call from an earlier crashed session
+            handledCallIds.add(callId);
+            void endCallSignal(callId, "missed", true);
+            continue;
+          }
+
           handledCallIds.add(callId);
-          void endCallSignal(callId, "missed", true);
-          continue;
+
+          const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
+          const caller: User = knownPeer
+            ? {
+                ...knownPeer,
+                name: knownPeer.name || data.callerName || "SUR User",
+                avatar: knownPeer.avatar || data.callerAvatar || "",
+                phone: knownPeer.phone || data.callerPhone || "",
+              }
+            : {
+                id: data.callerId,
+                name: data.callerName || "SUR User",
+                phone: data.callerPhone || "",
+                countryCode: "",
+                avatar: data.callerAvatar || "",
+                status: "Available on SUR",
+                preferredLanguage: "en",
+                online: true,
+                createdAt,
+                lastSeenAt: now,
+              };
+
+          onIncomingCall({
+            callId,
+            callType: data.callType === "video" ? "video" : "audio",
+            caller,
+            createdAt,
+          });
         }
-
-        handledCallIds.add(callId);
-
-        const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
-        const caller: User = knownPeer
-          ? {
-              ...knownPeer,
-              name: knownPeer.name || data.callerName || "SUR User",
-              avatar: knownPeer.avatar || data.callerAvatar || "",
-              phone: knownPeer.phone || data.callerPhone || "",
-            }
-          : {
-              id: data.callerId,
-              name: data.callerName || "SUR User",
-              phone: data.callerPhone || "",
-              countryCode: "",
-              avatar: data.callerAvatar || "",
-              status: "Available on SUR",
-              preferredLanguage: "en",
-              online: true,
-              createdAt,
-              lastSeenAt: now,
-            };
-
-        onIncomingCall({
-          callId,
-          callType: data.callType === "video" ? "video" : "audio",
-          caller,
-          createdAt,
-        });
+      },
+      (err) => {
+        console.warn("Incoming call listener error:", err?.message || err);
+        if (disposed || !firebaseAuth.currentUser) return;
+        if (retryTimer) clearTimeout(retryTimer);
+        const delay = retryDelayMs;
+        retryDelayMs = Math.min(15_000, retryDelayMs * 2);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          if (!disposed) attach();
+        }, delay);
       }
-    },
-    (err) => {
-      console.warn("Incoming call listener error:", err?.message || err);
+    );
+  };
+
+  attach();
+
+  const handleOnline = () => {
+    if (!disposed && !activeUnsub) {
+      attach();
     }
-  );
+  };
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", handleOnline);
+  }
+
+  return () => {
+    disposed = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("online", handleOnline);
+    }
+    activeUnsub?.();
+    activeUnsub = null;
+  };
 }
 
 export interface WebRtcSessionCallbacks {
@@ -575,8 +619,13 @@ export class SurWebRtcCallSession {
       updatedAt: now,
     };
 
+    if (isBrowserOffline()) {
+      this.callbacks.onConnectionStateChange?.("failed");
+      throw new Error("No internet connection. Please connect and try calling again.");
+    }
+
     const callRef = doc(firebaseDb, "calls", this.callId);
-    await setDoc(callRef, callDoc);
+    await withNetworkTimeout(setDoc(callRef, callDoc), 15_000, "Call setup");
 
     // Subscribe to callee's ICE candidates
     this.subscribeRemoteCandidates();
@@ -661,8 +710,12 @@ export class SurWebRtcCallSession {
    * creates SDP answer, updates `/calls/{callId}`, and exchanges ICE candidates.
    */
   async acceptIncomingCall(localStream: MediaStream): Promise<void> {
+    if (isBrowserOffline()) {
+      this.callbacks.onConnectionStateChange?.("failed");
+      throw new Error("No internet connection.");
+    }
     const callRef = doc(firebaseDb, "calls", this.callId);
-    const snap = await getDoc(callRef);
+    const snap = await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
     if (!snap.exists()) {
       this.notifyRemoteEndedOnce("ended");
       return;

@@ -15,6 +15,15 @@ const LANGUAGE_NAMES: Record<LanguageCode, string> = {
   es: "Spanish",
 };
 
+const TTS_LOCALE_MAP: Record<LanguageCode, string> = {
+  bn: "bn-BD",
+  en: "en-IN",
+  ar: "ar-EG",
+  ur: "ur-PK",
+  hi: "hi-IN",
+  es: "es-ES",
+};
+
 const TRANSLATION_CACHE = new Map<
   string,
   { detectedLanguage: string; translatedText: string }
@@ -261,43 +270,103 @@ export async function synthesizeSpeechWithGemini(
 
   const ttsAi = getTtsClient();
   const targetName = LANGUAGE_NAMES[targetLanguage];
-  const voiceName = normalizedGender === "male" ? "Charon" : "Kore";
+  const ttsLocale = TTS_LOCALE_MAP[targetLanguage] || "en-IN";
+  const voiceCandidates =
+    normalizedGender === "male" ? ["Puck", "Charon"] : ["Zephyr", "Kore"];
   const modelsToTry = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
+  const humanStyle =
+    normalizedGender === "male"
+      ? `Speak like a real, warm, friendly South Asian / Bangladeshi man having a natural everyday conversation in ${targetName}. Use lively, authentic human intonation, natural normal conversational pace and pitch, gentle phrasing, and clear native pronunciation — never robotic, flat, or monotone.`
+      : `Speak like a real, warm, friendly South Asian / Bangladeshi woman having a natural everyday conversation in ${targetName}. Use lively, authentic human intonation, natural normal conversational pace and pitch, gentle phrasing, and clear native pronunciation — never robotic, flat, or monotone.`;
 
   let lastError: unknown;
   for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
+    const model = modelsToTry[attempt];
+    const voiceName = voiceCandidates[attempt % voiceCandidates.length];
     try {
-      const response = await withTimeout(
-        ttsAi.models.generateContent({
-          model: modelsToTry[attempt],
-          contents: [
-            {
-              role: "user",
-              parts: [
+      let base64Audio: string | undefined;
+
+      // Preferred v1beta Interactions API for gemini-3.8 TTS (returns complete natural 24kHz WAV)
+      const interactionsApi = (
+        ttsAi as unknown as {
+          interactions?: {
+            create?: (req: Record<string, unknown>) => Promise<{
+              output_audio?: { data?: string };
+              outputs?: Array<{ type?: string; data?: string }>;
+            }>;
+          };
+        }
+      ).interactions;
+
+      if (interactionsApi && typeof interactionsApi.create === "function") {
+        try {
+          const interaction = await withTimeout(
+            interactionsApi.create({
+              model,
+              input: [
                 {
+                  type: "text",
                   text: cleanText,
-                  speechMetadata: {
-                    style: `Speak naturally, clearly, and warmly in a ${normalizedGender} voice in ${targetName} with accurate native pronunciation.`,
-                  },
+                  annotations: [
+                    {
+                      type: "speech_metadata",
+                      style: humanStyle,
+                    },
+                  ],
                 },
               ],
-            },
-          ],
-          config: {
-            abortSignal: AbortSignal.timeout(28000),
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName },
+              response_format: { type: "audio" },
+              generation_config: {
+                speech_config: [{ language: ttsLocale, voice: voiceName }],
+              },
+              store: false,
+            }),
+            29000,
+            "Speech synthesis"
+          );
+          base64Audio =
+            interaction.output_audio?.data ||
+            interaction.outputs?.find((o) => o?.type === "audio" && typeof o.data === "string")
+              ?.data;
+        } catch (interErr) {
+          lastError = interErr;
+        }
+      }
+
+      // Secondary fallback to generateContent if Interactions API returned no audio
+      if (!base64Audio) {
+        const response = await withTimeout(
+          ttsAi.models.generateContent({
+            model,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    text: cleanText,
+                    speechMetadata: {
+                      style: humanStyle,
+                    },
+                  },
+                ],
+              },
+            ],
+            config: {
+              abortSignal: AbortSignal.timeout(28000),
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: { voiceName },
+                },
               },
             },
-          },
-        }),
-        29000,
-        "Speech synthesis"
-      );
+          }),
+          29000,
+          "Speech synthesis"
+        );
+        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      }
 
-      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
       if (!base64Audio) {
         throw new Error("Voice synthesis did not return audio output.");
       }
@@ -376,7 +445,7 @@ async function convertMp3ToMaleWav(mp3Buf: Buffer): Promise<string | null> {
         "-ac",
         "1",
         "-af",
-        "aresample=24000,asetrate=24000*0.74,aresample=24000,atempo=1.351",
+        "aresample=24000,asetrate=24000*0.86,aresample=24000,atempo=1.163,equalizer=f=180:t=q:w=1.2:g=3,lowpass=f=7600",
         "-c:a",
         "pcm_s16le",
         outputPath,

@@ -1,4 +1,14 @@
-import { X as floral_blossom_bg_1796906072221_default, Y as floral_botanical_bg_1796906071837_default, qt as createLucideIcon } from "./index-D0ofzcgh.js";
+import { Gt as createLucideIcon, J as floral_blossom_bg_1796906072221_default, q as floral_botanical_bg_1796906071837_default } from "./index-D3Yq4Wv5.js";
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ChevronRight = createLucideIcon("chevron-right", [["path", {
+	d: "m9 18 6-6-6-6",
+	key: "mthhwq"
+}]]);
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -204,4 +214,4 @@ function getWallpaperDisplayStyle(bgId = "default", customUrl) {
 		hasCustomPhoto: false
 	};
 }
-export { Square as a, getWallpaperDisplayStyle as i, SOFT_WALLPAPERS as n, LogOut as o, SOLID_WALLPAPERS as r, Languages as s, FLORAL_WALLPAPERS as t };
+export { Square as a, ChevronRight as c, getWallpaperDisplayStyle as i, SOFT_WALLPAPERS as n, LogOut as o, SOLID_WALLPAPERS as r, Languages as s, FLORAL_WALLPAPERS as t };

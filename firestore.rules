@@ -280,7 +280,8 @@ service cloud.firestore {
 
     // Conversations & Subcollection Messages (Master Gate pattern)
     match /conversations/{conversationId} {
-      allow get: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().participantIds;
+      allow get: if isSignedIn() && isValidId(conversationId)
+        && (resource == null || request.auth.uid in existing().participantIds);
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantIds;
       allow create: if isSignedIn() && isValidId(conversationId)
         && isValidConversation(incoming(), conversationId)

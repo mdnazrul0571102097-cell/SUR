@@ -103,6 +103,27 @@ export function buildCleanAudioConstraints(weakNet: boolean): MediaTrackConstrai
 }
 
 /**
+ * WebRTC-safe hardware voice-isolation constraints for live Audio/Video calls.
+ * Avoids forcing custom sampleRate/sampleSize so Android's native 48kHz hardware
+ * AEC, Noise Suppression, and AGC run smoothly without WebView AudioTrack crashes.
+ */
+export function buildCallAudioConstraints(): MediaTrackConstraints {
+  const base: MediaTrackConstraints & Record<string, unknown> = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+    channelCount: { ideal: 1 },
+    googEchoCancellation: true,
+    googAutoGainControl: true,
+    googNoiseSuppression: true,
+    googNoiseSuppression2: true,
+    googHighpassFilter: true,
+    googTypingNoiseDetection: true,
+  };
+  return base;
+}
+
+/**
  * Adaptive Opus voice-note bitrate so voice stays crisp yet tiny on slow mobile networks.
  * - Ultra-weak (2G/slow-2G): 14 kbps (~1.75 KB/sec)
  * - Weak / Low-Data Mode:    18 kbps (~2.25 KB/sec)

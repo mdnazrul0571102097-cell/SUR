@@ -173,6 +173,7 @@ export interface ReplyPreview {
   senderName: string;
   type: MessageType;
   text: string;
+  thumbDataUrl?: string;
 }
 
 export interface Message {

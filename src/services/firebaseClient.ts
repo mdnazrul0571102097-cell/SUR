@@ -42,11 +42,91 @@ let resolvedDb: Firestore;
 try {
   resolvedDb = initializeFirestore(firebaseApp, {
     localCache: persistentLocalCache(),
+    // Automatically falls back to long-polling on slow 2G/3G or restricted mobile/Android WebView networks
+    // while keeping full streaming speed on fast Wi-Fi/4G/5G connections.
+    experimentalAutoDetectLongPolling: true,
   });
 } catch {
   resolvedDb = getFirestore(firebaseApp);
 }
 export const firebaseDb: Firestore = resolvedDb;
+
+export const PRESENCE_STALE_MS = 120_000;
+
+export function isBrowserOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+export function isTransientNetworkError(error: unknown): boolean {
+  if (isBrowserOffline()) return true;
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code || "").toLowerCase()
+      : "";
+  const msg = (
+    error instanceof Error ? error.message : String(error || "")
+  ).toLowerCase();
+
+  if (
+    code === "unavailable" ||
+    code === "deadline-exceeded" ||
+    code === "aborted" ||
+    code === "cancelled" ||
+    code === "auth/network-request-failed" ||
+    code === "internal"
+  ) {
+    return true;
+  }
+  return (
+    msg.includes("client is offline") ||
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("network request failed") ||
+    msg.includes("load failed") ||
+    msg.includes("timed out") ||
+    msg.includes("timeout") ||
+    msg.includes("unavailable") ||
+    msg.includes("econnreset") ||
+    msg.includes("internet")
+  );
+}
+
+export async function withNetworkTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label = "Network request"
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out. Please check your internet connection.`)),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Evaluates whether a user is genuinely online.
+ * Prevents stale "Online" status when a peer's phone loses internet or force-closes without logging out.
+ */
+export function isUserEffectivelyOnline(
+  user?: { id?: string; online?: boolean; lastSeenAt?: number } | null,
+  now = Date.now()
+): boolean {
+  if (!user || !user.online) return false;
+  if (user.id && user.id.startsWith("usr_")) return true;
+  if (typeof user.lastSeenAt === "number" && user.lastSeenAt > 0) {
+    return now - user.lastSeenAt <= PRESENCE_STALE_MS;
+  }
+  return true;
+}
 
 export enum OperationType {
   CREATE = "create",
@@ -103,10 +183,14 @@ export function handleFirestoreError(
 let connectionTested = false;
 
 export async function testFirestoreConnection(): Promise<void> {
-  if (connectionTested) return;
+  if (connectionTested || isBrowserOffline()) return;
   connectionTested = true;
   try {
-    await getDocFromServer(doc(firebaseDb, "test", "connection")).catch(() => {});
+    await withNetworkTimeout(
+      getDocFromServer(doc(firebaseDb, "test", "connection")),
+      6000,
+      "Firestore connection test"
+    ).catch(() => {});
   } catch {
     // Graceful offline fallback
   }

@@ -256,9 +256,10 @@ export function speakTranslatedVoiceLocally(
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(clean);
-    const locale = SPEECH_LOCALE_MAP[targetLanguage] || "en-US";
+    const locale = SPEECH_LOCALE_MAP[targetLanguage] || "en-IN";
     utterance.lang = locale;
-    utterance.rate = voiceGender === "male" ? 0.96 : 0.98;
+    // Natural, lively human conversational pace
+    utterance.rate = voiceGender === "male" ? 1.0 : 1.02;
 
     const voices = window.speechSynthesis.getVoices();
     const langPrefix = targetLanguage.toLowerCase();
@@ -268,30 +269,63 @@ export function speakTranslatedVoiceLocally(
     let matchedExplicitGender = false;
     if (matching.length > 0) {
       const maleRe =
-        /male|david|mark|daniel|rishi|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
+        /male|david|mark|daniel|rishi|prabhat|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
       const femaleRe =
-        /female|zira|samantha|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
-      const gendered = matching.find((v) =>
-        voiceGender === "male"
-          ? maleRe.test(v.name) && !femaleRe.test(v.name)
-          : femaleRe.test(v.name) && !maleRe.test(v.name)
-      );
-      if (gendered) {
-        utterance.voice = gendered;
-        matchedExplicitGender = true;
-      } else {
-        utterance.voice = matching[0];
+        /female|zira|samantha|neerja|tanishaa|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
+      const naturalRe = /natural|neural|wavenet|online|google|network/i;
+      const southAsiaRe = /bn-bd|bn_bd|en-in|en_in|hi-in|ur-pk/i;
+
+      let bestVoice: SpeechSynthesisVoice = matching[0];
+      let bestScore = -1000;
+      let bestGenderMatch = false;
+
+      for (const v of matching) {
+        const nameLower = `${v.name} ${v.lang}`.toLowerCase();
+        const isFemale = femaleRe.test(v.name);
+        const isMale = !isFemale && maleRe.test(v.name);
+        let score = 0;
+        let genderMatch = false;
+
+        if (voiceGender === "male") {
+          if (isMale) {
+            score += 100;
+            genderMatch = true;
+          } else if (isFemale) {
+            score -= 60;
+          }
+        } else {
+          if (isFemale) {
+            score += 100;
+            genderMatch = true;
+          } else if (isMale) {
+            score -= 60;
+          }
+        }
+
+        if (naturalRe.test(v.name)) score += 45;
+        if (southAsiaRe.test(nameLower)) score += 20;
+        if (!v.localService) score += 15;
+
+        if (score > bestScore) {
+          bestScore = score;
+          bestVoice = v;
+          bestGenderMatch = genderMatch;
+        }
       }
+
+      utterance.voice = bestVoice;
+      matchedExplicitGender = bestGenderMatch;
     }
 
+    // Keep pitch completely natural when matched; gentle warm shift on fallback (never robotic 0.68)
     utterance.pitch =
       voiceGender === "male"
         ? matchedExplicitGender
-          ? 0.92
-          : 0.68
+          ? 1.0
+          : 0.87
         : matchedExplicitGender
-          ? 1.04
-          : 1.1;
+          ? 1.0
+          : 1.03;
 
     utterance.onstart = () => callbacks?.onStart?.();
     utterance.onend = () => callbacks?.onEnd?.();
@@ -634,7 +668,7 @@ export async function supportsNativeAudioSourceTranscription(): Promise<boolean>
 async function convertAudioToMaleVoice(
   audioBase64: string,
   mimeType: string,
-  pitchFactor = 0.74
+  pitchFactor = 0.86
 ): Promise<{ audioBase64: string; mimeType: string } | null> {
   if (!audioBase64 || typeof window === "undefined") return null;
   const AudioCtx =
@@ -742,9 +776,13 @@ async function convertAudioToMaleVoice(
       if (a > peak) peak = a;
     }
 
-    const gain = peak > 0.01 ? Math.min(1.5, 0.9 / peak) : 1;
+    // Gentle one-pole warmth smoothing to remove any metallic WSOLA harshness
+    let smooth = 0;
+    const lpAlpha = 0.72;
+    const gain = peak > 0.01 ? Math.min(1.4, 0.88 / peak) : 1;
     for (let i = 0; i < outLen; i++) {
-      const s = Math.max(-1, Math.min(1, shifted[i] * gain));
+      smooth = smooth + lpAlpha * (shifted[i] - smooth);
+      const s = Math.max(-1, Math.min(1, smooth * gain));
       pcmView.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
     }
 
@@ -815,12 +853,12 @@ export async function synthesizeTranslatedAudioDirect(
       if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) {
         const mime = nativeRes.mimeType || "audio/wav";
         // If user chose Male but Android device only has a female voice pack for this language,
-        // deepen the synthesized WAV into a natural male vocal register.
+        // apply a gentle warm shift into a natural male vocal register (never harsh robotic 0.74).
         if (voiceGender === "male" && nativeRes.matchedGender === false) {
           const maleShifted = await convertAudioToMaleVoice(
             nativeRes.audioBase64,
             mime,
-            0.78
+            0.87
           );
           if (maleShifted) return maleShifted;
         }
@@ -834,7 +872,7 @@ export async function synthesizeTranslatedAudioDirect(
     // Fall through to HTTPS TTS
   }
 
-  // 2) Direct HTTPS Google Translate TTS (always female natively -> shift to male register when Male selected)
+  // 2) Direct HTTPS Google Translate TTS (always female natively -> warm natural male shift when Male selected)
   try {
     const chunks = splitTextForTts(clean, 175);
     const parts: Uint8Array[] = [];
@@ -866,7 +904,7 @@ export async function synthesizeTranslatedAudioDirect(
         const maleShifted = await convertAudioToMaleVoice(
           rawBase64,
           "audio/mpeg",
-          0.74
+          0.86
         );
         if (maleShifted) return maleShifted;
       }

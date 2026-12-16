@@ -4,10 +4,13 @@ import android.Manifest;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.WindowManager;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -17,6 +20,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.lang.reflect.Method;
+import java.util.List;
 
 @CapacitorPlugin(
     name = "SurBack",
@@ -27,15 +31,92 @@ import java.lang.reflect.Method;
 )
 public class SurBackPlugin extends Plugin {
     private static volatile boolean callActive = false;
+    private static volatile boolean videoCallActive = false;
 
     public static boolean isCallActive() {
         return callActive;
     }
 
+    public static boolean isVideoCallActive() {
+        return callActive && videoCallActive;
+    }
+
+    private boolean hasBluetoothConnectPermission(Context ctx) {
+        if (ctx == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+        try {
+            return ContextCompat.checkSelfPermission(ctx, Manifest.permission.BLUETOOTH_CONNECT)
+                == PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void applyCommunicationRoute(Context ctx, AudioManager am, String mode) {
+        if (ctx == null || am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if ("speaker".equals(mode)) {
+                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    for (AudioDeviceInfo dev : devices) {
+                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            am.setCommunicationDevice(dev);
+                            return;
+                        }
+                    }
+                    am.setSpeakerphoneOn(true);
+                } else if ("bluetooth".equals(mode)) {
+                    if (!hasBluetoothConnectPermission(ctx)) return;
+                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    for (AudioDeviceInfo dev : devices) {
+                        int type = dev.getType();
+                        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                            || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                            am.setCommunicationDevice(dev);
+                            return;
+                        }
+                    }
+                } else {
+                    // Earpiece or wired headset: clear speaker/BT override cleanly
+                    am.clearCommunicationDevice();
+                    am.setSpeakerphoneOn(false);
+                }
+                return;
+            }
+
+            // Legacy Android 11 and below
+            if ("speaker".equals(mode)) {
+                try {
+                    am.stopBluetoothSco();
+                    am.setBluetoothScoOn(false);
+                } catch (Throwable ignored) {
+                }
+                am.setSpeakerphoneOn(true);
+            } else if ("bluetooth".equals(mode)) {
+                am.setSpeakerphoneOn(false);
+                try {
+                    am.startBluetoothSco();
+                    am.setBluetoothScoOn(true);
+                } catch (Throwable ignored) {
+                }
+            } else {
+                try {
+                    am.stopBluetoothSco();
+                    am.setBluetoothScoOn(false);
+                } catch (Throwable ignored) {
+                }
+                am.setSpeakerphoneOn(false);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @PluginMethod
     public void setCallActive(PluginCall call) {
         final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
+        final boolean isVideo = Boolean.TRUE.equals(call.getBoolean("isVideo", false));
         callActive = active;
+        videoCallActive = active && isVideo;
 
         if (getActivity() != null) {
             getActivity().runOnUiThread(() -> {
@@ -45,7 +126,7 @@ public class SurBackPlugin extends Plugin {
                     } else {
                         getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     }
-                } catch (Exception ignored) {
+                } catch (Throwable ignored) {
                 }
             });
         }
@@ -58,17 +139,27 @@ public class SurBackPlugin extends Plugin {
                     if (active) {
                         am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                     } else {
-                        try {
-                            am.stopBluetoothSco();
-                            am.setBluetoothScoOn(false);
-                        } catch (Exception ignored) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            try {
+                                am.clearCommunicationDevice();
+                            } catch (Throwable ignored) {
+                            }
+                        } else {
+                            try {
+                                am.stopBluetoothSco();
+                                am.setBluetoothScoOn(false);
+                            } catch (Throwable ignored) {
+                            }
                         }
-                        am.setSpeakerphoneOn(false);
+                        try {
+                            am.setSpeakerphoneOn(false);
+                        } catch (Throwable ignored) {
+                        }
                         am.setMode(AudioManager.MODE_NORMAL);
                     }
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
 
         call.resolve();
@@ -83,31 +174,10 @@ public class SurBackPlugin extends Plugin {
                 AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 if (am != null) {
                     am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                    if ("speaker".equals(mode)) {
-                        try {
-                            am.stopBluetoothSco();
-                            am.setBluetoothScoOn(false);
-                        } catch (Exception ignored) {
-                        }
-                        am.setSpeakerphoneOn(true);
-                    } else if ("bluetooth".equals(mode)) {
-                        am.setSpeakerphoneOn(false);
-                        try {
-                            am.startBluetoothSco();
-                            am.setBluetoothScoOn(true);
-                        } catch (Exception ignored) {
-                        }
-                    } else {
-                        try {
-                            am.stopBluetoothSco();
-                            am.setBluetoothScoOn(false);
-                        } catch (Exception ignored) {
-                        }
-                        am.setSpeakerphoneOn(false);
-                    }
+                    applyCommunicationRoute(ctx, am, mode);
                 }
             }
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
         }
         call.resolve();
     }

@@ -7,6 +7,20 @@ const CLOUDINARY_UPLOAD_PRESET = "sur_unsigned";
 const downloadCache = new Map<string, string>();
 const deleteTokenByPath = new Map<string, string>();
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...(init || {}), signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function base64ToUint8Array(base64OrDataUrl: string): {
   bytes: Uint8Array;
   mimeType: string;
@@ -92,10 +106,14 @@ async function uploadDirectToCloudinary(
   formData.append("tags", tags);
 
   const endpoint = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/${resourceType}/upload`;
-  const res = await fetch(endpoint, {
-    method: "POST",
-    body: formData,
-  });
+  const res = await fetchWithTimeout(
+    endpoint,
+    {
+      method: "POST",
+      body: formData,
+    },
+    22_000
+  );
 
   const data = (await res.json().catch(() => ({}))) as {
     secure_url?: string;
@@ -128,22 +146,26 @@ async function uploadViaServerProxy(
   if (!idToken) {
     throw new Error("Authentication required for media proxy upload.");
   }
-  const res = await fetch(apiUrl("/api/media/upload"), {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Requested-With": "SUR-App",
-      Authorization: `Bearer ${idToken}`,
+  const res = await fetchWithTimeout(
+    apiUrl("/api/media/upload"),
+    {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Requested-With": "SUR-App",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        base64: rawBase64,
+        mimeType: contentType,
+        fileName,
+        folder,
+        tags,
+      }),
     },
-    body: JSON.stringify({
-      base64: rawBase64,
-      mimeType: contentType,
-      fileName,
-      folder,
-      tags,
-    }),
-  });
+    22_000
+  );
   const data = (await res.json().catch(() => ({}))) as {
     secureUrl?: string;
     deleteToken?: string;
@@ -175,41 +197,49 @@ export async function uploadBase64ToStorage(
     ? base64OrDataUrl.split(",")[1]
     : base64OrDataUrl.trim();
 
-  // 1. Direct upload to Cloudinary (with 1 fast retry on transient network glitch)
+  const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+
+  // 1. Direct upload to Cloudinary (with 1 fast retry on transient network glitch; skip retries when offline)
   let lastErr: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return await uploadDirectToCloudinary(
-        storagePath,
-        bytes,
-        contentType,
-        resourceType,
-        folder,
-        tags,
-        fileName
-      );
-    } catch (err) {
-      lastErr = err;
-      if (attempt === 0) {
-        await new Promise((r) => setTimeout(r, 300));
+  if (!isOffline) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await uploadDirectToCloudinary(
+          storagePath,
+          bytes,
+          contentType,
+          resourceType,
+          folder,
+          tags,
+          fileName
+        );
+      } catch (err) {
+        lastErr = err;
+        if (attempt === 0 && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+          await new Promise((r) => setTimeout(r, 350));
+        } else {
+          break;
+        }
       }
     }
-  }
 
-  // 2. Fallback to same-origin server proxy (/api/media/upload) when reachable
-  if (!isStandaloneNative()) {
-    try {
-      return await uploadViaServerProxy(
-        storagePath,
-        cleanBase64,
-        contentType,
-        folder,
-        tags,
-        fileName
-      );
-    } catch (proxyErr) {
-      lastErr = proxyErr;
+    // 2. Fallback to same-origin server proxy (/api/media/upload) when reachable
+    if (!isStandaloneNative()) {
+      try {
+        return await uploadViaServerProxy(
+          storagePath,
+          cleanBase64,
+          contentType,
+          folder,
+          tags,
+          fileName
+        );
+      } catch (proxyErr) {
+        lastErr = proxyErr;
+      }
     }
+  } else {
+    lastErr = new Error("No internet connection.");
   }
 
   // 3. Offline / restricted-network fallback: store compact media directly in Firestore if within 750KB limit
@@ -234,13 +264,20 @@ export async function fetchUrlAsBase64(url: string): Promise<string> {
 
   let res: Response | null = null;
   let lastErr: unknown;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new Error("No internet connection. Unable to download media.");
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      res = await fetch(url);
+      res = await fetchWithTimeout(url, undefined, 16_000);
       if (res.ok) break;
     } catch (err) {
       lastErr = err;
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+      if (attempt === 0 && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+        await new Promise((r) => setTimeout(r, 300));
+      } else {
+        break;
+      }
     }
   }
   if (!res || !res.ok) {
@@ -271,9 +308,10 @@ export async function deleteStorageObjectSafe(storagePath?: string): Promise<voi
   try {
     const form = new FormData();
     form.append("token", deleteToken);
-    await fetch(
+    await fetchWithTimeout(
       `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/delete_by_token`,
-      { method: "POST", body: form }
+      { method: "POST", body: form },
+      6_000
     );
   } catch {
     // Ignore delete_by_token window expiration or network failure

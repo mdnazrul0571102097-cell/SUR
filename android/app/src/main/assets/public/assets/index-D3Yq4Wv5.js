@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CqF9cco4.js","assets/music-Djmvx4jt.js","assets/share-2-DrbJf-aK.js","assets/mediaCompress-BG6l1kDm.js","assets/volume-2-C6JJkzCS.js","assets/SearchContactsTab-C8D1y11X.js","assets/user-plus-Cr4Nke0c.js","assets/ChatRoom-CJOqPqN4.js","assets/copy-BCNMbqXR.js","assets/wallpaperPresets-DUSbwTeC.js","assets/shield-alert-CIA4dzL7.js","assets/sparkles-DSHUO-2M.js","assets/PlusActionSheet-qSDySzoo.js","assets/VoiceCallModal-C1dau3xr.js","assets/smartphone-yy4oznY0.js","assets/ProfileModal-pCKYN8oX.js","assets/AppLockScreen-BODLJzLE.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-DSeNIZyR.js","assets/music-BpIhMPlc.js","assets/share-2-DS1Sukwq.js","assets/mediaCompress-DSvADrok.js","assets/volume-2-DRCDKh92.js","assets/SearchContactsTab-DpN7mIJW.js","assets/user-plus-wgZULSKP.js","assets/ChatRoom-Buuyig8c.js","assets/wallpaperPresets-B3rcQ2XP.js","assets/copy-Bv8phJBJ.js","assets/shield-alert-Cijm9I-Y.js","assets/sparkles-B9fxxinl.js","assets/PlusActionSheet-Dkegdqug.js","assets/VoiceCallModal-C9hzMs-p.js","assets/smartphone-C2yk2JLZ.js","assets/ProfileModal-BzQU1OP3.js","assets/AppLockScreen-BWuBDq9G.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -59217,11 +59217,45 @@ var firebaseAuth = getAuth(firebaseApp);
 if (typeof window !== "undefined") setPersistence(firebaseAuth, browserLocalPersistence).catch(() => {});
 var resolvedDb;
 try {
-	resolvedDb = initializeFirestore(firebaseApp, { localCache: persistentLocalCache() });
+	resolvedDb = initializeFirestore(firebaseApp, {
+		localCache: persistentLocalCache(),
+		experimentalAutoDetectLongPolling: true
+	});
 } catch {
 	resolvedDb = getFirestore(firebaseApp);
 }
 var firebaseDb = resolvedDb;
+var PRESENCE_STALE_MS = 12e4;
+function isBrowserOffline() {
+	return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+function isTransientNetworkError(error) {
+	if (isBrowserOffline()) return true;
+	const code = typeof error === "object" && error !== null && "code" in error ? String(error.code || "").toLowerCase() : "";
+	const msg = (error instanceof Error ? error.message : String(error || "")).toLowerCase();
+	if (code === "unavailable" || code === "deadline-exceeded" || code === "aborted" || code === "cancelled" || code === "auth/network-request-failed" || code === "internal") return true;
+	return msg.includes("client is offline") || msg.includes("failed to fetch") || msg.includes("networkerror") || msg.includes("network request failed") || msg.includes("load failed") || msg.includes("timed out") || msg.includes("timeout") || msg.includes("unavailable") || msg.includes("econnreset") || msg.includes("internet");
+}
+async function withNetworkTimeout(promise, timeoutMs, label = "Network request") {
+	let timer = null;
+	try {
+		return await Promise.race([promise, new Promise((_, reject) => {
+			timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`${label} timed out. Please check your internet connection.`)), timeoutMs);
+		})]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+/**
+* Evaluates whether a user is genuinely online.
+* Prevents stale "Online" status when a peer's phone loses internet or force-closes without logging out.
+*/
+function isUserEffectivelyOnline(user, now = Date.now()) {
+	if (!user || !user.online) return false;
+	if (user.id && user.id.startsWith("usr_")) return true;
+	if (typeof user.lastSeenAt === "number" && user.lastSeenAt > 0) return now - user.lastSeenAt <= PRESENCE_STALE_MS;
+	return true;
+}
 var OperationType = /* @__PURE__ */ function(OperationType) {
 	OperationType["CREATE"] = "create";
 	OperationType["UPDATE"] = "update";
@@ -59253,10 +59287,10 @@ function handleFirestoreError(error, operationType, path) {
 }
 var connectionTested = false;
 async function testFirestoreConnection() {
-	if (connectionTested) return;
+	if (connectionTested || isBrowserOffline()) return;
 	connectionTested = true;
 	try {
-		await getDocFromServer(doc(firebaseDb, "test", "connection")).catch(() => {});
+		await withNetworkTimeout(getDocFromServer(doc(firebaseDb, "test", "connection")), 6e3, "Firestore connection test").catch(() => {});
 	} catch {}
 }
 var API_BASE_URL = "".replace(/\/+$/, "");
@@ -59280,6 +59314,18 @@ var CLOUDINARY_CLOUD_NAME = "ikl4vufs";
 var CLOUDINARY_UPLOAD_PRESET = "sur_unsigned";
 var downloadCache = /* @__PURE__ */ new Map();
 var deleteTokenByPath = /* @__PURE__ */ new Map();
+async function fetchWithTimeout(url, init, timeoutMs) {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), timeoutMs);
+	try {
+		return await fetch(url, {
+			...init || {},
+			signal: controller.signal
+		});
+	} finally {
+		clearTimeout(timer);
+	}
+}
 function base64ToUint8Array(base64OrDataUrl) {
 	let mimeType = "application/octet-stream";
 	let rawBase64 = base64OrDataUrl.trim();
@@ -59328,11 +59374,10 @@ async function uploadDirectToCloudinary(storagePath, bytes, contentType, resourc
 	formData.append("upload_preset", CLOUDINARY_UPLOAD_PRESET);
 	formData.append("folder", folder);
 	formData.append("tags", tags);
-	const endpoint = `https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/${resourceType}/upload`;
-	const res = await fetch(endpoint, {
+	const res = await fetchWithTimeout(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/${resourceType}/upload`, {
 		method: "POST",
 		body: formData
-	});
+	}, 22e3);
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok || !data.secure_url) throw new Error(data?.error?.message || "Failed to upload media to Cloudinary.");
 	if (data.delete_token) deleteTokenByPath.set(storagePath, data.delete_token);
@@ -59341,7 +59386,7 @@ async function uploadDirectToCloudinary(storagePath, bytes, contentType, resourc
 async function uploadViaServerProxy(storagePath, rawBase64, contentType, folder, tags, fileName) {
 	const idToken = await firebaseAuth.currentUser?.getIdToken().catch(() => void 0);
 	if (!idToken) throw new Error("Authentication required for media proxy upload.");
-	const res = await fetch(apiUrl("/api/media/upload"), {
+	const res = await fetchWithTimeout(apiUrl("/api/media/upload"), {
 		method: "POST",
 		credentials: "include",
 		headers: {
@@ -59356,7 +59401,7 @@ async function uploadViaServerProxy(storagePath, rawBase64, contentType, folder,
 			folder,
 			tags
 		})
-	});
+	}, 22e3);
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok || !data.secureUrl) throw new Error(data.error || "Media proxy upload failed.");
 	if (data.deleteToken) deleteTokenByPath.set(storagePath, data.deleteToken);
@@ -59369,18 +59414,22 @@ async function uploadBase64ToStorage(storagePath, base64OrDataUrl, explicitMimeT
 	const { folder, tags } = getUploadMetaForPath(storagePath);
 	const fileName = storagePath.split("/").pop() || `sur_${Date.now()}`;
 	const cleanBase64 = base64OrDataUrl.includes(",") ? base64OrDataUrl.split(",")[1] : base64OrDataUrl.trim();
+	const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
 	let lastErr;
-	for (let attempt = 0; attempt < 2; attempt++) try {
-		return await uploadDirectToCloudinary(storagePath, bytes, contentType, resourceType, folder, tags, fileName);
-	} catch (err) {
-		lastErr = err;
-		if (attempt === 0) await new Promise((r) => setTimeout(r, 300));
-	}
-	if (!isStandaloneNative()) try {
-		return await uploadViaServerProxy(storagePath, cleanBase64, contentType, folder, tags, fileName);
-	} catch (proxyErr) {
-		lastErr = proxyErr;
-	}
+	if (!isOffline) {
+		for (let attempt = 0; attempt < 2; attempt++) try {
+			return await uploadDirectToCloudinary(storagePath, bytes, contentType, resourceType, folder, tags, fileName);
+		} catch (err) {
+			lastErr = err;
+			if (attempt === 0 && (typeof navigator === "undefined" || navigator.onLine !== false)) await new Promise((r) => setTimeout(r, 350));
+			else break;
+		}
+		if (!isStandaloneNative()) try {
+			return await uploadViaServerProxy(storagePath, cleanBase64, contentType, folder, tags, fileName);
+		} catch (proxyErr) {
+			lastErr = proxyErr;
+		}
+	} else lastErr = /* @__PURE__ */ new Error("No internet connection.");
 	const inlineDataUrl = `data:${contentType.split(";")[0].trim()};base64,${cleanBase64}`;
 	if (inlineDataUrl.length <= 75e4) return inlineDataUrl;
 	throw lastErr instanceof Error ? lastErr : /* @__PURE__ */ new Error("Failed to upload media. Please check your internet connection.");
@@ -59394,12 +59443,14 @@ async function fetchUrlAsBase64(url) {
 	if (cached) return cached;
 	let res = null;
 	let lastErr;
+	if (typeof navigator !== "undefined" && navigator.onLine === false) throw new Error("No internet connection. Unable to download media.");
 	for (let attempt = 0; attempt < 2; attempt++) try {
-		res = await fetch(url);
+		res = await fetchWithTimeout(url, void 0, 16e3);
 		if (res.ok) break;
 	} catch (err) {
 		lastErr = err;
-		if (attempt === 0) await new Promise((r) => setTimeout(r, 250));
+		if (attempt === 0 && (typeof navigator === "undefined" || navigator.onLine !== false)) await new Promise((r) => setTimeout(r, 300));
+		else break;
 	}
 	if (!res || !res.ok) throw lastErr instanceof Error ? lastErr : /* @__PURE__ */ new Error("Failed to download media.");
 	const buffer = await res.arrayBuffer();
@@ -59426,10 +59477,10 @@ async function deleteStorageObjectSafe(storagePath) {
 	try {
 		const form = new FormData();
 		form.append("token", deleteToken);
-		await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/delete_by_token`, {
+		await fetchWithTimeout(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/delete_by_token`, {
 			method: "POST",
 			body: form
-		});
+		}, 6e3);
 	} catch {}
 }
 // src/assets/images/avatar_khalid_sa_1796391254766.jpg
@@ -63960,22 +64011,48 @@ function speakTranslatedVoiceLocally(text, targetLanguage, voiceGender = "female
 	try {
 		window.speechSynthesis.cancel();
 		const utterance = new SpeechSynthesisUtterance(clean);
-		utterance.lang = SPEECH_LOCALE_MAP[targetLanguage] || "en-US";
-		utterance.rate = voiceGender === "male" ? .96 : .98;
+		utterance.lang = SPEECH_LOCALE_MAP[targetLanguage] || "en-IN";
+		utterance.rate = voiceGender === "male" ? 1 : 1.02;
 		const voices = window.speechSynthesis.getVoices();
 		const langPrefix = targetLanguage.toLowerCase();
 		const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
 		let matchedExplicitGender = false;
 		if (matching.length > 0) {
-			const maleRe = /male|david|mark|daniel|rishi|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
-			const femaleRe = /female|zira|samantha|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
-			const gendered = matching.find((v) => voiceGender === "male" ? maleRe.test(v.name) && !femaleRe.test(v.name) : femaleRe.test(v.name) && !maleRe.test(v.name));
-			if (gendered) {
-				utterance.voice = gendered;
-				matchedExplicitGender = true;
-			} else utterance.voice = matching[0];
+			const maleRe = /male|david|mark|daniel|rishi|prabhat|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
+			const femaleRe = /female|zira|samantha|neerja|tanishaa|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
+			const naturalRe = /natural|neural|wavenet|online|google|network/i;
+			const southAsiaRe = /bn-bd|bn_bd|en-in|en_in|hi-in|ur-pk/i;
+			let bestVoice = matching[0];
+			let bestScore = -1e3;
+			let bestGenderMatch = false;
+			for (const v of matching) {
+				const nameLower = `${v.name} ${v.lang}`.toLowerCase();
+				const isFemale = femaleRe.test(v.name);
+				const isMale = !isFemale && maleRe.test(v.name);
+				let score = 0;
+				let genderMatch = false;
+				if (voiceGender === "male") {
+					if (isMale) {
+						score += 100;
+						genderMatch = true;
+					} else if (isFemale) score -= 60;
+				} else if (isFemale) {
+					score += 100;
+					genderMatch = true;
+				} else if (isMale) score -= 60;
+				if (naturalRe.test(v.name)) score += 45;
+				if (southAsiaRe.test(nameLower)) score += 20;
+				if (!v.localService) score += 15;
+				if (score > bestScore) {
+					bestScore = score;
+					bestVoice = v;
+					bestGenderMatch = genderMatch;
+				}
+			}
+			utterance.voice = bestVoice;
+			matchedExplicitGender = bestGenderMatch;
 		}
-		utterance.pitch = voiceGender === "male" ? matchedExplicitGender ? .92 : .68 : matchedExplicitGender ? 1.04 : 1.1;
+		utterance.pitch = voiceGender === "male" ? matchedExplicitGender ? 1 : .87 : matchedExplicitGender ? 1 : 1.03;
 		utterance.onstart = () => callbacks?.onStart?.();
 		utterance.onend = () => callbacks?.onEnd?.();
 		utterance.onerror = () => callbacks?.onError?.();
@@ -64200,7 +64277,7 @@ async function supportsNativeAudioSourceTranscription() {
 * preserving original speaking duration using Hanning-windowed WSOLA + resampling.
 * Used ONLY when male voice is requested but fallback TTS only provides a female voice.
 */
-async function convertAudioToMaleVoice(audioBase64, mimeType, pitchFactor = .74) {
+async function convertAudioToMaleVoice(audioBase64, mimeType, pitchFactor = .86) {
 	if (!audioBase64 || typeof window === "undefined") return null;
 	const AudioCtx = window.AudioContext || window.webkitAudioContext;
 	if (!AudioCtx) return null;
@@ -64276,9 +64353,12 @@ async function convertAudioToMaleVoice(audioBase64, mimeType, pitchFactor = .74)
 			const a = Math.abs(v);
 			if (a > peak) peak = a;
 		}
-		const gain = peak > .01 ? Math.min(1.5, .9 / peak) : 1;
+		let smooth = 0;
+		const lpAlpha = .72;
+		const gain = peak > .01 ? Math.min(1.4, .88 / peak) : 1;
 		for (let i = 0; i < outLen; i++) {
-			const s = Math.max(-1, Math.min(1, shifted[i] * gain));
+			smooth = smooth + lpAlpha * (shifted[i] - smooth);
+			const s = Math.max(-1, Math.min(1, smooth * gain));
 			pcmView.setInt16(i * 2, s < 0 ? s * 32768 : s * 32767, true);
 		}
 		return {
@@ -64331,7 +64411,7 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 			if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) {
 				const mime = nativeRes.mimeType || "audio/wav";
 				if (voiceGender === "male" && nativeRes.matchedGender === false) {
-					const maleShifted = await convertAudioToMaleVoice(nativeRes.audioBase64, mime, .78);
+					const maleShifted = await convertAudioToMaleVoice(nativeRes.audioBase64, mime, .87);
 					if (maleShifted) return maleShifted;
 				}
 				return {
@@ -64367,7 +64447,7 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 			}
 			const rawBase64 = uint8ToBase64(merged);
 			if (voiceGender === "male") {
-				const maleShifted = await convertAudioToMaleVoice(rawBase64, "audio/mpeg", .74);
+				const maleShifted = await convertAudioToMaleVoice(rawBase64, "audio/mpeg", .86);
 				if (maleShifted) return maleShifted;
 			}
 			return {
@@ -64548,9 +64628,18 @@ async function hydrateStatus(rec) {
 		expiresAt: rec.expiresAt
 	};
 }
+var knownConversationIds = /* @__PURE__ */ new Set();
 async function ensureConversationDoc(convId, uid, receiverId) {
+	if (knownConversationIds.has(convId)) return;
 	const convRef = doc(firebaseDb, "conversations", convId);
-	if ((await getDoc(convRef)).exists()) return;
+	try {
+		if ((await getDoc(convRef)).exists()) {
+			knownConversationIds.add(convId);
+			return;
+		}
+	} catch (err) {
+		if (isTransientNetworkError(err)) throw err;
+	}
 	if (receiverId.startsWith("grp_")) {
 		const grpSnap = await getDoc(doc(firebaseDb, "groups", receiverId));
 		if (!grpSnap.exists()) throw new Error("Group not found.");
@@ -64563,6 +64652,7 @@ async function ensureConversationDoc(convId, uid, receiverId) {
 			lastMessage: null,
 			updatedAt: Date.now()
 		});
+		knownConversationIds.add(convId);
 		return;
 	}
 	await setDoc(convRef, {
@@ -64572,6 +64662,7 @@ async function ensureConversationDoc(convId, uid, receiverId) {
 		lastMessage: null,
 		updatedAt: Date.now()
 	});
+	knownConversationIds.add(convId);
 }
 function toLastMessageSummary(msg) {
 	const summary = {
@@ -64606,6 +64697,9 @@ async function parseJsonResponse(res, fallbackError) {
 	return parsed;
 }
 var SurDatabaseService = class {
+	constructor() {
+		this.lastPresenceWrite = null;
+	}
 	authHeaders(token) {
 		return {
 			"Content-Type": "application/json",
@@ -64693,7 +64787,8 @@ var SurDatabaseService = class {
 			list.push({
 				user: {
 					...peer,
-					avatar: peer.avatar || ""
+					avatar: peer.avatar || "",
+					online: isUserEffectivelyOnline(peer)
 				},
 				isGroup: false,
 				lastMessage,
@@ -64744,7 +64839,8 @@ var SurDatabaseService = class {
 				const u = d.data();
 				if (u.id !== uid) byId.set(u.id, {
 					...u,
-					avatar: u.avatar || ""
+					avatar: u.avatar || "",
+					online: isUserEffectivelyOnline(u)
 				});
 			}
 		} catch {}
@@ -64764,7 +64860,8 @@ var SurDatabaseService = class {
 				const u = snap.data();
 				return {
 					...u,
-					avatar: u.avatar || ""
+					avatar: u.avatar || "",
+					online: isUserEffectivelyOnline(u)
 				};
 			}
 		} catch {}
@@ -65283,6 +65380,7 @@ var SurDatabaseService = class {
 					await this.clearChatHistory(token, groupId);
 					try {
 						await deleteDoc(doc(firebaseDb, "conversations", groupId));
+						knownConversationIds.delete(groupId);
 					} catch {}
 					removeGroupPhoto(groupId);
 				}
@@ -65301,6 +65399,7 @@ var SurDatabaseService = class {
 		} catch {}
 		try {
 			await deleteDoc(doc(firebaseDb, "conversations", groupId));
+			knownConversationIds.delete(groupId);
 		} catch {}
 		try {
 			const grpRef = doc(firebaseDb, "groups", groupId);
@@ -65352,9 +65451,13 @@ var SurDatabaseService = class {
 	}
 	async postStatus(token, payload) {
 		if (token.startsWith("local_tok_")) return localStore.postStatus(token, payload);
+		if (isBrowserOffline()) throw new Error("No internet connection. Please connect and try again.");
 		const uid = requireFirebaseUid();
-		const mySnap = await getDoc(doc(firebaseDb, "users", uid));
-		const me = mySnap.exists() ? mySnap.data() : null;
+		let me = null;
+		try {
+			const mySnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "users", uid)), 8e3, "Profile check");
+			me = mySnap.exists() ? mySnap.data() : null;
+		} catch {}
 		const body = typeof payload === "string" ? {
 			type: "text",
 			text: payload,
@@ -65405,8 +65508,9 @@ var SurDatabaseService = class {
 		if (typeof body.durationSec === "number") record.durationSec = body.durationSec;
 		if (typeof body.sizeBytes === "number") record.sizeBytes = body.sizeBytes;
 		try {
-			await setDoc(doc(firebaseDb, "statuses", statusId), record);
+			await withNetworkTimeout(setDoc(doc(firebaseDb, "statuses", statusId), record), 15e3, "Status publish");
 		} catch (err) {
+			if (isTransientNetworkError(err)) throw new Error("Network is slow or offline. Please check your internet and try again.");
 			handleFirestoreError(err, OperationType.CREATE, `statuses/${statusId}`);
 		}
 		return {
@@ -65455,8 +65559,15 @@ var SurDatabaseService = class {
 		const cutoff = autoDeleteMs > 0 ? Date.now() - autoDeleteMs : 0;
 		const starter = getDemoStarterMessage(uid, peerId, convId);
 		try {
-			const convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
+			let convSnap;
+			try {
+				convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
+			} catch (convErr) {
+				if (isTransientNetworkError(convErr)) throw convErr;
+				return starter && (!cutoff || starter.createdAt > cutoff) ? [starter] : [];
+			}
 			if (!convSnap.exists()) return starter && (!cutoff || starter.createdAt > cutoff) ? [starter] : [];
+			knownConversationIds.add(convId);
 			const convData = convSnap.data();
 			const msgSnap = await getDocs(query(collection(firebaseDb, "conversations", convId, "messages"), orderBy("createdAt", "asc"), limit(150)));
 			const realMsgs = await Promise.all(msgSnap.docs.map((d) => hydrateMessage(d.data())));
@@ -65652,9 +65763,10 @@ var SurDatabaseService = class {
 		const isGroup = receiverId.startsWith("grp_");
 		const msgId = makeId("msg");
 		const createdAt = Date.now();
+		if (isBrowserOffline()) throw new Error("Network connection failed. Please check your internet and try again.");
 		let myName = firebaseAuth.currentUser?.displayName || "SUR User";
 		try {
-			const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+			const mySnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "users", uid)), 5e3, "Sender lookup");
 			if (mySnap.exists()) myName = mySnap.data().name || myName;
 		} catch {}
 		let firestoreFields;
@@ -65674,35 +65786,35 @@ var SurDatabaseService = class {
 			throw uploadErr instanceof Error ? uploadErr : /* @__PURE__ */ new Error("Failed to prepare message attachment.");
 		}
 		try {
-			await ensureConversationDoc(convId, uid, receiverId);
+			await withNetworkTimeout(ensureConversationDoc(convId, uid, receiverId), 12e3, "Conversation sync");
 			const docData = {
 				id: msgId,
 				conversationId: convId,
 				senderId: uid,
-				senderName: myName,
+				senderName: myName.slice(0, 60),
 				receiverId,
 				isGroup,
 				status: "delivered",
 				createdAt,
 				...firestoreFields
 			};
-			await setDoc(doc(firebaseDb, "conversations", convId, "messages", msgId), docData);
+			await withNetworkTimeout(setDoc(doc(firebaseDb, "conversations", convId, "messages", msgId), docData), 15e3, "Message delivery");
 			messageConvIndex.set(msgId, convId);
 			const messageObj = {
 				...docData,
 				...returnExtras || {}
 			};
-			await updateDoc(doc(firebaseDb, "conversations", convId), {
+			await withNetworkTimeout(updateDoc(doc(firebaseDb, "conversations", convId), {
 				lastMessage: toLastMessageSummary(messageObj),
 				updatedAt: createdAt
-			});
+			}), 12e3, "Conversation update");
 			if (!isGroup && receiverId !== uid) setDoc(doc(firebaseDb, "users", uid, "contacts", receiverId), {
 				contactUserId: receiverId,
 				addedAt: createdAt
 			}, { merge: true }).catch(() => {});
 			return messageObj;
 		} catch (err) {
-			if ((err instanceof Error ? err.message : String(err || "")).toLowerCase().includes("failed to fetch")) throw new Error("Network connection failed. Please check your internet and try again.");
+			if (isTransientNetworkError(err)) throw new Error("Network connection failed. Please check your internet and try again.");
 			handleFirestoreError(err, OperationType.CREATE, `conversations/${convId}/messages/${msgId}`);
 		}
 	}
@@ -65731,7 +65843,7 @@ var SurDatabaseService = class {
 				audioUrl,
 				mediaStoragePath: storagePath,
 				audioMimeType: audioMimeType || "audio/webm",
-				durationSec,
+				durationSec: Number.isFinite(durationSec) ? durationSec : 0,
 				mediaExpired: false,
 				expiresAt,
 				fileSize: Math.floor(audioBase64.length * 3 / 4)
@@ -65871,7 +65983,14 @@ var SurDatabaseService = class {
 		}
 		const convId = getConversationId(requireFirebaseUid(), peerId);
 		try {
-			if (!(await getDoc(doc(firebaseDb, "conversations", convId))).exists()) return;
+			let convSnap;
+			try {
+				convSnap = await getDoc(doc(firebaseDb, "conversations", convId));
+			} catch (convErr) {
+				if (isTransientNetworkError(convErr)) throw convErr;
+				return;
+			}
+			if (!convSnap.exists()) return;
 			const msgsSnap = await getDocs(query(collection(firebaseDb, "conversations", convId, "messages"), limit(200)));
 			const batch = writeBatch(firebaseDb);
 			for (const d of msgsSnap.docs) {
@@ -66041,6 +66160,84 @@ var SurDatabaseService = class {
 			})
 		}), "Speech generation failed.");
 	}
+	async updateMyPresence(token, online) {
+		if (token.startsWith("local_tok_") || isBrowserOffline()) return;
+		const uid = firebaseAuth.currentUser?.uid;
+		if (!uid) return;
+		const now = Date.now();
+		if (this.lastPresenceWrite && this.lastPresenceWrite.uid === uid && this.lastPresenceWrite.online === online && now - this.lastPresenceWrite.at < 2e4) return;
+		this.lastPresenceWrite = {
+			uid,
+			online,
+			at: now
+		};
+		try {
+			await withNetworkTimeout(updateDoc(doc(firebaseDb, "users", uid), {
+				online,
+				lastSeenAt: now
+			}), 8e3, "Presence update");
+		} catch {
+			this.lastPresenceWrite = null;
+		}
+	}
+	watchUserPresence(peerId, onUpdate) {
+		if (!peerId || peerId.startsWith("grp_") || peerId.startsWith("usr_") || !firebaseAuth.currentUser) return () => {};
+		let disconnected = false;
+		let activeUnsub = null;
+		let retryTimer = null;
+		let retryDelayMs = 3e3;
+		const clearRetry = () => {
+			if (retryTimer) {
+				clearTimeout(retryTimer);
+				retryTimer = null;
+			}
+		};
+		const attach = () => {
+			if (disconnected || !firebaseAuth.currentUser) return;
+			clearRetry();
+			if (activeUnsub) {
+				try {
+					activeUnsub();
+				} catch {}
+				activeUnsub = null;
+			}
+			activeUnsub = onSnapshot(doc(firebaseDb, "users", peerId), (snap) => {
+				if (disconnected || !snap.exists()) return;
+				retryDelayMs = 3e3;
+				const u = snap.data();
+				onUpdate({
+					userId: peerId,
+					online: isUserEffectivelyOnline(u),
+					lastSeenAt: typeof u.lastSeenAt === "number" ? u.lastSeenAt : 0
+				});
+			}, (error) => {
+				if (disconnected || !firebaseAuth.currentUser) return;
+				if (isTransientNetworkError(error)) {
+					const delay = retryDelayMs;
+					retryDelayMs = Math.min(retryDelayMs * 2, 15e3);
+					retryTimer = setTimeout(() => {
+						if (!disconnected && !isBrowserOffline()) attach();
+					}, delay);
+				}
+			});
+		};
+		const handleOnline = () => {
+			if (!disconnected && retryTimer) {
+				retryDelayMs = 3e3;
+				attach();
+			}
+		};
+		if (typeof window !== "undefined") window.addEventListener("online", handleOnline);
+		attach();
+		return () => {
+			disconnected = true;
+			clearRetry();
+			if (typeof window !== "undefined") window.removeEventListener("online", handleOnline);
+			if (activeUnsub) try {
+				activeUnsub();
+			} catch {}
+		};
+	}
 	connectRealtime(token, handlers) {
 		if (token.startsWith("local_tok_")) return () => {};
 		const uid = firebaseAuth.currentUser?.uid;
@@ -66048,48 +66245,97 @@ var SurDatabaseService = class {
 		const knownLastMessageByConv = /* @__PURE__ */ new Map();
 		let initialLoad = true;
 		let disconnected = false;
-		const unsubscribeConvs = onSnapshot(query(collection(firebaseDb, "conversations"), where("participantIds", "array-contains", uid), limit(100)), async (snapshot) => {
-			if (disconnected || !firebaseAuth.currentUser) return;
-			if (initialLoad) {
-				for (const d of snapshot.docs) {
-					const conv = d.data();
-					if (conv.lastMessage?.id) knownLastMessageByConv.set(conv.id, `${conv.lastMessage.id}:${conv.lastMessage.status}`);
-				}
-				initialLoad = false;
-				return;
+		let wasFromCache = false;
+		let activeUnsub = null;
+		let retryTimer = null;
+		let retryDelayMs = 2e3;
+		const convQuery = query(collection(firebaseDb, "conversations"), where("participantIds", "array-contains", uid), limit(100));
+		const clearRetry = () => {
+			if (retryTimer) {
+				clearTimeout(retryTimer);
+				retryTimer = null;
 			}
-			for (const change of snapshot.docChanges()) {
-				if (disconnected || !firebaseAuth.currentUser) return;
-				const conv = change.doc.data();
-				const lm = conv.lastMessage;
-				if (!lm) continue;
-				const prevKey = knownLastMessageByConv.get(conv.id);
-				const nextKey = `${lm.id}:${lm.status}`;
-				if (prevKey === nextKey) continue;
-				knownLastMessageByConv.set(conv.id, nextKey);
-				if (prevKey?.split(":")[0] !== lm.id) try {
-					const msgSnap = await getDoc(doc(firebaseDb, "conversations", conv.id, "messages", lm.id));
-					if (!disconnected && msgSnap.exists()) {
-						const hydrated = await hydrateMessage(msgSnap.data());
-						handlers.onNewMessage?.(hydrated);
-					}
+		};
+		const attach = () => {
+			if (disconnected || !firebaseAuth.currentUser) return;
+			clearRetry();
+			if (activeUnsub) {
+				try {
+					activeUnsub();
 				} catch {}
-				else {
-					const peerId = conv.isGroup ? conv.id : conv.participantIds.find((p) => p !== uid) || conv.id;
-					handlers.onStatusUpdate?.({
-						messageIds: [lm.id],
-						status: lm.status,
-						peerId
-					});
-				}
+				activeUnsub = null;
 			}
-		}, (error) => {
-			if (disconnected || !firebaseAuth.currentUser) return;
-			handleFirestoreError(error, OperationType.LIST, "conversations");
-		});
+			activeUnsub = onSnapshot(convQuery, async (snapshot) => {
+				if (disconnected || !firebaseAuth.currentUser) return;
+				retryDelayMs = 2e3;
+				const fromCache = snapshot.metadata.fromCache;
+				if (wasFromCache && !fromCache) handlers.onReconnect?.();
+				wasFromCache = fromCache;
+				if (initialLoad) {
+					for (const d of snapshot.docs) {
+						const conv = d.data();
+						if (conv.lastMessage?.id) knownLastMessageByConv.set(conv.id, `${conv.lastMessage.id}:${conv.lastMessage.status}`);
+					}
+					initialLoad = false;
+					return;
+				}
+				for (const change of snapshot.docChanges()) {
+					if (disconnected || !firebaseAuth.currentUser) return;
+					const conv = change.doc.data();
+					const lm = conv.lastMessage;
+					if (!lm) continue;
+					const prevKey = knownLastMessageByConv.get(conv.id);
+					const nextKey = `${lm.id}:${lm.status}`;
+					if (prevKey === nextKey) continue;
+					knownLastMessageByConv.set(conv.id, nextKey);
+					if (prevKey?.split(":")[0] !== lm.id) try {
+						const msgSnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "conversations", conv.id, "messages", lm.id)), 1e4, "Message fetch");
+						if (!disconnected && msgSnap.exists()) {
+							const hydrated = await hydrateMessage(msgSnap.data());
+							handlers.onNewMessage?.(hydrated);
+						}
+					} catch {}
+					else {
+						const peerId = conv.isGroup ? conv.id : conv.participantIds.find((p) => p !== uid) || conv.id;
+						handlers.onStatusUpdate?.({
+							messageIds: [lm.id],
+							status: lm.status,
+							peerId
+						});
+					}
+				}
+			}, (error) => {
+				if (disconnected || !firebaseAuth.currentUser) return;
+				if (isTransientNetworkError(error)) {
+					const delay = retryDelayMs;
+					retryDelayMs = Math.min(retryDelayMs * 2, 1e4);
+					retryTimer = setTimeout(() => {
+						if (!disconnected && !isBrowserOffline()) {
+							attach();
+							handlers.onReconnect?.();
+						}
+					}, delay);
+					return;
+				}
+				console.warn("[SUR Realtime] Conversation listener error:", error instanceof Error ? error.message : String(error));
+			});
+		};
+		const handleOnline = () => {
+			if (!disconnected && retryTimer) {
+				retryDelayMs = 2e3;
+				attach();
+				handlers.onReconnect?.();
+			}
+		};
+		if (typeof window !== "undefined") window.addEventListener("online", handleOnline);
+		attach();
 		return () => {
 			disconnected = true;
-			unsubscribeConvs();
+			clearRetry();
+			if (typeof window !== "undefined") window.removeEventListener("online", handleOnline);
+			if (activeUnsub) try {
+				activeUnsub();
+			} catch {}
 		};
 	}
 };
@@ -66141,6 +66387,25 @@ function buildCleanAudioConstraints(weakNet) {
 		channelCount: { ideal: 1 },
 		sampleRate: { ideal: weakNet ? 16e3 : 24e3 },
 		sampleSize: { ideal: 16 },
+		googEchoCancellation: true,
+		googAutoGainControl: true,
+		googNoiseSuppression: true,
+		googNoiseSuppression2: true,
+		googHighpassFilter: true,
+		googTypingNoiseDetection: true
+	};
+}
+/**
+* WebRTC-safe hardware voice-isolation constraints for live Audio/Video calls.
+* Avoids forcing custom sampleRate/sampleSize so Android's native 48kHz hardware
+* AEC, Noise Suppression, and AGC run smoothly without WebView AudioTrack crashes.
+*/
+function buildCallAudioConstraints() {
+	return {
+		echoCancellation: true,
+		noiseSuppression: true,
+		autoGainControl: true,
+		channelCount: { ideal: 1 },
 		googEchoCancellation: true,
 		googAutoGainControl: true,
 		googNoiseSuppression: true,
@@ -66508,50 +66773,80 @@ async function endCallSignal(callId, status = "ended", scheduleDelete = false) {
 function subscribeToIncomingCalls(currentUserId, onIncomingCall, resolvePeerFromLocalContacts) {
 	if (!currentUserId) return () => {};
 	const handledCallIds = /* @__PURE__ */ new Set();
-	return onSnapshot(query(collection(firebaseDb, "calls"), where("calleeId", "==", currentUserId), where("status", "==", "ringing"), limit(5)), (snapshot) => {
-		const now = Date.now();
-		for (const change of snapshot.docChanges()) {
-			if (change.type !== "added" && change.type !== "modified") continue;
-			const data = change.doc.data();
-			const callId = data.id || change.doc.id;
-			if (!callId || handledCallIds.has(callId)) continue;
-			if (data.status !== "ringing") continue;
-			if (!data.callerId || data.callerId === currentUserId) continue;
-			const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
-			if (now - createdAt > MAX_INCOMING_CALL_AGE_MS) {
+	const q = query(collection(firebaseDb, "calls"), where("calleeId", "==", currentUserId), where("status", "==", "ringing"), limit(5));
+	let disposed = false;
+	let activeUnsub = null;
+	let retryTimer = null;
+	let retryDelayMs = 3e3;
+	const attach = () => {
+		if (disposed || !firebaseAuth.currentUser) return;
+		activeUnsub?.();
+		activeUnsub = onSnapshot(q, (snapshot) => {
+			retryDelayMs = 3e3;
+			const now = Date.now();
+			for (const change of snapshot.docChanges()) {
+				if (change.type !== "added" && change.type !== "modified") continue;
+				const data = change.doc.data();
+				const callId = data.id || change.doc.id;
+				if (!callId || handledCallIds.has(callId)) continue;
+				if (data.status !== "ringing") continue;
+				if (!data.callerId || data.callerId === currentUserId) continue;
+				const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
+				if (now - createdAt > MAX_INCOMING_CALL_AGE_MS) {
+					handledCallIds.add(callId);
+					endCallSignal(callId, "missed", true);
+					continue;
+				}
 				handledCallIds.add(callId);
-				endCallSignal(callId, "missed", true);
-				continue;
+				const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
+				const caller = knownPeer ? {
+					...knownPeer,
+					name: knownPeer.name || data.callerName || "SUR User",
+					avatar: knownPeer.avatar || data.callerAvatar || "",
+					phone: knownPeer.phone || data.callerPhone || ""
+				} : {
+					id: data.callerId,
+					name: data.callerName || "SUR User",
+					phone: data.callerPhone || "",
+					countryCode: "",
+					avatar: data.callerAvatar || "",
+					status: "Available on SUR",
+					preferredLanguage: "en",
+					online: true,
+					createdAt,
+					lastSeenAt: now
+				};
+				onIncomingCall({
+					callId,
+					callType: data.callType === "video" ? "video" : "audio",
+					caller,
+					createdAt
+				});
 			}
-			handledCallIds.add(callId);
-			const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
-			const caller = knownPeer ? {
-				...knownPeer,
-				name: knownPeer.name || data.callerName || "SUR User",
-				avatar: knownPeer.avatar || data.callerAvatar || "",
-				phone: knownPeer.phone || data.callerPhone || ""
-			} : {
-				id: data.callerId,
-				name: data.callerName || "SUR User",
-				phone: data.callerPhone || "",
-				countryCode: "",
-				avatar: data.callerAvatar || "",
-				status: "Available on SUR",
-				preferredLanguage: "en",
-				online: true,
-				createdAt,
-				lastSeenAt: now
-			};
-			onIncomingCall({
-				callId,
-				callType: data.callType === "video" ? "video" : "audio",
-				caller,
-				createdAt
-			});
-		}
-	}, (err) => {
-		console.warn("Incoming call listener error:", err?.message || err);
-	});
+		}, (err) => {
+			console.warn("Incoming call listener error:", err?.message || err);
+			if (disposed || !firebaseAuth.currentUser) return;
+			if (retryTimer) clearTimeout(retryTimer);
+			const delay = retryDelayMs;
+			retryDelayMs = Math.min(15e3, retryDelayMs * 2);
+			retryTimer = setTimeout(() => {
+				retryTimer = null;
+				if (!disposed) attach();
+			}, delay);
+		});
+	};
+	attach();
+	const handleOnline = () => {
+		if (!disposed && !activeUnsub) attach();
+	};
+	if (typeof window !== "undefined") window.addEventListener("online", handleOnline);
+	return () => {
+		disposed = true;
+		if (retryTimer) clearTimeout(retryTimer);
+		if (typeof window !== "undefined") window.removeEventListener("online", handleOnline);
+		activeUnsub?.();
+		activeUnsub = null;
+	};
 }
 /**
 * Manages a single 1-to-1 Peer-to-Peer WebRTC call backed by Firebase Firestore signaling.
@@ -66712,8 +67007,12 @@ var SurWebRtcCallSession = class {
 			createdAt: now,
 			updatedAt: now
 		};
+		if (isBrowserOffline()) {
+			this.callbacks.onConnectionStateChange?.("failed");
+			throw new Error("No internet connection. Please connect and try calling again.");
+		}
 		const callRef = doc(firebaseDb, "calls", this.callId);
-		await setDoc(callRef, callDoc);
+		await withNetworkTimeout(setDoc(callRef, callDoc), 15e3, "Call setup");
 		this.subscribeRemoteCandidates();
 		let answerHandled = false;
 		this.unsubCallDoc = onSnapshot(callRef, async (snap) => {
@@ -66768,8 +67067,12 @@ var SurWebRtcCallSession = class {
 	* creates SDP answer, updates `/calls/{callId}`, and exchanges ICE candidates.
 	*/
 	async acceptIncomingCall(localStream) {
+		if (isBrowserOffline()) {
+			this.callbacks.onConnectionStateChange?.("failed");
+			throw new Error("No internet connection.");
+		}
 		const callRef = doc(firebaseDb, "calls", this.callId);
-		const snap = await getDoc(callRef);
+		const snap = await withNetworkTimeout(getDoc(callRef), 12e3, "Call answer");
 		if (!snap.exists()) {
 			this.notifyRemoteEndedOnce("ended");
 			return;
@@ -67346,13 +67649,13 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CqF9cco4.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-C8D1y11X.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-CJOqPqN4.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
-var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-qSDySzoo.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,8,6]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-C1dau3xr.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-pCKYN8oX.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BODLJzLE.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-DSeNIZyR.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-DpN7mIJW.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-Buuyig8c.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
+var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-Dkegdqug.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,9,6]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-C9hzMs-p.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-BzQU1OP3.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BWuBDq9G.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -67698,15 +68001,56 @@ function App() {
 		const token = sessionToken;
 		const uid = sessionUserId;
 		loadContacts(token);
-		const handleOnline = () => {
+		dbService.updateMyPresence(token, true);
+		const syncOnReconnect = () => {
+			dbService.updateMyPresence(token, true);
 			flushPendingMessages(token);
 			loadContacts(token);
+			const openPeer = activePeerIdRef.current;
+			if (openPeer) loadMessagesForPeer(token, openPeer);
 		};
+		const handleOnline = () => {
+			syncOnReconnect();
+		};
+		const handleOffline = () => {
+			dbService.updateMyPresence(token, false);
+		};
+		const handleVisibilityPresence = () => {
+			if (document.visibilityState === "visible") dbService.updateMyPresence(token, true);
+			else dbService.updateMyPresence(token, false);
+		};
+		const handlePageHide = () => {
+			dbService.updateMyPresence(token, false);
+		};
+		const presenceHeartbeat = setInterval(() => {
+			if (document.visibilityState === "visible" && (typeof navigator === "undefined" || navigator.onLine !== false)) dbService.updateMyPresence(token, true);
+		}, 45e3);
+		const stalePresenceSweep = setInterval(() => {
+			const now = Date.now();
+			setContacts((prev) => {
+				let changed = false;
+				const next = prev.map((c) => {
+					if (c.isGroup || !c.user.online) return c;
+					if (isUserEffectivelyOnline(c.user, now)) return c;
+					changed = true;
+					return {
+						...c,
+						user: {
+							...c.user,
+							online: false
+						}
+					};
+				});
+				return changed ? next : prev;
+			});
+		}, 3e4);
 		window.addEventListener("online", handleOnline);
+		window.addEventListener("offline", handleOffline);
+		window.addEventListener("pagehide", handlePageHide);
+		document.addEventListener("visibilitychange", handleVisibilityPresence);
 		const disconnect = dbService.connectRealtime(token, {
 			onReconnect: () => {
-				flushPendingMessages(token);
-				loadContacts(token);
+				syncOnReconnect();
 			},
 			onNewMessage: (msg) => {
 				const peerId = msg.isGroup ? msg.receiverId : msg.senderId === uid ? msg.receiverId : msg.senderId;
@@ -67812,15 +68156,39 @@ function App() {
 			}
 		});
 		return () => {
+			clearInterval(presenceHeartbeat);
+			clearInterval(stalePresenceSweep);
 			window.removeEventListener("online", handleOnline);
+			window.removeEventListener("offline", handleOffline);
+			window.removeEventListener("pagehide", handlePageHide);
+			document.removeEventListener("visibilitychange", handleVisibilityPresence);
+			dbService.updateMyPresence(token, false);
 			disconnect();
 		};
 	}, [
 		sessionUserId,
 		sessionToken,
 		loadContacts,
+		loadMessagesForPeer,
 		flushPendingMessages,
 		triggerMessageAlert
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!sessionUserId || !sessionToken || sessionToken.startsWith("local_tok_") || !activePeerId || activePeerId.startsWith("grp_") || activePeerId.startsWith("usr_")) return;
+		return dbService.watchUserPresence(activePeerId, ({ userId, online, lastSeenAt }) => {
+			setContacts((prev) => prev.map((c) => c.user.id === userId ? {
+				...c,
+				user: {
+					...c.user,
+					online,
+					lastSeenAt
+				}
+			} : c));
+		});
+	}, [
+		sessionUserId,
+		sessionToken,
+		activePeerId
 	]);
 	(0, import_react.useEffect)(() => {
 		if (!sessionUserId || !sessionToken || sessionToken.startsWith("local_tok_")) return;
@@ -68544,4 +68912,4 @@ var ErrorBoundary = class extends import_react.Component {
 };
 // src/main.tsx
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { MESSAGE_TONE_IDS as $, stopLocalSpeechPlayback as A, Mic as At, Avatar as B, Delete as Bt, BLOCKED_USERS_CHANGED_EVENT as C, Trash2 as Ct, rememberVoiceTranscript as D, Pin as Dt, getRememberedVoiceTranscript as E, Plus as Et, isValidAppLockPin as F, Image$1 as Ft, authService as G, BellOff as Gt, useBackHandler as H, Check as Ht, isValidPattern as I, Globe as It, getGroupPhoto as J, require_react as Jt, GROUP_PHOTO_CHANGED_EVENT as K, ArrowLeft as Kt, normalizePatternSequence as L, FileText as Lt, PatternLockGrid as M, MapPin as Mt, clearLocalAppLock as N, Lock as Nt, speakTranslatedVoiceLocally as O, Phone as Ot, hashAppLockSecret as P, KeyRound as Pt, firebaseAuth as Q, saveLocalAppLock as R, Eye as Rt, subscribeNetworkQuality as S, UserCheck as St, estimateSpeechDurationSec as T, Search as Tt, CountryPickerModal as U, Camera as Ut, setNativeSecureScreen as V, ChevronDown as Vt, require_jsx_runtime as W, Bell as Wt, floral_blossom_bg_1796906072221_default as X, __toESM as Xt, floral_botanical_bg_1796906071837_default as Y, __commonJSMin as Yt, isStandaloneNative as Z, buildAdaptiveVideoConstraints as _, formatPhoneE164 as _t, hasDownloadedMediaOnDevice as a, getCustomToneMeta as at, getAdaptiveVoiceBitrate as b, Video as bt, shouldAutoDownloadMedia as c, getCurrentDeviceInfo as ct, getCustomWallpaperMeta as d, isSessionOnline as dt, RINGTONE_IDS as et, getCustomWallpaperUrl as f, LANGUAGE_LABELS as ft, acquireCleanVoiceRecordingStream as g, COUNTRY_CODES as gt, SurWebRtcCallSession as h, getLocaleForLanguage as ht, clearSurCache as i, triggerVibration as it, supportsNativeAudioSourceTranscription as j, MessageSquare as jt, startLiveSpeechCapture as k, PhoneMissed as kt, CUSTOM_WALLPAPER_EVENT as l, getDeviceSessionId as lt, saveCustomWallpaper as m, TRANSLATIONS as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, playRingtonePreview as nt, markMediaDownloadedOnDevice as o, preloadCustomTones as ot, getCustomWallpaperUrlSync as p, SUPPORTED_LANGUAGES as pt, compressGroupPhotoFile as q, createLucideIcon as qt, calculateRealCacheBytes as r, startCallRingback as rt, sessionMediaCache as s, saveCustomTone as st, isQuietHoursActive as t, playMessageSound as tt, clearAllPeerCustomWallpapers as u, initDeviceSessionIdentity as ut, buildCleanAudioConstraints as v, isValidE164 as vt, dbService as w, ShieldCheck as wt, isWeakNetworkConnection as x, Users as xt, enhanceVoiceStreamClarity as y, X$1 as yt, verifyAppLockSecret as z, EyeOff as zt };
+export { playMessageSound as $, PatternLockGrid as A, MapPin as At, useBackHandler as B, Check as Bt, estimateSpeechDurationSec as C, Search as Ct, startLiveSpeechCapture as D, PhoneMissed as Dt, speakTranslatedVoiceLocally as E, Phone as Et, normalizePatternSequence as F, FileText as Ft, compressGroupPhotoFile as G, createLucideIcon as Gt, require_jsx_runtime as H, Bell as Ht, saveLocalAppLock as I, Eye as It, floral_blossom_bg_1796906072221_default as J, __toESM as Jt, getGroupPhoto as K, require_react as Kt, verifyAppLockSecret as L, EyeOff as Lt, hashAppLockSecret as M, KeyRound as Mt, isValidAppLockPin as N, Image$1 as Nt, stopLocalSpeechPlayback as O, Mic as Ot, isValidPattern as P, Globe as Pt, RINGTONE_IDS as Q, Avatar as R, Delete as Rt, dbService as S, ShieldCheck as St, rememberVoiceTranscript as T, Pin as Tt, authService as U, BellOff as Ut, CountryPickerModal as V, Camera as Vt, GROUP_PHOTO_CHANGED_EVENT as W, ArrowLeft as Wt, firebaseAuth as X, isStandaloneNative as Y, MESSAGE_TONE_IDS as Z, buildAdaptiveVideoConstraints as _, X$1 as _t, hasDownloadedMediaOnDevice as a, saveCustomTone as at, subscribeNetworkQuality as b, UserCheck as bt, shouldAutoDownloadMedia as c, initDeviceSessionIdentity as ct, getCustomWallpaperMeta as d, SUPPORTED_LANGUAGES as dt, playRingtonePreview as et, getCustomWallpaperUrl as f, TRANSLATIONS as ft, acquireCleanVoiceRecordingStream as g, isValidE164 as gt, SurWebRtcCallSession as h, formatPhoneE164 as ht, clearSurCache as i, preloadCustomTones as it, clearLocalAppLock as j, Lock as jt, supportsNativeAudioSourceTranscription as k, MessageSquare as kt, CUSTOM_WALLPAPER_EVENT as l, isSessionOnline as lt, saveCustomWallpaper as m, COUNTRY_CODES as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, triggerVibration as nt, markMediaDownloadedOnDevice as o, getCurrentDeviceInfo as ot, getCustomWallpaperUrlSync as p, getLocaleForLanguage as pt, floral_botanical_bg_1796906071837_default as q, __commonJSMin as qt, calculateRealCacheBytes as r, getCustomToneMeta as rt, sessionMediaCache as s, getDeviceSessionId as st, isQuietHoursActive as t, startCallRingback as tt, clearAllPeerCustomWallpapers as u, LANGUAGE_LABELS as ut, buildCallAudioConstraints as v, Video as vt, getRememberedVoiceTranscript as w, Plus as wt, BLOCKED_USERS_CHANGED_EVENT as x, Trash2 as xt, getAdaptiveVoiceBitrate as y, Users as yt, setNativeSecureScreen as z, ChevronDown as zt };

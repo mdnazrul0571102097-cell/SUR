@@ -45,13 +45,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (SurBackPlugin.isCallActive() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (SurBackPlugin.isVideoCallActive() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
                 PictureInPictureParams params = new PictureInPictureParams.Builder()
                     .setAspectRatio(new Rational(9, 16))
                     .build();
                 enterPictureInPictureMode(params);
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 // Device or OS policy disallowed PiP; in-app floating PiP still remains active
             }
         }

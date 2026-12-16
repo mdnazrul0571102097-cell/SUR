@@ -129,12 +129,28 @@ public class SurSpeechPlugin extends Plugin {
                     ? v.getLocale().getCountry().toLowerCase(Locale.US)
                     : "";
                 if (!targetCountry.isEmpty() && targetCountry.equals(vCountry)) {
-                    score += 15;
+                    score += 22;
+                } else if ("bn".equals(targetLang) && ("bd".equals(vCountry) || "in".equals(vCountry))) {
+                    score += 18;
+                } else if ("en".equals(targetLang) && ("in".equals(vCountry) || "bd".equals(vCountry))) {
+                    score += 14;
                 }
-                if (!v.isNetworkConnectionRequired()) {
-                    score += 20;
+
+                // Strongly prefer Neural / High-Quality voices so speech sounds genuinely human, not robotic
+                int q = v.getQuality();
+                if (q >= Voice.QUALITY_VERY_HIGH) {
+                    score += 60;
+                } else if (q >= Voice.QUALITY_HIGH) {
+                    score += 42;
+                } else if (q >= Voice.QUALITY_NORMAL) {
+                    score += 16;
                 }
-                score += Math.min(v.getQuality() / 100, 5);
+                if (nameLower.contains("network") || nameLower.contains("neural") || nameLower.contains("natural") || nameLower.contains("wavenet")) {
+                    score += 24;
+                } else if (!v.isNetworkConnectionRequired()) {
+                    // Mild tie-breaker for offline availability when quality is equal
+                    score += 6;
+                }
 
                 if (score > bestScore) {
                     bestScore = score;
@@ -233,11 +249,12 @@ public class SurSpeechPlugin extends Plugin {
                     boolean matchedGender = selectBestGenderedVoice(engine, targetLocale, wantMale);
                     matchedGenderRef.set(matchedGender);
 
-                    engine.setSpeechRate(wantMale ? 0.96f : 0.98f);
+                    // Keep speech speed and pitch completely natural & lively (avoid robotic pitch distortion)
+                    engine.setSpeechRate(wantMale ? 1.00f : 1.02f);
                     if (wantMale) {
-                        engine.setPitch(matchedGender ? 0.92f : 0.74f);
+                        engine.setPitch(matchedGender ? 1.00f : 0.88f);
                     } else {
-                        engine.setPitch(matchedGender ? 1.04f : 1.08f);
+                        engine.setPitch(matchedGender ? 1.00f : 1.03f);
                     }
 
                     final String utteranceId = "sur_utt_" + UUID.randomUUID().toString();

@@ -8,6 +8,8 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   Contact2,
@@ -472,8 +474,12 @@ export function ChatRoom({
     msg: Message;
     src: string;
     kind: "image" | "video";
+    albumItems?: Message[];
+    albumIndex?: number;
+    loading?: boolean;
   } | null>(null);
   const [lightboxMenuOpen, setLightboxMenuOpen] = useState(false);
+  const lightboxTouchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const [replyTo, setReplyTo] = useState<ReplyPreview | null>(null);
   const [contextMenuMsg, setContextMenuMsg] = useState<Message | null>(null);
@@ -577,6 +583,62 @@ export function ChatRoom({
     }
     return visibleMessages.slice(visibleMessages.length - messageRenderCount);
   }, [visibleMessages, messageRenderCount, searchOpen]);
+
+  type ChatDisplayEntry =
+    | { kind: "single"; msg: Message }
+    | { kind: "album"; id: string; senderId: string; msgs: Message[] };
+
+  const displayEntries = useMemo<ChatDisplayEntry[]>(() => {
+    const out: ChatDisplayEntry[] = [];
+    const isAlbumEligible = (m: Message) =>
+      (m.type === "image" || m.type === "video") &&
+      !m.viewOnce &&
+      !m.mediaExpired &&
+      !expiredMediaIds[m.id];
+
+    let i = 0;
+    while (i < renderedMessages.length) {
+      const first = renderedMessages[i];
+      if (!isAlbumEligible(first)) {
+        out.push({ kind: "single", msg: first });
+        i += 1;
+        continue;
+      }
+
+      const group: Message[] = [first];
+      let j = i + 1;
+      while (j < renderedMessages.length && group.length < 30) {
+        const prev = group[group.length - 1];
+        const next = renderedMessages[j];
+        if (
+          isAlbumEligible(next) &&
+          next.senderId === first.senderId &&
+          Boolean(next.isPrivate) === Boolean(first.isPrivate) &&
+          !next.replyTo &&
+          !(next.text && next.text.trim().length > 0) &&
+          Math.abs(next.createdAt - prev.createdAt) <= 30_000
+        ) {
+          group.push(next);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+
+      if (group.length >= 2) {
+        out.push({
+          kind: "album",
+          id: first.id,
+          senderId: first.senderId,
+          msgs: group,
+        });
+      } else {
+        out.push({ kind: "single", msg: first });
+      }
+      i = j;
+    }
+    return out;
+  }, [renderedMessages, expiredMediaIds]);
 
   const composingTextRef = useRef("");
   const isComposingRef = useRef(false);
@@ -1422,15 +1484,97 @@ export function ChatRoom({
     }, 2200);
   };
 
+  const createTinyReplyThumbnail = async (
+    dataUrl: string,
+    kind: "image" | "video"
+  ): Promise<string> => {
+    if (!dataUrl || typeof document === "undefined") return "";
+    try {
+      const size = 96;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return "";
+
+      if (kind === "image") {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image();
+          el.crossOrigin = "anonymous";
+          el.onload = () => resolve(el);
+          el.onerror = () => reject(new Error("img"));
+          el.src = dataUrl;
+        });
+        const sw = img.naturalWidth || img.width || size;
+        const sh = img.naturalHeight || img.height || size;
+        const side = Math.min(sw, sh);
+        const sx = (sw - side) / 2;
+        const sy = (sh - side) / 2;
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+      } else {
+        const vid = await new Promise<HTMLVideoElement>((resolve, reject) => {
+          const el = document.createElement("video");
+          el.muted = true;
+          el.playsInline = true;
+          el.preload = "metadata";
+          const timer = window.setTimeout(() => reject(new Error("timeout")), 1200);
+          el.onloadeddata = () => {
+            window.clearTimeout(timer);
+            resolve(el);
+          };
+          el.onerror = () => {
+            window.clearTimeout(timer);
+            reject(new Error("vid"));
+          };
+          el.src = dataUrl;
+        });
+        const sw = vid.videoWidth || size;
+        const sh = vid.videoHeight || size;
+        const side = Math.min(sw, sh);
+        const sx = (sw - side) / 2;
+        const sy = (sh - side) / 2;
+        ctx.drawImage(vid, sx, sy, side, side, 0, 0, size, size);
+      }
+
+      const out = canvas.toDataURL("image/jpeg", 0.6);
+      return out.length <= 18_000 ? out : "";
+    } catch {
+      return "";
+    }
+  };
+
   const buildReplySnippet = (m: Message): string => {
     if (m.type === "text") return m.text.slice(0, 90);
     if (m.type === "voice") return m.text || t.chatRoom.voiceMessage;
-    if (m.type === "image") return m.fileName || t.chatRoom.photoLabel;
-    if (m.type === "video") return m.fileName || t.chatRoom.videoLabel;
+    if (m.type === "image") {
+      return m.text?.trim() ? m.text.trim().slice(0, 80) : t.chatRoom.photoLabel;
+    }
+    if (m.type === "video") {
+      return m.text?.trim() ? m.text.trim().slice(0, 80) : t.chatRoom.videoLabel;
+    }
     if (m.type === "file") return m.fileName || t.chatRoom.documentLabel;
     if (m.type === "location") return m.location?.label || t.chatRoom.sharedLocationLabel;
     if (m.type === "contact") return m.sharedContact?.name || t.chatRoom.contactLabel;
     return m.text || "";
+  };
+
+  const resolveReplyThumb = (reply?: ReplyPreview | null): string => {
+    if (!reply) return "";
+    if (reply.thumbDataUrl) return reply.thumbDataUrl;
+    if (reply.type !== "image" && reply.type !== "video") return "";
+    const orig = messages.find((item) => item.id === reply.id);
+    if (!orig || orig.viewOnce || orig.mediaExpired || expiredMediaIds[orig.id]) return "";
+    if (orig.type === "image") {
+      return getMediaDataUrl(orig);
+    }
+    return "";
+  };
+
+  const scrollToMessageById = (targetId: string) => {
+    const node = messageNodeRefs.current[targetId];
+    if (node) {
+      node.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
   };
 
   const triggerStartReply = (m: Message) => {
@@ -1438,13 +1582,32 @@ export function ChatRoom({
       m.senderId === currentUser.id
         ? currentUser.name
         : m.senderName || peer.name;
-    setReplyTo({
+    const baseReply: ReplyPreview = {
       id: m.id,
       senderId: m.senderId,
       senderName,
       type: m.type,
       text: buildReplySnippet(m),
-    });
+    };
+    setReplyTo(baseReply);
+
+    // Attach compact miniature thumbnail for non-viewOnce photo/video replies
+    if ((m.type === "image" || m.type === "video") && !m.viewOnce && !m.mediaExpired) {
+      void (async () => {
+        try {
+          const src = getMediaDataUrl(m) || (await ensureMediaDataUrl(m));
+          if (!src) return;
+          const thumb = await createTinyReplyThumbnail(src, m.type === "video" ? "video" : "image");
+          if (!thumb) return;
+          setReplyTo((curr) =>
+            curr && curr.id === m.id ? { ...curr, thumbDataUrl: thumb } : curr
+          );
+        } catch {
+          // Ignore thumbnail errors
+        }
+      })();
+    }
+
     if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
       try {
         navigator.vibrate(25);
@@ -1453,6 +1616,41 @@ export function ChatRoom({
       }
     }
     setTimeout(() => textareaRef.current?.focus(), 40);
+  };
+
+  const openAlbumLightbox = async (items: Message[], startIdx: number) => {
+    if (!items.length) return;
+    const safeIdx = Math.max(0, Math.min(items.length - 1, startIdx));
+    const target = items[safeIdx];
+    const kind: "image" | "video" = target.type === "video" ? "video" : "image";
+    const cachedSrc = getMediaDataUrl(target);
+    setLightboxMenuOpen(false);
+    setLightboxMedia({
+      msg: target,
+      src: cachedSrc,
+      kind,
+      albumItems: items,
+      albumIndex: safeIdx,
+      loading: !cachedSrc,
+    });
+    if (!cachedSrc) {
+      const loaded = await ensureMediaDataUrl(target);
+      setLightboxMedia((curr) => {
+        if (!curr || curr.msg.id !== target.id) return curr;
+        return {
+          ...curr,
+          src: loaded || "",
+          loading: false,
+        };
+      });
+    }
+  };
+
+  const navigateAlbumLightbox = (nextIdx: number) => {
+    if (!lightboxMedia?.albumItems || lightboxMedia.albumItems.length <= 1) return;
+    const items = lightboxMedia.albumItems;
+    if (nextIdx < 0 || nextIdx >= items.length) return;
+    void openAlbumLightbox(items, nextIdx);
   };
 
   const getMediaDataUrl = (m: Message): string => {
@@ -1752,8 +1950,14 @@ export function ChatRoom({
   const handleDeleteSingleMessage = async (m: Message) => {
     setContextMenuMsg(null);
     if (lightboxMedia?.msg.id === m.id) {
-      setLightboxMedia(null);
       setLightboxMenuOpen(false);
+      const remaining = (lightboxMedia.albumItems || []).filter((it) => it.id !== m.id);
+      if (remaining.length > 0) {
+        const nextIdx = Math.min(lightboxMedia.albumIndex ?? 0, remaining.length - 1);
+        void openAlbumLightbox(remaining, nextIdx);
+      } else {
+        setLightboxMedia(null);
+      }
     }
     setMessageReactions((prev) => {
       if (!prev[m.id]) return prev;
@@ -3916,7 +4120,240 @@ export function ChatRoom({
         }}
         className="relative z-10 flex-1 overflow-y-auto overflow-x-hidden sur-scroll px-3 sm:px-5 pt-4 pb-2 space-y-3"
       >
-        {renderedMessages.map((msg) => {
+        {displayEntries.map((entry) => {
+          if (entry.kind === "album") {
+            const albumMsgs = entry.msgs;
+            const firstMsg = albumMsgs[0];
+            const lastMsg = albumMsgs[albumMsgs.length - 1];
+            const isMine = firstMsg.senderId === currentUser.id;
+            const visibleTiles = albumMsgs.slice(0, 4);
+            const extraCount = albumMsgs.length - 4;
+            const albumCaption = firstMsg.text?.trim() || "";
+            const albumReplyThumb = resolveReplyThumb(firstMsg.replyTo);
+            const currentSwipeDx = swipeState?.id === firstMsg.id ? swipeState.dx : 0;
+
+            return (
+              <div
+                key={`album_${entry.id}`}
+                ref={(el) => {
+                  for (const item of albumMsgs) {
+                    messageNodeRefs.current[item.id] = el;
+                  }
+                }}
+                onPointerDown={(e) => handleRowPointerDown(e, firstMsg)}
+                onPointerMove={handleRowPointerMove}
+                onPointerUp={handleRowPointerUp}
+                onPointerCancel={handleRowPointerUp}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setContextMenuMsg(firstMsg);
+                }}
+                style={{ touchAction: "pan-y" }}
+                className="relative select-none"
+              >
+                {currentSwipeDx > 8 && (
+                  <div
+                    className="absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-sm pointer-events-none"
+                    style={{ opacity: Math.min(1, currentSwipeDx / 44) }}
+                  >
+                    <CornerUpLeft className="w-4 h-4" />
+                  </div>
+                )}
+
+                <div
+                  style={{
+                    transform: currentSwipeDx > 0 ? `translateX(${currentSwipeDx}px)` : undefined,
+                    transition: currentSwipeDx > 0 ? "none" : "transform 160ms ease-out",
+                  }}
+                  className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
+                >
+                  <div
+                    className={`w-[266px] sm:w-[292px] rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.08)] ${
+                      isPrivacyChat
+                        ? isMine
+                          ? "bg-[#1F2C3D] text-slate-100 rounded-br-md border border-sky-500/20"
+                          : "bg-[#242B38] text-slate-100 rounded-bl-md border border-slate-700/80"
+                        : isMine
+                          ? "bg-[#DCEBFF] text-slate-900 rounded-br-md"
+                          : "bg-white text-slate-900 rounded-bl-md border border-slate-200/70"
+                    }`}
+                  >
+                    {(firstMsg.forwarded || (isGroup && !isMine && firstMsg.senderName) || firstMsg.replyTo) && (
+                      <div className="px-2.5 pt-2 pb-1.5 space-y-1">
+                        {firstMsg.forwarded && (
+                          <div className={`flex items-center gap-1 text-[11px] font-medium ${isPrivacyChat ? "text-slate-300" : "text-slate-500"}`}>
+                            <Forward className={`w-3 h-3 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}`} />
+                            <span>{t.chatRoom.forwardedLabel}</span>
+                          </div>
+                        )}
+                        {isGroup && !isMine && firstMsg.senderName && (
+                          <div className={`text-[11px] font-bold truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
+                            {firstMsg.senderName}
+                          </div>
+                        )}
+                        {firstMsg.replyTo && (
+                          <button
+                            type="button"
+                            onClick={() => scrollToMessageById(firstMsg.replyTo!.id)}
+                            className={`w-full text-start rounded-lg border-s-3 px-2 py-1 text-xs flex items-center justify-between gap-2 ${
+                              isPrivacyChat
+                                ? "bg-[#181D27]/85 border-sky-400"
+                                : isMine
+                                  ? "bg-white/65 border-[#167BE0]"
+                                  : "bg-slate-100/80 border-[#167BE0]"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className={`font-semibold text-[11px] truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
+                                {firstMsg.replyTo.senderName}
+                              </div>
+                              <div className={`text-[11.5px] truncate flex items-center gap-1 ${isPrivacyChat ? "text-slate-200" : "text-slate-700"}`}>
+                                {firstMsg.replyTo.type === "image" && <ImageIcon className="w-3 h-3 shrink-0 opacity-75" />}
+                                {firstMsg.replyTo.type === "video" && <Video className="w-3 h-3 shrink-0 opacity-75" />}
+                                <span className="truncate">{firstMsg.replyTo.text}</span>
+                              </div>
+                            </div>
+                            {albumReplyThumb ? (
+                              <img
+                                src={albumReplyThumb}
+                                alt={t.chatRoom.photoLabel}
+                                className="w-10 h-10 rounded-lg object-cover shrink-0 bg-slate-200"
+                              />
+                            ) : firstMsg.replyTo.type === "video" ? (
+                              <span className="w-10 h-10 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0">
+                                <Play className="w-4 h-4 fill-current" />
+                              </span>
+                            ) : null}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Collage Photo/Video Grid */}
+                    <div className="relative p-1">
+                      <div className="grid grid-cols-2 gap-1 rounded-xl overflow-hidden">
+                        {visibleTiles.map((tileMsg, tileIdx) => {
+                          const tileSrc = getMediaDataUrl(tileMsg);
+                          const isTileLoading = Boolean(downloadingMediaIds[tileMsg.id]);
+                          const isLastWithMore = tileIdx === 3 && extraCount > 0;
+                          const spanTwo = visibleTiles.length === 3 && tileIdx === 0;
+                          const tileHeightClass =
+                            visibleTiles.length === 2
+                              ? "h-[168px]"
+                              : spanTwo
+                                ? "col-span-2 h-[148px]"
+                                : "h-[126px]";
+
+                          return (
+                            <button
+                              key={tileMsg.id}
+                              type="button"
+                              onClick={() => void openAlbumLightbox(albumMsgs, tileIdx)}
+                              className={`relative w-full ${tileHeightClass} overflow-hidden bg-slate-900/15 group focus:outline-none`}
+                            >
+                              {tileSrc ? (
+                                tileMsg.type === "video" ? (
+                                  <>
+                                    <video
+                                      src={tileSrc}
+                                      muted
+                                      playsInline
+                                      preload="metadata"
+                                      className="w-full h-full object-cover"
+                                    />
+                                    {!isLastWithMore && (
+                                      <span className="absolute inset-0 flex items-center justify-center bg-black/20">
+                                        <span className="w-9 h-9 rounded-full bg-black/55 text-white flex items-center justify-center">
+                                          <Play className="w-4 h-4 fill-current ms-0.5" />
+                                        </span>
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  <img
+                                    src={tileSrc}
+                                    alt={tileMsg.fileName || t.chatRoom.photoLabel}
+                                    className="w-full h-full object-cover group-active:scale-[0.98] transition-transform"
+                                  />
+                                )
+                              ) : (
+                                <span className="w-full h-full flex flex-col items-center justify-center gap-1 bg-slate-800/75 text-white text-[11px]">
+                                  {isTileLoading ? (
+                                    <Loader2 className="w-5 h-5 animate-spin" />
+                                  ) : tileMsg.type === "video" ? (
+                                    <Video className="w-5 h-5" />
+                                  ) : (
+                                    <ImageIcon className="w-5 h-5" />
+                                  )}
+                                </span>
+                              )}
+
+                              {isLastWithMore && (
+                                <span className="absolute inset-0 bg-black/55 backdrop-blur-[1px] flex items-center justify-center text-white text-xl font-bold tracking-tight">
+                                  +{extraCount}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Album Count Badge */}
+                      <div className="pointer-events-none absolute top-2.5 start-2.5 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-xs text-white text-[10.5px] font-semibold inline-flex items-center gap-1 tabular-nums">
+                        <Images className="w-3 h-3" />
+                        <span>{albumMsgs.length}</span>
+                      </div>
+
+                      {/* Overlaid Corner Timestamp when Captionless */}
+                      {!albumCaption && (
+                        <div
+                          className="pointer-events-none absolute bottom-2.5 end-2.5 px-2 py-0.5 rounded-full bg-black/55 text-white text-[10.5px] flex items-center gap-1 tabular-nums"
+                          dir="ltr"
+                        >
+                          <span>{formatTime(lastMsg.createdAt, locale)}</span>
+                          {isMine &&
+                            (lastMsg.pendingSync ? (
+                              <Clock className="w-3 h-3 text-white/80" />
+                            ) : lastMsg.status === "seen" ? (
+                              <CheckCheck className="w-3.5 h-3.5 text-sky-300" />
+                            ) : lastMsg.status === "delivered" ? (
+                              <CheckCheck className="w-3.5 h-3.5 text-white/85" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5 text-white/85" />
+                            ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Caption + Footer when Album Has a Caption */}
+                    {albumCaption && (
+                      <div className="px-3 pt-1 pb-2">
+                        <p className={`text-[14px] leading-relaxed whitespace-pre-wrap break-words ${isPrivacyChat ? "text-slate-100" : "text-slate-900"}`}>
+                          {albumCaption}
+                        </p>
+                        <div className="flex items-center justify-end gap-1 mt-1 text-[11px] tabular-nums opacity-75" dir="ltr">
+                          <span>{formatTime(lastMsg.createdAt, locale)}</span>
+                          {isMine &&
+                            (lastMsg.pendingSync ? (
+                              <Clock className="w-3 h-3" />
+                            ) : lastMsg.status === "seen" ? (
+                              <CheckCheck className={`w-3.5 h-3.5 ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`} />
+                            ) : lastMsg.status === "delivered" ? (
+                              <CheckCheck className="w-3.5 h-3.5" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {renderMessageReactions(firstMsg, isMine)}
+                </div>
+              </div>
+            );
+          }
+
+          const msg = entry.msg;
           const isMine = msg.senderId === currentUser.id;
           const isSearchHighlighted =
             searchOpen &&
@@ -4030,22 +4467,42 @@ export function ChatRoom({
                           <span>{t.chatRoom.forwardedLabel}</span>
                         </span>
                       )}
-                      {msg.replyTo && (
-                        <div
-                          className={`rounded-xl border-s-3 px-2.5 py-1 text-[11px] shadow-xs ${
-                            isPrivacyChat
-                              ? "bg-[#242B38] border-sky-400 text-slate-200"
-                              : "bg-white/90 border-[#167BE0] text-slate-700"
-                          }`}
-                        >
-                          <span className={`font-semibold block ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
-                            {msg.replyTo.senderName}
-                          </span>
-                          <span className="truncate block max-w-[200px]">
-                            {msg.replyTo.text}
-                          </span>
-                        </div>
-                      )}
+                      {msg.replyTo && (() => {
+                        const voiceReplyThumb = resolveReplyThumb(msg.replyTo);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => scrollToMessageById(msg.replyTo!.id)}
+                            className={`text-start rounded-xl border-s-3 px-2.5 py-1 text-[11px] shadow-xs flex items-center justify-between gap-2 ${
+                              isPrivacyChat
+                                ? "bg-[#242B38] border-sky-400 text-slate-200"
+                                : "bg-white/90 border-[#167BE0] text-slate-700"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <span className={`font-semibold block truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`}>
+                                {msg.replyTo.senderName}
+                              </span>
+                              <span className="truncate flex items-center gap-1 max-w-[180px]">
+                                {msg.replyTo.type === "image" && <ImageIcon className="w-3 h-3 shrink-0 opacity-75" />}
+                                {msg.replyTo.type === "video" && <Video className="w-3 h-3 shrink-0 opacity-75" />}
+                                <span className="truncate">{msg.replyTo.text}</span>
+                              </span>
+                            </div>
+                            {voiceReplyThumb ? (
+                              <img
+                                src={voiceReplyThumb}
+                                alt={t.chatRoom.photoLabel}
+                                className="w-9 h-9 rounded-lg object-cover shrink-0 bg-slate-200"
+                              />
+                            ) : msg.replyTo.type === "video" ? (
+                              <span className="w-9 h-9 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0">
+                                <Play className="w-3.5 h-3.5 fill-current" />
+                              </span>
+                            ) : null}
+                          </button>
+                        );
+                      })()}
                     </div>
                   )}
 
@@ -4299,32 +4756,52 @@ export function ChatRoom({
                     </div>
                   )}
 
-                  {msg.replyTo && (
-                    <div
-                      className={`mb-1.5 rounded-lg border-s-3 px-2.5 py-1.5 text-xs ${
-                        isPrivacyChat
-                          ? "bg-[#181D27]/85 border-sky-400"
-                          : isMine
-                            ? "bg-white/65 border-[#167BE0]"
-                            : "bg-slate-100/80 border-[#167BE0]"
-                      }`}
-                    >
-                      <div
-                        className={`font-semibold text-[11px] truncate ${
-                          isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                  {msg.replyTo && (() => {
+                    const bubbleReplyThumb = resolveReplyThumb(msg.replyTo);
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => scrollToMessageById(msg.replyTo!.id)}
+                        className={`w-full text-start mb-1.5 rounded-lg border-s-3 px-2.5 py-1.5 text-xs flex items-center justify-between gap-2 ${
+                          isPrivacyChat
+                            ? "bg-[#181D27]/85 border-sky-400"
+                            : isMine
+                              ? "bg-white/65 border-[#167BE0]"
+                              : "bg-slate-100/80 border-[#167BE0]"
                         }`}
                       >
-                        {msg.replyTo.senderName}
-                      </div>
-                      <div
-                        className={`text-[11.5px] truncate ${
-                          isPrivacyChat ? "text-slate-200" : "text-slate-700"
-                        }`}
-                      >
-                        {msg.replyTo.text}
-                      </div>
-                    </div>
-                  )}
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className={`font-semibold text-[11px] truncate ${
+                              isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                            }`}
+                          >
+                            {msg.replyTo.senderName}
+                          </div>
+                          <div
+                            className={`text-[11.5px] truncate flex items-center gap-1 ${
+                              isPrivacyChat ? "text-slate-200" : "text-slate-700"
+                            }`}
+                          >
+                            {msg.replyTo.type === "image" && <ImageIcon className="w-3 h-3 shrink-0 opacity-75" />}
+                            {msg.replyTo.type === "video" && <Video className="w-3 h-3 shrink-0 opacity-75" />}
+                            <span className="truncate">{msg.replyTo.text}</span>
+                          </div>
+                        </div>
+                        {bubbleReplyThumb ? (
+                          <img
+                            src={bubbleReplyThumb}
+                            alt={t.chatRoom.photoLabel}
+                            className="w-10 h-10 rounded-lg object-cover shrink-0 bg-slate-200"
+                          />
+                        ) : msg.replyTo.type === "video" ? (
+                          <span className="w-10 h-10 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0">
+                            <Play className="w-4 h-4 fill-current" />
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })()}
 
                   {(msg.type === "image" || msg.type === "video") && isViewOnceMsg ? (
                     <button
@@ -4893,48 +5370,64 @@ export function ChatRoom({
             </p>
           )}
 
-          {replyTo && (
-            <div
-              className={`mb-2 px-3 py-2 rounded-2xl shadow-sm border flex items-center justify-between gap-2 ${
-                isPrivacyChat
-                  ? "bg-[#242B38] border-slate-700"
-                  : "bg-white border-blue-100"
-              }`}
-            >
+          {replyTo && (() => {
+            const composerReplyThumb = resolveReplyThumb(replyTo);
+            return (
               <div
-                className={`border-s-3 ps-2.5 min-w-0 ${
-                  isPrivacyChat ? "border-sky-400" : "border-[#167BE0]"
-                }`}
-              >
-                <div
-                  className={`text-[11px] font-bold truncate ${
-                    isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
-                  }`}
-                >
-                  {t.chatRoom.replyingTo} · {replyTo.senderName}
-                </div>
-                <div
-                  className={`text-xs truncate ${
-                    isPrivacyChat ? "text-slate-300" : "text-slate-600"
-                  }`}
-                >
-                  {replyTo.text}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setReplyTo(null)}
-                aria-label={t.chatRoom.cancelReplyAria}
-                className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                className={`mb-2 px-3 py-2 rounded-2xl shadow-sm border flex items-center justify-between gap-2.5 ${
                   isPrivacyChat
-                    ? "hover:bg-slate-700 text-slate-300"
-                    : "hover:bg-slate-100 text-slate-400"
+                    ? "bg-[#242B38] border-slate-700"
+                    : "bg-white border-blue-100"
                 }`}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
+                <div
+                  className={`border-s-3 ps-2.5 min-w-0 flex-1 ${
+                    isPrivacyChat ? "border-sky-400" : "border-[#167BE0]"
+                  }`}
+                >
+                  <div
+                    className={`text-[11px] font-bold truncate ${
+                      isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"
+                    }`}
+                  >
+                    {t.chatRoom.replyingTo} · {replyTo.senderName}
+                  </div>
+                  <div
+                    className={`text-xs truncate flex items-center gap-1 ${
+                      isPrivacyChat ? "text-slate-300" : "text-slate-600"
+                    }`}
+                  >
+                    {replyTo.type === "image" && <ImageIcon className="w-3.5 h-3.5 shrink-0 opacity-75" />}
+                    {replyTo.type === "video" && <Video className="w-3.5 h-3.5 shrink-0 opacity-75" />}
+                    <span className="truncate">{replyTo.text}</span>
+                  </div>
+                </div>
+                {composerReplyThumb ? (
+                  <img
+                    src={composerReplyThumb}
+                    alt={t.chatRoom.photoLabel}
+                    className="w-10 h-10 rounded-lg object-cover shrink-0 bg-slate-200"
+                  />
+                ) : replyTo.type === "video" ? (
+                  <span className="w-10 h-10 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0">
+                    <Play className="w-4 h-4 fill-current" />
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setReplyTo(null)}
+                  aria-label={t.chatRoom.cancelReplyAria}
+                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+                    isPrivacyChat
+                      ? "hover:bg-slate-700 text-slate-300"
+                      : "hover:bg-slate-100 text-slate-400"
+                  }`}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            );
+          })()}
 
           {/* Outbound Text Language Selector Menu */}
           {sendMenuOpen && outboundTranslateEnabled && !recording && !pendingVoice && (
@@ -7474,168 +7967,287 @@ export function ChatRoom({
         </div>
       )}
 
-      {/* Fullscreen Photo & Video Viewer with Top-Right 3-Dot Menu (Download | Share | Forward | Delete) */}
-      {lightboxMedia && (
-        <div
-          className="fixed inset-0 z-50 bg-black/95 flex flex-col"
-          onClick={() => {
-            setLightboxMenuOpen(false);
-            setLightboxMedia(null);
-          }}
-        >
-          <header
-            className="relative h-14 px-3 flex items-center justify-between text-white shrink-0 pt-safe"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setLightboxMenuOpen(false);
-                setLightboxMedia(null);
-              }}
-              aria-label={t.profilePage.sections.closeLabel}
-              className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
-            >
-              <X className="w-5 h-5" />
-            </button>
+      {/* Fullscreen Photo & Video Viewer (supports Multi-Photo/Video Album Swipe + Filmstrip + 3-Dot Menu) */}
+      {lightboxMedia && (() => {
+        const albumItems = lightboxMedia.albumItems || [];
+        const isAlbum = albumItems.length > 1;
+        const albumIdx = lightboxMedia.albumIndex ?? 0;
 
-            <div className="text-center min-w-0 px-2">
-              <div className="text-xs font-semibold text-white truncate max-w-[180px]">
-                {lightboxMedia.msg.fileName ||
-                  (lightboxMedia.kind === "video" ? t.chatRoom.videoLabel : t.chatRoom.photoLabel)}
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/95 flex flex-col"
+            onClick={() => {
+              setLightboxMenuOpen(false);
+              setLightboxMedia(null);
+            }}
+          >
+            <header
+              className="relative h-14 px-3 flex items-center justify-between text-white shrink-0 pt-safe"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setLightboxMenuOpen(false);
+                  setLightboxMedia(null);
+                }}
+                aria-label={t.profilePage.sections.closeLabel}
+                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+              >
+                <X className="w-5 h-5" />
+              </button>
+
+              <div className="text-center min-w-0 px-2">
+                <div className="text-xs font-semibold text-white truncate max-w-[180px] tabular-nums">
+                  {isAlbum
+                    ? `${albumIdx + 1} / ${albumItems.length}`
+                    : lightboxMedia.kind === "video"
+                      ? t.chatRoom.videoLabel
+                      : t.chatRoom.photoLabel}
+                </div>
+                <div className="text-[10px] text-slate-300 uppercase">
+                  {lightboxMedia.msg.mediaQuality === "hd"
+                    ? t.chatRoom.qualityHd
+                    : t.chatRoom.qualityNormal}
+                  {lightboxMedia.msg.fileSize
+                    ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}`
+                    : ""}
+                </div>
               </div>
-              <div className="text-[10px] text-slate-300 uppercase">
-                {lightboxMedia.msg.mediaQuality === "hd"
-                  ? t.chatRoom.qualityHd
-                  : t.chatRoom.qualityNormal}
-                {lightboxMedia.msg.fileSize
-                  ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}`
-                  : ""}
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
+                  aria-label={t.chatRoom.downloadFile}
+                  title={t.chatRoom.downloadFile}
+                  className="w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm"
+                >
+                  <Download className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLightboxMenuOpen((v) => !v)}
+                  aria-label={t.chatRoom.mediaActionsAria}
+                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+                >
+                  <MoreVertical className="w-5 h-5" />
+                </button>
               </div>
+
+              {lightboxMenuOpen && (
+                <div className="absolute end-3 top-14 z-20 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLightboxMenuOpen(false);
+                      handleDownloadMediaToDevice(lightboxMedia.msg);
+                    }}
+                    className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
+                  >
+                    <Download className="w-4 h-4 text-[#167BE0]" />
+                    <span>{t.chatRoom.downloadFile}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLightboxMenuOpen(false);
+                      handleShareMedia(lightboxMedia.msg);
+                    }}
+                    className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
+                  >
+                    <Share2 className="w-4 h-4 text-[#167BE0]" />
+                    <span>{t.chatRoom.actionShare}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLightboxMenuOpen(false);
+                      setForwardMsg(lightboxMedia.msg);
+                    }}
+                    className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
+                  >
+                    <Forward className="w-4 h-4 text-[#167BE0]" />
+                    <span>{t.chatRoom.actionForward}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSingleMessage(lightboxMedia.msg)}
+                    className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-rose-50 text-rose-600 text-start"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{t.chatRoom.actionDelete}</span>
+                  </button>
+                </div>
+              )}
+            </header>
+
+            <div
+              className="relative flex-1 flex items-center justify-center p-4 min-h-0"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (lightboxMenuOpen) setLightboxMenuOpen(false);
+              }}
+              onTouchStart={(e) => {
+                if (!isAlbum || e.touches.length !== 1) return;
+                lightboxTouchStartRef.current = {
+                  x: e.touches[0].clientX,
+                  y: e.touches[0].clientY,
+                };
+              }}
+              onTouchEnd={(e) => {
+                if (!isAlbum || !lightboxTouchStartRef.current || e.changedTouches.length !== 1) return;
+                const dx = e.changedTouches[0].clientX - lightboxTouchStartRef.current.x;
+                const dy = e.changedTouches[0].clientY - lightboxTouchStartRef.current.y;
+                lightboxTouchStartRef.current = null;
+                if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                  if (dx < 0 && albumIdx < albumItems.length - 1) {
+                    navigateAlbumLightbox(albumIdx + 1);
+                  } else if (dx > 0 && albumIdx > 0) {
+                    navigateAlbumLightbox(albumIdx - 1);
+                  }
+                }
+              }}
+            >
+              {isAlbum && albumIdx > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigateAlbumLightbox(albumIdx - 1);
+                  }}
+                  aria-label="Previous"
+                  className="absolute start-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+
+              {lightboxMedia.loading || !lightboxMedia.src ? (
+                <div className="flex flex-col items-center gap-2 text-white/80">
+                  <Loader2 className="w-8 h-8 animate-spin" />
+                </div>
+              ) : lightboxMedia.kind === "image" ? (
+                <img
+                  key={lightboxMedia.msg.id}
+                  src={lightboxMedia.src}
+                  alt={lightboxMedia.msg.fileName || t.chatRoom.photoLabel}
+                  className="max-h-full max-w-full rounded-xl object-contain"
+                />
+              ) : (
+                <video
+                  key={lightboxMedia.msg.id}
+                  src={lightboxMedia.src}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="max-h-full max-w-full rounded-xl object-contain"
+                />
+              )}
+
+              {isAlbum && albumIdx < albumItems.length - 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigateAlbumLightbox(albumIdx + 1);
+                  }}
+                  aria-label="Next"
+                  className="absolute end-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
             </div>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            {/* Album Filmstrip Thumbnail Switcher */}
+            {isAlbum && (
+              <div
+                className="px-3 py-2 bg-black/75 border-t border-white/10 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar shrink-0"
+                onClick={(e) => e.stopPropagation()}
+              >
+                {albumItems.map((it, idx) => {
+                  const thumbSrc = getMediaDataUrl(it);
+                  const isActive = idx === albumIdx;
+                  return (
+                    <button
+                      key={it.id}
+                      type="button"
+                      onClick={() => navigateAlbumLightbox(idx)}
+                      className={`relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border-2 transition-all ${
+                        isActive
+                          ? "border-[#167BE0] scale-105 opacity-100"
+                          : "border-transparent opacity-60 hover:opacity-90"
+                      }`}
+                    >
+                      {thumbSrc ? (
+                        it.type === "video" ? (
+                          <video
+                            src={thumbSrc}
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <img
+                            src={thumbSrc}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        )
+                      ) : (
+                        <span className="w-full h-full bg-slate-800 text-white/70 flex items-center justify-center">
+                          {it.type === "video" ? (
+                            <Video className="w-4 h-4" />
+                          ) : (
+                            <ImageIcon className="w-4 h-4" />
+                          )}
+                        </span>
+                      )}
+                      {it.type === "video" && (
+                        <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* 30-Day Media Retention Notice + Quick Save Bar */}
+            <div
+              className="px-4 py-2.5 pb-safe bg-black/75 border-t border-white/10 flex items-center justify-between gap-3 text-white shrink-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2 min-w-0 text-xs text-slate-200">
+                <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">
+                  {(() => {
+                    const expAt =
+                      lightboxMedia.msg.expiresAt ??
+                      lightboxMedia.msg.createdAt + 30 * 24 * 60 * 60 * 1000;
+                    const daysLeft = Math.max(
+                      1,
+                      Math.ceil((expAt - Date.now()) / (24 * 60 * 60 * 1000))
+                    );
+                    return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
+                  })()}
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
-                aria-label={t.chatRoom.downloadFile}
-                title={t.chatRoom.downloadFile}
-                className="w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm"
+                className="px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
               >
-                <Download className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightboxMenuOpen((v) => !v)}
-                aria-label={t.chatRoom.mediaActionsAria}
-                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
-              >
-                <MoreVertical className="w-5 h-5" />
+                <Download className="w-3.5 h-3.5" />
+                <span>{t.chatRoom.downloadFile}</span>
               </button>
             </div>
-
-            {lightboxMenuOpen && (
-              <div className="absolute end-3 top-14 z-20 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLightboxMenuOpen(false);
-                    handleDownloadMediaToDevice(lightboxMedia.msg);
-                  }}
-                  className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
-                >
-                  <Download className="w-4 h-4 text-[#167BE0]" />
-                  <span>{t.chatRoom.downloadFile}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLightboxMenuOpen(false);
-                    handleShareMedia(lightboxMedia.msg);
-                  }}
-                  className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
-                >
-                  <Share2 className="w-4 h-4 text-[#167BE0]" />
-                  <span>{t.chatRoom.actionShare}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLightboxMenuOpen(false);
-                    setForwardMsg(lightboxMedia.msg);
-                  }}
-                  className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
-                >
-                  <Forward className="w-4 h-4 text-[#167BE0]" />
-                  <span>{t.chatRoom.actionForward}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteSingleMessage(lightboxMedia.msg)}
-                  className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-rose-50 text-rose-600 text-start"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span>{t.chatRoom.actionDelete}</span>
-                </button>
-              </div>
-            )}
-          </header>
-
-          <div
-            className="flex-1 flex items-center justify-center p-4 min-h-0"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (lightboxMenuOpen) setLightboxMenuOpen(false);
-            }}
-          >
-            {lightboxMedia.kind === "image" ? (
-              <img
-                src={lightboxMedia.src}
-                alt={lightboxMedia.msg.fileName || t.chatRoom.photoLabel}
-                className="max-h-full max-w-full rounded-xl object-contain"
-              />
-            ) : (
-              <video
-                src={lightboxMedia.src}
-                controls
-                autoPlay
-                playsInline
-                className="max-h-full max-w-full rounded-xl object-contain"
-              />
-            )}
           </div>
-
-          {/* 30-Day Media Retention Notice + Quick Save Bar */}
-          <div
-            className="px-4 py-2.5 pb-safe bg-black/75 border-t border-white/10 flex items-center justify-between gap-3 text-white shrink-0"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-2 min-w-0 text-xs text-slate-200">
-              <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-              <span className="truncate">
-                {(() => {
-                  const expAt =
-                    lightboxMedia.msg.expiresAt ??
-                    lightboxMedia.msg.createdAt + 30 * 24 * 60 * 60 * 1000;
-                  const daysLeft = Math.max(
-                    1,
-                    Math.ceil((expAt - Date.now()) / (24 * 60 * 60 * 1000))
-                  );
-                  return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
-                })()}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
-              className="px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>{t.chatRoom.downloadFile}</span>
-            </button>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Protected View Once Viewer (Auto-Deletes After Viewing & Blocks Screenshots/Save/Forward) */}
       {viewOnceViewer && (

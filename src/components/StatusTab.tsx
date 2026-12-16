@@ -358,9 +358,14 @@ export function StatusTab({
   const [popSticker, setPopSticker] = useState<StatusStickerItem | null>(null);
   const popTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Reply state (fixed bottom bar)
+  // Reply state (fixed bottom bar) — uncontrolled DOM + IME-aware for Bangla/Arabic/Hindi/Urdu keyboards
   const [replyText, setReplyText] = useState("");
+  const [replyFocused, setReplyFocused] = useState(false);
   const [sendingReply, setSendingReply] = useState(false);
+  const replyInputRef = useRef<HTMLInputElement | null>(null);
+  const replyDraftRef = useRef("");
+  const replyComposingRef = useRef(false);
+  const replyComposingTextRef = useRef("");
   const [replyConfirmBanner, setReplyConfirmBanner] = useState<{
     peerId: string;
     peerName: string;
@@ -386,6 +391,12 @@ export function StatusTab({
   const [composerOpen, setComposerOpen] = useState(false);
   const [composeMode, setComposeMode] = useState<"text" | "video">("text");
   const [composeText, setComposeText] = useState("");
+  const [composeFocused, setComposeFocused] = useState(false);
+  const composeTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composeCaptionInputRef = useRef<HTMLInputElement | null>(null);
+  const composeDraftRef = useRef("");
+  const composeComposingRef = useRef(false);
+  const composeComposingTextRef = useRef("");
   const [composeThemeId, setComposeThemeId] = useState<StatusThemeId>("sur_blue");
   const [composeFont, setComposeFont] = useState<StatusFontStyle>("bold");
   const [composeError, setComposeError] = useState("");
@@ -453,6 +464,11 @@ export function StatusTab({
 
   useEffect(() => {
     loadStatuses();
+    const handleOnline = () => {
+      void loadStatuses();
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
   }, [loadStatuses]);
 
   // Prune 24h expired statuses automatically
@@ -778,10 +794,291 @@ export function StatusTab({
     };
   };
 
+  const syncReplyDraftFromEl = useCallback(
+    (
+      el: HTMLInputElement | null,
+      opts?: { fallbackData?: string; allowEmptyDuringComposition?: boolean }
+    ) => {
+      const domVal = el?.value ?? "";
+      const fallback = opts?.fallbackData ?? "";
+      const effective = domVal.length > 0 ? domVal : fallback;
+      if (
+        !effective &&
+        replyComposingRef.current &&
+        !opts?.allowEmptyDuringComposition &&
+        replyDraftRef.current.length > 0
+      ) {
+        return;
+      }
+      if (effective !== replyDraftRef.current) {
+        replyDraftRef.current = effective;
+        setReplyText(effective);
+      }
+    },
+    []
+  );
+
+  const clearReplyInput = useCallback(() => {
+    replyDraftRef.current = "";
+    replyComposingRef.current = false;
+    replyComposingTextRef.current = "";
+    if (replyInputRef.current) {
+      replyInputRef.current.value = "";
+    }
+    setReplyText("");
+  }, []);
+
+  const syncComposeDraftFromEl = useCallback(
+    (
+      el: HTMLTextAreaElement | HTMLInputElement | null,
+      maxLen: number,
+      opts?: { fallbackData?: string; allowEmptyDuringComposition?: boolean }
+    ) => {
+      const domVal = el?.value ?? "";
+      const fallback = opts?.fallbackData ?? "";
+      const raw = domVal.length > 0 ? domVal : fallback;
+      const effective = raw.length > maxLen ? raw.slice(0, maxLen) : raw;
+      if (
+        !effective &&
+        composeComposingRef.current &&
+        !opts?.allowEmptyDuringComposition &&
+        composeDraftRef.current.length > 0
+      ) {
+        return;
+      }
+      if (effective !== composeDraftRef.current) {
+        composeDraftRef.current = effective;
+        setComposeText(effective);
+      }
+    },
+    []
+  );
+
+  // Bind native IME listeners to the Status reply/comment input (fixes Bangla/Arabic/Hindi/Urdu Send button)
+  const activePostIdForReply = activePost?.id ?? "";
+  const showReplyInput =
+    headerTab !== "my_status" &&
+    Boolean(activePost) &&
+    activePost?.userId !== currentUser.id;
+  useEffect(() => {
+    const el = replyInputRef.current;
+    if (!el || !showReplyInput) return;
+
+    const handleBeforeInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      if (typeof ie.data === "string" && ie.data.length > 0) {
+        replyComposingTextRef.current = el.value.length > 0 ? el.value : ie.data;
+        syncReplyDraftFromEl(el, { fallbackData: replyComposingTextRef.current });
+      }
+      requestAnimationFrame(() => {
+        if (replyInputRef.current) {
+          syncReplyDraftFromEl(replyInputRef.current, {
+            fallbackData: replyComposingTextRef.current,
+          });
+        }
+      });
+    };
+
+    const handleNativeInput = () => {
+      syncReplyDraftFromEl(el, {
+        fallbackData: replyComposingTextRef.current,
+        allowEmptyDuringComposition: el.value.length === 0 && !replyComposingRef.current,
+      });
+    };
+
+    const handleTextInput = (ev: Event) => {
+      const data = (ev as unknown as { data?: string }).data;
+      if (typeof data === "string" && data.length > 0) {
+        replyComposingTextRef.current = el.value.length > 0 ? el.value : data;
+        syncReplyDraftFromEl(el, { fallbackData: replyComposingTextRef.current });
+      }
+    };
+
+    const handleCompStart = () => {
+      replyComposingRef.current = true;
+    };
+
+    const handleCompUpdate = (ev: CompositionEvent) => {
+      replyComposingRef.current = true;
+      if (typeof ev.data === "string") {
+        replyComposingTextRef.current = ev.data;
+      }
+      syncReplyDraftFromEl(el, {
+        fallbackData: replyComposingTextRef.current,
+        allowEmptyDuringComposition: ev.data === "",
+      });
+      requestAnimationFrame(() => {
+        if (replyInputRef.current) {
+          syncReplyDraftFromEl(replyInputRef.current, {
+            fallbackData: replyComposingTextRef.current,
+            allowEmptyDuringComposition: ev.data === "",
+          });
+        }
+      });
+    };
+
+    const handleCompEnd = () => {
+      replyComposingRef.current = false;
+      replyComposingTextRef.current = "";
+      syncReplyDraftFromEl(el, { allowEmptyDuringComposition: true });
+      requestAnimationFrame(() => {
+        if (replyInputRef.current) {
+          syncReplyDraftFromEl(replyInputRef.current, { allowEmptyDuringComposition: true });
+        }
+      });
+    };
+
+    el.addEventListener("beforeinput", handleBeforeInput);
+    el.addEventListener("input", handleNativeInput);
+    el.addEventListener("textInput", handleTextInput);
+    el.addEventListener("compositionstart", handleCompStart);
+    el.addEventListener("compositionupdate", handleCompUpdate);
+    el.addEventListener("compositionend", handleCompEnd);
+    return () => {
+      el.removeEventListener("beforeinput", handleBeforeInput);
+      el.removeEventListener("input", handleNativeInput);
+      el.removeEventListener("textInput", handleTextInput);
+      el.removeEventListener("compositionstart", handleCompStart);
+      el.removeEventListener("compositionupdate", handleCompUpdate);
+      el.removeEventListener("compositionend", handleCompEnd);
+    };
+  }, [showReplyInput, activePostIdForReply, syncReplyDraftFromEl]);
+
+  useEffect(() => {
+    if (!replyFocused || !showReplyInput) return;
+    const timer = window.setInterval(() => {
+      const el = replyInputRef.current;
+      if (!el) return;
+      const domVal = el.value;
+      if (domVal.length > 0 && domVal !== replyDraftRef.current) {
+        syncReplyDraftFromEl(el);
+      } else if (
+        domVal.length === 0 &&
+        replyDraftRef.current.length > 0 &&
+        !replyComposingRef.current
+      ) {
+        syncReplyDraftFromEl(el, { allowEmptyDuringComposition: true });
+      }
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [replyFocused, showReplyInput, syncReplyDraftFromEl]);
+
+  // Clear reply input when switching to a different status post
+  useEffect(() => {
+    clearReplyInput();
+  }, [activePostIdForReply, clearReplyInput]);
+
+  // Bind native IME listeners to the New Status Text Composer textarea & media caption input
+  useEffect(() => {
+    if (!composerOpen) return;
+    const el: HTMLTextAreaElement | HTMLInputElement | null =
+      composeMode === "text" ? composeTextareaRef.current : composeCaptionInputRef.current;
+    if (!el) return;
+    const maxLen = composeMode === "text" ? 300 : 200;
+
+    const handleBeforeInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      if (typeof ie.data === "string" && ie.data.length > 0) {
+        composeComposingTextRef.current = el.value.length > 0 ? el.value : ie.data;
+        syncComposeDraftFromEl(el, maxLen, { fallbackData: composeComposingTextRef.current });
+      }
+      requestAnimationFrame(() => {
+        syncComposeDraftFromEl(el, maxLen, { fallbackData: composeComposingTextRef.current });
+      });
+    };
+
+    const handleNativeInput = () => {
+      syncComposeDraftFromEl(el, maxLen, {
+        fallbackData: composeComposingTextRef.current,
+        allowEmptyDuringComposition: el.value.length === 0 && !composeComposingRef.current,
+      });
+    };
+
+    const handleTextInput = (ev: Event) => {
+      const data = (ev as unknown as { data?: string }).data;
+      if (typeof data === "string" && data.length > 0) {
+        composeComposingTextRef.current = el.value.length > 0 ? el.value : data;
+        syncComposeDraftFromEl(el, maxLen, { fallbackData: composeComposingTextRef.current });
+      }
+    };
+
+    const handleCompStart = () => {
+      composeComposingRef.current = true;
+    };
+
+    const handleCompUpdate = (ev: Event) => {
+      const ce = ev as CompositionEvent;
+      composeComposingRef.current = true;
+      if (typeof ce.data === "string") {
+        composeComposingTextRef.current = ce.data;
+      }
+      syncComposeDraftFromEl(el, maxLen, {
+        fallbackData: composeComposingTextRef.current,
+        allowEmptyDuringComposition: ce.data === "",
+      });
+      requestAnimationFrame(() => {
+        syncComposeDraftFromEl(el, maxLen, {
+          fallbackData: composeComposingTextRef.current,
+          allowEmptyDuringComposition: ce.data === "",
+        });
+      });
+    };
+
+    const handleCompEnd = () => {
+      composeComposingRef.current = false;
+      composeComposingTextRef.current = "";
+      syncComposeDraftFromEl(el, maxLen, { allowEmptyDuringComposition: true });
+      requestAnimationFrame(() => {
+        syncComposeDraftFromEl(el, maxLen, { allowEmptyDuringComposition: true });
+      });
+    };
+
+    el.addEventListener("beforeinput", handleBeforeInput);
+    el.addEventListener("input", handleNativeInput);
+    el.addEventListener("textInput", handleTextInput);
+    el.addEventListener("compositionstart", handleCompStart);
+    el.addEventListener("compositionupdate", handleCompUpdate);
+    el.addEventListener("compositionend", handleCompEnd);
+    return () => {
+      el.removeEventListener("beforeinput", handleBeforeInput);
+      el.removeEventListener("input", handleNativeInput);
+      el.removeEventListener("textInput", handleTextInput);
+      el.removeEventListener("compositionstart", handleCompStart);
+      el.removeEventListener("compositionupdate", handleCompUpdate);
+      el.removeEventListener("compositionend", handleCompEnd);
+    };
+  }, [composerOpen, composeMode, syncComposeDraftFromEl]);
+
+  useEffect(() => {
+    if (!composerOpen || !composeFocused) return;
+    const maxLen = composeMode === "text" ? 300 : 200;
+    const timer = window.setInterval(() => {
+      const el =
+        composeMode === "text" ? composeTextareaRef.current : composeCaptionInputRef.current;
+      if (!el) return;
+      const domVal = el.value;
+      if (domVal.length > 0 && domVal !== composeDraftRef.current) {
+        syncComposeDraftFromEl(el, maxLen);
+      } else if (
+        domVal.length === 0 &&
+        composeDraftRef.current.length > 0 &&
+        !composeComposingRef.current
+      ) {
+        syncComposeDraftFromEl(el, maxLen, { allowEmptyDuringComposition: true });
+      }
+    }, 120);
+    return () => window.clearInterval(timer);
+  }, [composerOpen, composeFocused, composeMode, syncComposeDraftFromEl]);
+
   // Send text reply into author's private SUR chat + record in views/reactions
   const handleSendTextReply = async () => {
     if (!activePost || activePost.userId === currentUser.id) return;
-    const body = replyText.trim();
+    const liveRaw =
+      replyInputRef.current?.value ||
+      replyDraftRef.current ||
+      replyComposingTextRef.current ||
+      replyText;
+    const body = liveRaw.trim();
     if (!body || sendingReply) return;
 
     setSendingReply(true);
@@ -797,7 +1094,7 @@ export function StatusTab({
         reactionText: body,
       });
       setViewsVersion((v) => v + 1);
-      setReplyText("");
+      clearReplyInput();
       setReplyConfirmBanner({
         peerId: activePost.userId,
         peerName: activePost.userName,
@@ -1044,6 +1341,11 @@ export function StatusTab({
   const resetComposer = () => {
     setComposeMode("text");
     setComposeText("");
+    composeDraftRef.current = "";
+    composeComposingRef.current = false;
+    composeComposingTextRef.current = "";
+    if (composeTextareaRef.current) composeTextareaRef.current.value = "";
+    if (composeCaptionInputRef.current) composeCaptionInputRef.current.value = "";
     setComposeThemeId("sur_blue");
     setComposeFont("bold");
     setComposeError("");
@@ -1070,12 +1372,29 @@ export function StatusTab({
 
   const canPostComposer = useMemo(() => {
     if (posting || compressing) return false;
-    if (composeMode === "text") return composeText.trim().length > 0;
+    if (composeMode === "text") {
+      return (
+        composeText.trim().length > 0 ||
+        composeDraftRef.current.trim().length > 0 ||
+        composeComposingTextRef.current.trim().length > 0
+      );
+    }
     return Boolean(stagedMedia);
   }, [posting, compressing, composeMode, composeText, stagedMedia]);
 
   const handlePublishFromComposer = async () => {
     if (!canPostComposer) return;
+    const liveComposeText = (
+      (composeMode === "text"
+        ? composeTextareaRef.current?.value
+        : composeCaptionInputRef.current?.value) ||
+      composeDraftRef.current ||
+      composeComposingTextRef.current ||
+      composeText
+    )
+      .slice(0, composeMode === "text" ? 300 : 200)
+      .trim();
+    if (composeMode === "text" && !liveComposeText) return;
     setPosting(true);
     setComposeError("");
     try {
@@ -1092,7 +1411,7 @@ export function StatusTab({
 
       const created = await dbService.postStatus(token, {
         type: postType,
-        text: composeText.trim(),
+        text: liveComposeText,
         mood: moodStr,
         bgStyle: isText ? toFirestoreSafeBgStyle(composeThemeId) : undefined,
         mediaBase64: !isText ? stagedMedia?.base64 : undefined,
@@ -1652,14 +1971,14 @@ export function StatusTab({
         )}
       </div>
 
-      {/* 3. Fixed Bottom Action Dock (Never shifts regardless of card content: Swipeable Big Stickers + Reply + Share) */}
+      {/* 3. Fixed Bottom Action Dock (Compact ~18% shorter; Share narrower so reply/search bar is wider; 9:16 video aspect ratio preserved) */}
       <div
-        className="shrink-0 z-20 px-3 pt-1.5 pb-2 border-t border-slate-200/80 space-y-1.5"
+        className="shrink-0 z-20 px-2.5 pt-1 pb-1.5 border-t border-slate-200/80 space-y-1"
         style={{ backgroundColor: STATUS_SOLID_BG }}
       >
         {/* Reply / Sticker sent feedback toast */}
         {replyConfirmBanner && activePost && replyConfirmBanner.peerId === activePost.userId && (
-          <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold">
+          <div className="flex items-center justify-between gap-2 px-3 py-1 rounded-xl bg-emerald-600 text-white text-xs font-semibold">
             <span className="flex items-center gap-1.5">
               <Check className="w-3.5 h-3.5" />
               {t.statusTab.sentToChat}
@@ -1674,10 +1993,10 @@ export function StatusTab({
           </div>
         )}
 
-        {/* Horizontally Swipeable LARGE Illustrated Stickers Strip (replaces the old 6 small emojis!) */}
+        {/* Horizontally Swipeable Illustrated Stickers Strip */}
         {activePost && !isActiveOwnPost && (
           <div
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar touch-pan-x py-0.5"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar touch-pan-x py-0"
             aria-label={t.statusTab.stickersTitle}
           >
             {STATUS_STICKERS.map((sticker) => (
@@ -1688,23 +2007,23 @@ export function StatusTab({
                 onClick={() => handleSendLargeSticker(sticker)}
                 title={sticker.label}
                 aria-label={sticker.label}
-                className="w-11 h-11 rounded-2xl bg-white border border-slate-200/90 flex items-center justify-center shrink-0 active:scale-90 hover:border-[#167BE0]/50 transition-transform"
+                className="w-9 h-9 rounded-xl bg-white border border-slate-200/90 flex items-center justify-center shrink-0 active:scale-90 hover:border-[#167BE0]/50 transition-transform"
               >
-                <StickerSvg sticker={sticker} className="w-9 h-9" />
+                <StickerSvg sticker={sticker} className="w-7 h-7" />
               </button>
             ))}
           </div>
         )}
 
-        {/* Steady Bottom Row: Reply Box (or + New Status on My Status) + Bottom-Right Share Button */}
-        <div className="flex items-center gap-2">
+        {/* Steady Bottom Row: Wider Reply Box (or + New Status on My Status) + Compact Bottom-Right Share Button */}
+        <div className="flex items-center gap-1.5">
           {headerTab === "my_status" ? (
             <button
               type="button"
               onClick={openNewStatusComposer}
-              className="flex-1 h-11 px-4 rounded-full bg-white border border-slate-200 hover:border-[#167BE0] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+              className="flex-1 h-9 px-3.5 rounded-full bg-white border border-slate-200 hover:border-[#167BE0] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
             >
-              <Plus className="w-4 h-4 text-[#167BE0]" />
+              <Plus className="w-3.5 h-3.5 text-[#167BE0]" />
               <span>{t.statusTab.createStatus}</span>
               {activePost && activePost.userId === currentUser.id && (
                 <span className="text-slate-400 font-normal tabular-nums">
@@ -1713,13 +2032,22 @@ export function StatusTab({
               )}
             </button>
           ) : activePost && !isActiveOwnPost ? (
-            <div className="flex-1 flex items-center gap-1.5 bg-white border border-slate-200 rounded-full ps-3.5 pe-1.5 h-11 min-w-0">
+            <div className="flex-1 flex items-center gap-1 bg-white border border-slate-200 rounded-full ps-3 pe-1 h-9 min-w-0">
               <input
+                ref={replyInputRef}
                 type="text"
-                value={replyText}
-                onChange={(e) => setReplyText(e.target.value)}
+                defaultValue=""
+                onFocus={() => setReplyFocused(true)}
+                onBlur={() => {
+                  setReplyFocused(false);
+                  syncReplyDraftFromEl(replyInputRef.current, {
+                    allowEmptyDuringComposition: true,
+                  });
+                }}
+                onChange={(e) => syncReplyDraftFromEl(e.currentTarget)}
+                onKeyUp={(e) => syncReplyDraftFromEl(e.currentTarget)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     handleSendTextReply();
                   }
@@ -1730,10 +2058,11 @@ export function StatusTab({
               {replyText.trim().length > 0 && (
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={handleSendTextReply}
                   disabled={sendingReply}
                   aria-label={t.statusTab.sendAria}
-                  className="w-8 h-8 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors"
+                  className="w-7 h-7 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shrink-0 transition-colors"
                 >
                   <Send className="w-3.5 h-3.5" />
                 </button>
@@ -1743,14 +2072,14 @@ export function StatusTab({
             <button
               type="button"
               onClick={openNewStatusComposer}
-              className="flex-1 h-11 px-4 rounded-full bg-white border border-slate-200 hover:border-[#167BE0] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+              className="flex-1 h-9 px-3.5 rounded-full bg-white border border-slate-200 hover:border-[#167BE0] text-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 active:scale-[0.98] transition-all"
             >
-              <Plus className="w-4 h-4 text-[#167BE0]" />
+              <Plus className="w-3.5 h-3.5 text-[#167BE0]" />
               <span>{t.statusTab.createStatus}</span>
             </button>
           )}
 
-          {/* Fixed Bottom-Right Share Button */}
+          {/* Compact Bottom-Right Share Button (~20% shorter and ~20% narrower) */}
           <button
             type="button"
             disabled={!activePost}
@@ -1761,10 +2090,10 @@ export function StatusTab({
               setSentShareIds({});
               setRepostedDone(false);
             }}
-            className="h-11 px-4 rounded-full bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-45 text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition-all shrink-0"
+            className="h-9 px-2.5 rounded-full bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-45 text-white text-[11px] font-semibold inline-flex items-center gap-1 active:scale-95 transition-all shrink-0"
             aria-label={t.statusTab.share}
           >
-            <Share2 className="w-4 h-4" />
+            <Share2 className="w-3.5 h-3.5" />
             <span>{t.statusTab.share}</span>
           </button>
         </div>
@@ -2285,8 +2614,18 @@ export function StatusTab({
                   >
                     <FlatFloralAccents theme={activeComposerTheme} />
                     <textarea
-                      value={composeText}
-                      onChange={(e) => setComposeText(e.target.value.slice(0, 300))}
+                      ref={composeTextareaRef}
+                      defaultValue=""
+                      maxLength={300}
+                      onFocus={() => setComposeFocused(true)}
+                      onBlur={() => {
+                        setComposeFocused(false);
+                        syncComposeDraftFromEl(composeTextareaRef.current, 300, {
+                          allowEmptyDuringComposition: true,
+                        });
+                      }}
+                      onChange={(e) => syncComposeDraftFromEl(e.currentTarget, 300)}
+                      onKeyUp={(e) => syncComposeDraftFromEl(e.currentTarget, 300)}
                       placeholder={t.statusTab.shareStatusPlaceholder}
                       rows={5}
                       className={`relative z-10 w-full bg-transparent text-center text-lg leading-relaxed resize-none focus:outline-none ${getFontClassForStatus(
@@ -2416,9 +2755,19 @@ export function StatusTab({
                   )}
 
                   <input
+                    ref={composeCaptionInputRef}
                     type="text"
-                    value={composeText}
-                    onChange={(e) => setComposeText(e.target.value.slice(0, 200))}
+                    defaultValue=""
+                    maxLength={200}
+                    onFocus={() => setComposeFocused(true)}
+                    onBlur={() => {
+                      setComposeFocused(false);
+                      syncComposeDraftFromEl(composeCaptionInputRef.current, 200, {
+                        allowEmptyDuringComposition: true,
+                      });
+                    }}
+                    onChange={(e) => syncComposeDraftFromEl(e.currentTarget, 200)}
+                    onKeyUp={(e) => syncComposeDraftFromEl(e.currentTarget, 200)}
                     placeholder={t.statusTab.captionPlaceholder}
                     className="w-full h-11 px-3.5 rounded-xl bg-slate-100 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#167BE0]"
                   />

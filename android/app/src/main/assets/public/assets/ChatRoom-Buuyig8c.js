@@ -1,12 +1,12 @@
-import { A as stopLocalSpeechPlayback, At as Mic, B as Avatar, C as BLOCKED_USERS_CHANGED_EVENT, Ct as Trash2, D as rememberVoiceTranscript, Dt as Pin, E as getRememberedVoiceTranscript, Et as Plus, Ft as Image, G as authService, Gt as BellOff, H as useBackHandler, Ht as Check, J as getGroupPhoto, Jt as require_react, K as GROUP_PHOTO_CHANGED_EVENT, Kt as ArrowLeft, Lt as FileText, Mt as MapPin, Nt as Lock, O as speakTranslatedVoiceLocally, Ot as Phone, T as estimateSpeechDurationSec, Tt as Search, Ut as Camera, V as setNativeSecureScreen, Vt as ChevronDown, W as require_jsx_runtime, Wt as Bell, Z as isStandaloneNative, a as hasDownloadedMediaOnDevice, b as getAdaptiveVoiceBitrate, bt as Video, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, f as getCustomWallpaperUrl, g as acquireCleanVoiceRecordingStream, ht as getLocaleForLanguage, j as supportsNativeAudioSourceTranscription, k as startLiveSpeechCapture, kt as PhoneMissed, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, mt as TRANSLATIONS, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as SUPPORTED_LANGUAGES, q as compressGroupPhotoFile, qt as createLucideIcon, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, w as dbService, wt as ShieldCheck, xt as Users, yt as X } from "./index-D0ofzcgh.js";
-import { t as Copy } from "./copy-BCNMbqXR.js";
-import { a as Square, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-DUSbwTeC.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-DrbJf-aK.js";
-import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-BG6l1kDm.js";
-import { t as ShieldAlert } from "./shield-alert-CIA4dzL7.js";
-import { t as Sparkles } from "./sparkles-DSHUO-2M.js";
-import { t as UserPlus } from "./user-plus-Cr4Nke0c.js";
-import { t as Volume2 } from "./volume-2-C6JJkzCS.js";
+import { At as MapPin, B as useBackHandler, Bt as Check, C as estimateSpeechDurationSec, Ct as Search, D as startLiveSpeechCapture, Dt as PhoneMissed, E as speakTranslatedVoiceLocally, Et as Phone, Ft as FileText, G as compressGroupPhotoFile, Gt as createLucideIcon, H as require_jsx_runtime, Ht as Bell, K as getGroupPhoto, Kt as require_react, Nt as Image$1, O as stopLocalSpeechPlayback, Ot as Mic, R as Avatar, S as dbService, St as ShieldCheck, T as rememberVoiceTranscript, Tt as Pin, U as authService, Ut as BellOff, Vt as Camera, W as GROUP_PHOTO_CHANGED_EVENT, Wt as ArrowLeft, Y as isStandaloneNative, _t as X, a as hasDownloadedMediaOnDevice, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, dt as SUPPORTED_LANGUAGES, f as getCustomWallpaperUrl, ft as TRANSLATIONS, g as acquireCleanVoiceRecordingStream, jt as Lock, k as supportsNativeAudioSourceTranscription, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as getLocaleForLanguage, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, vt as Video, w as getRememberedVoiceTranscript, wt as Plus, x as BLOCKED_USERS_CHANGED_EVENT, xt as Trash2, y as getAdaptiveVoiceBitrate, yt as Users, z as setNativeSecureScreen, zt as ChevronDown } from "./index-D3Yq4Wv5.js";
+import { a as Square, c as ChevronRight, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-B3rcQ2XP.js";
+import { t as Copy } from "./copy-Bv8phJBJ.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-DS1Sukwq.js";
+import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-DSvADrok.js";
+import { t as ShieldAlert } from "./shield-alert-Cijm9I-Y.js";
+import { t as Sparkles } from "./sparkles-B9fxxinl.js";
+import { t as UserPlus } from "./user-plus-wgZULSKP.js";
+import { t as Volume2 } from "./volume-2-DRCDKh92.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -34,6 +34,16 @@ var CheckCheck = createLucideIcon("check-check", [["path", {
 }], ["path", {
 	d: "m22 10-7.5 7.5L13 16",
 	key: "ke71qq"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ChevronLeft = createLucideIcon("chevron-left", [["path", {
+	d: "m15 18-6-6 6-6",
+	key: "1wnfg3"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -609,6 +619,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const privacyShieldTimerRef = (0, import_react.useRef)(null);
 	const [lightboxMedia, setLightboxMedia] = (0, import_react.useState)(null);
 	const [lightboxMenuOpen, setLightboxMenuOpen] = (0, import_react.useState)(false);
+	const lightboxTouchStartRef = (0, import_react.useRef)(null);
 	const [replyTo, setReplyTo] = (0, import_react.useState)(null);
 	const [contextMenuMsg, setContextMenuMsg] = (0, import_react.useState)(null);
 	const [reactionPickerExpanded, setReactionPickerExpanded] = (0, import_react.useState)(false);
@@ -683,6 +694,44 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		messageRenderCount,
 		searchOpen
 	]);
+	const displayEntries = (0, import_react.useMemo)(() => {
+		const out = [];
+		const isAlbumEligible = (m) => (m.type === "image" || m.type === "video") && !m.viewOnce && !m.mediaExpired && !expiredMediaIds[m.id];
+		let i = 0;
+		while (i < renderedMessages.length) {
+			const first = renderedMessages[i];
+			if (!isAlbumEligible(first)) {
+				out.push({
+					kind: "single",
+					msg: first
+				});
+				i += 1;
+				continue;
+			}
+			const group = [first];
+			let j = i + 1;
+			while (j < renderedMessages.length && group.length < 30) {
+				const prev = group[group.length - 1];
+				const next = renderedMessages[j];
+				if (isAlbumEligible(next) && next.senderId === first.senderId && Boolean(next.isPrivate) === Boolean(first.isPrivate) && !next.replyTo && !(next.text && next.text.trim().length > 0) && Math.abs(next.createdAt - prev.createdAt) <= 3e4) {
+					group.push(next);
+					j += 1;
+				} else break;
+			}
+			if (group.length >= 2) out.push({
+				kind: "album",
+				id: first.id,
+				senderId: first.senderId,
+				msgs: group
+			});
+			else out.push({
+				kind: "single",
+				msg: first
+			});
+			i = j;
+		}
+		return out;
+	}, [renderedMessages, expiredMediaIds]);
 	const composingTextRef = (0, import_react.useRef)("");
 	const isComposingRef = (0, import_react.useRef)(false);
 	const lastDraftRef = (0, import_react.useRef)("");
@@ -1333,29 +1382,144 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			setActionToast((curr) => curr === text ? "" : curr);
 		}, 2200);
 	};
+	const createTinyReplyThumbnail = async (dataUrl, kind) => {
+		if (!dataUrl || typeof document === "undefined") return "";
+		try {
+			const size = 96;
+			const canvas = document.createElement("canvas");
+			canvas.width = size;
+			canvas.height = size;
+			const ctx = canvas.getContext("2d");
+			if (!ctx) return "";
+			if (kind === "image") {
+				const img = await new Promise((resolve, reject) => {
+					const el = new Image();
+					el.crossOrigin = "anonymous";
+					el.onload = () => resolve(el);
+					el.onerror = () => reject(/* @__PURE__ */ new Error("img"));
+					el.src = dataUrl;
+				});
+				const sw = img.naturalWidth || img.width || size;
+				const sh = img.naturalHeight || img.height || size;
+				const side = Math.min(sw, sh);
+				const sx = (sw - side) / 2;
+				const sy = (sh - side) / 2;
+				ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+			} else {
+				const vid = await new Promise((resolve, reject) => {
+					const el = document.createElement("video");
+					el.muted = true;
+					el.playsInline = true;
+					el.preload = "metadata";
+					const timer = window.setTimeout(() => reject(/* @__PURE__ */ new Error("timeout")), 1200);
+					el.onloadeddata = () => {
+						window.clearTimeout(timer);
+						resolve(el);
+					};
+					el.onerror = () => {
+						window.clearTimeout(timer);
+						reject(/* @__PURE__ */ new Error("vid"));
+					};
+					el.src = dataUrl;
+				});
+				const sw = vid.videoWidth || size;
+				const sh = vid.videoHeight || size;
+				const side = Math.min(sw, sh);
+				const sx = (sw - side) / 2;
+				const sy = (sh - side) / 2;
+				ctx.drawImage(vid, sx, sy, side, side, 0, 0, size, size);
+			}
+			const out = canvas.toDataURL("image/jpeg", .6);
+			return out.length <= 18e3 ? out : "";
+		} catch {
+			return "";
+		}
+	};
 	const buildReplySnippet = (m) => {
 		if (m.type === "text") return m.text.slice(0, 90);
 		if (m.type === "voice") return m.text || t.chatRoom.voiceMessage;
-		if (m.type === "image") return m.fileName || t.chatRoom.photoLabel;
-		if (m.type === "video") return m.fileName || t.chatRoom.videoLabel;
+		if (m.type === "image") return m.text?.trim() ? m.text.trim().slice(0, 80) : t.chatRoom.photoLabel;
+		if (m.type === "video") return m.text?.trim() ? m.text.trim().slice(0, 80) : t.chatRoom.videoLabel;
 		if (m.type === "file") return m.fileName || t.chatRoom.documentLabel;
 		if (m.type === "location") return m.location?.label || t.chatRoom.sharedLocationLabel;
 		if (m.type === "contact") return m.sharedContact?.name || t.chatRoom.contactLabel;
 		return m.text || "";
 	};
+	const resolveReplyThumb = (reply) => {
+		if (!reply) return "";
+		if (reply.thumbDataUrl) return reply.thumbDataUrl;
+		if (reply.type !== "image" && reply.type !== "video") return "";
+		const orig = messages.find((item) => item.id === reply.id);
+		if (!orig || orig.viewOnce || orig.mediaExpired || expiredMediaIds[orig.id]) return "";
+		if (orig.type === "image") return getMediaDataUrl(orig);
+		return "";
+	};
+	const scrollToMessageById = (targetId) => {
+		const node = messageNodeRefs.current[targetId];
+		if (node) node.scrollIntoView({
+			behavior: "smooth",
+			block: "center"
+		});
+	};
 	const triggerStartReply = (m) => {
 		const senderName = m.senderId === currentUser.id ? currentUser.name : m.senderName || peer.name;
-		setReplyTo({
+		const baseReply = {
 			id: m.id,
 			senderId: m.senderId,
 			senderName,
 			type: m.type,
 			text: buildReplySnippet(m)
-		});
+		};
+		setReplyTo(baseReply);
+		if ((m.type === "image" || m.type === "video") && !m.viewOnce && !m.mediaExpired) (async () => {
+			try {
+				const src = getMediaDataUrl(m) || await ensureMediaDataUrl(m);
+				if (!src) return;
+				const thumb = await createTinyReplyThumbnail(src, m.type === "video" ? "video" : "image");
+				if (!thumb) return;
+				setReplyTo((curr) => curr && curr.id === m.id ? {
+					...curr,
+					thumbDataUrl: thumb
+				} : curr);
+			} catch {}
+		})();
 		if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") try {
 			navigator.vibrate(25);
 		} catch {}
 		setTimeout(() => textareaRef.current?.focus(), 40);
+	};
+	const openAlbumLightbox = async (items, startIdx) => {
+		if (!items.length) return;
+		const safeIdx = Math.max(0, Math.min(items.length - 1, startIdx));
+		const target = items[safeIdx];
+		const kind = target.type === "video" ? "video" : "image";
+		const cachedSrc = getMediaDataUrl(target);
+		setLightboxMenuOpen(false);
+		setLightboxMedia({
+			msg: target,
+			src: cachedSrc,
+			kind,
+			albumItems: items,
+			albumIndex: safeIdx,
+			loading: !cachedSrc
+		});
+		if (!cachedSrc) {
+			const loaded = await ensureMediaDataUrl(target);
+			setLightboxMedia((curr) => {
+				if (!curr || curr.msg.id !== target.id) return curr;
+				return {
+					...curr,
+					src: loaded || "",
+					loading: false
+				};
+			});
+		}
+	};
+	const navigateAlbumLightbox = (nextIdx) => {
+		if (!lightboxMedia?.albumItems || lightboxMedia.albumItems.length <= 1) return;
+		const items = lightboxMedia.albumItems;
+		if (nextIdx < 0 || nextIdx >= items.length) return;
+		openAlbumLightbox(items, nextIdx);
 	};
 	const getMediaDataUrl = (m) => {
 		if (downloadedMedia[m.id]) return downloadedMedia[m.id];
@@ -1592,8 +1756,12 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const handleDeleteSingleMessage = async (m) => {
 		setContextMenuMsg(null);
 		if (lightboxMedia?.msg.id === m.id) {
-			setLightboxMedia(null);
 			setLightboxMenuOpen(false);
+			const remaining = (lightboxMedia.albumItems || []).filter((it) => it.id !== m.id);
+			if (remaining.length > 0) {
+				const nextIdx = Math.min(lightboxMedia.albumIndex ?? 0, remaining.length - 1);
+				openAlbumLightbox(remaining, nextIdx);
+			} else setLightboxMedia(null);
 		}
 		setMessageReactions((prev) => {
 			if (!prev[m.id]) return prev;
@@ -3149,7 +3317,155 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					if (e.currentTarget.scrollTop < 120 && renderedMessages.length < visibleMessages.length) setMessageRenderCount((prev) => Math.min(visibleMessages.length, prev + 40));
 				},
 				className: "relative z-10 flex-1 overflow-y-auto overflow-x-hidden sur-scroll px-3 sm:px-5 pt-4 pb-2 space-y-3",
-				children: [renderedMessages.map((msg) => {
+				children: [displayEntries.map((entry) => {
+					if (entry.kind === "album") {
+						const albumMsgs = entry.msgs;
+						const firstMsg = albumMsgs[0];
+						const lastMsg = albumMsgs[albumMsgs.length - 1];
+						const isMine = firstMsg.senderId === currentUser.id;
+						const visibleTiles = albumMsgs.slice(0, 4);
+						const extraCount = albumMsgs.length - 4;
+						const albumCaption = firstMsg.text?.trim() || "";
+						const albumReplyThumb = resolveReplyThumb(firstMsg.replyTo);
+						const currentSwipeDx = swipeState?.id === firstMsg.id ? swipeState.dx : 0;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							ref: (el) => {
+								for (const item of albumMsgs) messageNodeRefs.current[item.id] = el;
+							},
+							onPointerDown: (e) => handleRowPointerDown(e, firstMsg),
+							onPointerMove: handleRowPointerMove,
+							onPointerUp: handleRowPointerUp,
+							onPointerCancel: handleRowPointerUp,
+							onContextMenu: (e) => {
+								e.preventDefault();
+								setContextMenuMsg(firstMsg);
+							},
+							style: { touchAction: "pan-y" },
+							className: "relative select-none",
+							children: [currentSwipeDx > 8 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-sm pointer-events-none",
+								style: { opacity: Math.min(1, currentSwipeDx / 44) },
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CornerUpLeft, { className: "w-4 h-4" })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								style: {
+									transform: currentSwipeDx > 0 ? `translateX(${currentSwipeDx}px)` : void 0,
+									transition: currentSwipeDx > 0 ? "none" : "transform 160ms ease-out"
+								},
+								className: `flex flex-col ${isMine ? "items-end" : "items-start"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: `w-[266px] sm:w-[292px] rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.08)] ${isPrivacyChat ? isMine ? "bg-[#1F2C3D] text-slate-100 rounded-br-md border border-sky-500/20" : "bg-[#242B38] text-slate-100 rounded-bl-md border border-slate-700/80" : isMine ? "bg-[#DCEBFF] text-slate-900 rounded-br-md" : "bg-white text-slate-900 rounded-bl-md border border-slate-200/70"}`,
+									children: [
+										(firstMsg.forwarded || isGroup && !isMine && firstMsg.senderName || firstMsg.replyTo) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "px-2.5 pt-2 pb-1.5 space-y-1",
+											children: [
+												firstMsg.forwarded && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: `flex items-center gap-1 text-[11px] font-medium ${isPrivacyChat ? "text-slate-300" : "text-slate-500"}`,
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forward, { className: `w-3 h-3 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.forwardedLabel })]
+												}),
+												isGroup && !isMine && firstMsg.senderName && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: `text-[11px] font-bold truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
+													children: firstMsg.senderName
+												}),
+												firstMsg.replyTo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													onClick: () => scrollToMessageById(firstMsg.replyTo.id),
+													className: `w-full text-start rounded-lg border-s-3 px-2 py-1 text-xs flex items-center justify-between gap-2 ${isPrivacyChat ? "bg-[#181D27]/85 border-sky-400" : isMine ? "bg-white/65 border-[#167BE0]" : "bg-slate-100/80 border-[#167BE0]"}`,
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "min-w-0 flex-1",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+															className: `font-semibold text-[11px] truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
+															children: firstMsg.replyTo.senderName
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+															className: `text-[11.5px] truncate flex items-center gap-1 ${isPrivacyChat ? "text-slate-200" : "text-slate-700"}`,
+															children: [
+																firstMsg.replyTo.type === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3 h-3 shrink-0 opacity-75" }),
+																firstMsg.replyTo.type === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3 h-3 shrink-0 opacity-75" }),
+																/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	className: "truncate",
+																	children: firstMsg.replyTo.text
+																})
+															]
+														})]
+													}), albumReplyThumb ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+														src: albumReplyThumb,
+														alt: t.chatRoom.photoLabel,
+														className: "w-10 h-10 rounded-lg object-cover shrink-0 bg-slate-200"
+													}) : firstMsg.replyTo.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "w-10 h-10 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0",
+														children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 fill-current" })
+													}) : null]
+												})
+											]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "relative p-1",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "grid grid-cols-2 gap-1 rounded-xl overflow-hidden",
+													children: visibleTiles.map((tileMsg, tileIdx) => {
+														const tileSrc = getMediaDataUrl(tileMsg);
+														const isTileLoading = Boolean(downloadingMediaIds[tileMsg.id]);
+														const isLastWithMore = tileIdx === 3 && extraCount > 0;
+														const spanTwo = visibleTiles.length === 3 && tileIdx === 0;
+														const tileHeightClass = visibleTiles.length === 2 ? "h-[168px]" : spanTwo ? "col-span-2 h-[148px]" : "h-[126px]";
+														return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+															type: "button",
+															onClick: () => void openAlbumLightbox(albumMsgs, tileIdx),
+															className: `relative w-full ${tileHeightClass} overflow-hidden bg-slate-900/15 group focus:outline-none`,
+															children: [tileSrc ? tileMsg.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+																src: tileSrc,
+																muted: true,
+																playsInline: true,
+																preload: "metadata",
+																className: "w-full h-full object-cover"
+															}), !isLastWithMore && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																className: "absolute inset-0 flex items-center justify-center bg-black/20",
+																children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	className: "w-9 h-9 rounded-full bg-black/55 text-white flex items-center justify-center",
+																	children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 fill-current ms-0.5" })
+																})
+															})] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+																src: tileSrc,
+																alt: tileMsg.fileName || t.chatRoom.photoLabel,
+																className: "w-full h-full object-cover group-active:scale-[0.98] transition-transform"
+															}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																className: "w-full h-full flex flex-col items-center justify-center gap-1 bg-slate-800/75 text-white text-[11px]",
+																children: isTileLoading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-5 h-5 animate-spin" }) : tileMsg.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-5 h-5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-5 h-5" })
+															}), isLastWithMore && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																className: "absolute inset-0 bg-black/55 backdrop-blur-[1px] flex items-center justify-center text-white text-xl font-bold tracking-tight",
+																children: ["+", extraCount]
+															})]
+														}, tileMsg.id);
+													})
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "pointer-events-none absolute top-2.5 start-2.5 px-2 py-0.5 rounded-full bg-black/55 backdrop-blur-xs text-white text-[10.5px] font-semibold inline-flex items-center gap-1 tabular-nums",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Images, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: albumMsgs.length })]
+												}),
+												!albumCaption && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "pointer-events-none absolute bottom-2.5 end-2.5 px-2 py-0.5 rounded-full bg-black/55 text-white text-[10.5px] flex items-center gap-1 tabular-nums",
+													dir: "ltr",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatTime(lastMsg.createdAt, locale) }), isMine && (lastMsg.pendingSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3 h-3 text-white/80" }) : lastMsg.status === "seen" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5 text-sky-300" }) : lastMsg.status === "delivered" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5 text-white/85" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3.5 h-3.5 text-white/85" }))]
+												})
+											]
+										}),
+										albumCaption && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "px-3 pt-1 pb-2",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: `text-[14px] leading-relaxed whitespace-pre-wrap break-words ${isPrivacyChat ? "text-slate-100" : "text-slate-900"}`,
+												children: albumCaption
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex items-center justify-end gap-1 mt-1 text-[11px] tabular-nums opacity-75",
+												dir: "ltr",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatTime(lastMsg.createdAt, locale) }), isMine && (lastMsg.pendingSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3 h-3" }) : lastMsg.status === "seen" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: `w-3.5 h-3.5 ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}` }) : lastMsg.status === "delivered" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3.5 h-3.5" }))]
+											})]
+										})
+									]
+								}), renderMessageReactions(firstMsg, isMine)]
+							})]
+						}, `album_${entry.id}`);
+					}
+					const msg = entry.msg;
 					const isMine = msg.senderId === currentUser.id;
 					const isSearchHighlighted = searchOpen && searchQuery.trim() && searchMatches[searchMatchIdx] === msg.id;
 					if (msg.type === "missed_call") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -3210,16 +3526,38 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 									children: [msg.forwarded && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: `inline-flex items-center gap-1 text-[10.5px] font-medium border rounded-full px-2 py-0.5 shadow-2xs self-start ${isPrivacyChat ? "text-slate-200 bg-[#242B38] border-slate-700" : "text-slate-700 bg-white/90 border-slate-200/70"}`,
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forward, { className: `w-3 h-3 ${isPrivacyChat ? "text-sky-400" : "text-[#167BE0]"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.forwardedLabel })]
-									}), msg.replyTo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: `rounded-xl border-s-3 px-2.5 py-1 text-[11px] shadow-xs ${isPrivacyChat ? "bg-[#242B38] border-sky-400 text-slate-200" : "bg-white/90 border-[#167BE0] text-slate-700"}`,
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: `font-semibold block ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
-											children: msg.replyTo.senderName
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "truncate block max-w-[200px]",
-											children: msg.replyTo.text
-										})]
-									})]
+									}), msg.replyTo && (() => {
+										const voiceReplyThumb = resolveReplyThumb(msg.replyTo);
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => scrollToMessageById(msg.replyTo.id),
+											className: `text-start rounded-xl border-s-3 px-2.5 py-1 text-[11px] shadow-xs flex items-center justify-between gap-2 ${isPrivacyChat ? "bg-[#242B38] border-sky-400 text-slate-200" : "bg-white/90 border-[#167BE0] text-slate-700"}`,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0 flex-1",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: `font-semibold block truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
+													children: msg.replyTo.senderName
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "truncate flex items-center gap-1 max-w-[180px]",
+													children: [
+														msg.replyTo.type === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3 h-3 shrink-0 opacity-75" }),
+														msg.replyTo.type === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3 h-3 shrink-0 opacity-75" }),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "truncate",
+															children: msg.replyTo.text
+														})
+													]
+												})]
+											}), voiceReplyThumb ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: voiceReplyThumb,
+												alt: t.chatRoom.photoLabel,
+												className: "w-9 h-9 rounded-lg object-cover shrink-0 bg-slate-200"
+											}) : msg.replyTo.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "w-9 h-9 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-3.5 h-3.5 fill-current" })
+											}) : null]
+										});
+									})()]
 								}), msg.mediaExpired || expiredMediaIds[msg.id] ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: `max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 flex items-center gap-2 border ${isPrivacyChat ? "bg-[#242B38] border-slate-700 text-slate-300" : isMine ? "bg-[#DCEBFF]/70 border-[#C4DEFF] text-slate-600" : "bg-slate-100/90 border-slate-200 text-slate-600"}`,
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4 text-slate-400 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -3327,16 +3665,38 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 										className: `text-[11px] font-semibold mb-0.5 ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
 										children: msg.senderName
 									}),
-									msg.replyTo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: `mb-1.5 rounded-lg border-s-3 px-2.5 py-1.5 text-xs ${isPrivacyChat ? "bg-[#181D27]/85 border-sky-400" : isMine ? "bg-white/65 border-[#167BE0]" : "bg-slate-100/80 border-[#167BE0]"}`,
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: `font-semibold text-[11px] truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
-											children: msg.replyTo.senderName
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: `text-[11.5px] truncate ${isPrivacyChat ? "text-slate-200" : "text-slate-700"}`,
-											children: msg.replyTo.text
-										})]
-									}),
+									msg.replyTo && (() => {
+										const bubbleReplyThumb = resolveReplyThumb(msg.replyTo);
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => scrollToMessageById(msg.replyTo.id),
+											className: `w-full text-start mb-1.5 rounded-lg border-s-3 px-2.5 py-1.5 text-xs flex items-center justify-between gap-2 ${isPrivacyChat ? "bg-[#181D27]/85 border-sky-400" : isMine ? "bg-white/65 border-[#167BE0]" : "bg-slate-100/80 border-[#167BE0]"}`,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0 flex-1",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: `font-semibold text-[11px] truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
+													children: msg.replyTo.senderName
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: `text-[11.5px] truncate flex items-center gap-1 ${isPrivacyChat ? "text-slate-200" : "text-slate-700"}`,
+													children: [
+														msg.replyTo.type === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3 h-3 shrink-0 opacity-75" }),
+														msg.replyTo.type === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3 h-3 shrink-0 opacity-75" }),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "truncate",
+															children: msg.replyTo.text
+														})
+													]
+												})]
+											}), bubbleReplyThumb ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: bubbleReplyThumb,
+												alt: t.chatRoom.photoLabel,
+												className: "w-10 h-10 rounded-lg object-cover shrink-0 bg-slate-200"
+											}) : msg.replyTo.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "w-10 h-10 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 fill-current" })
+											}) : null]
+										});
+									})(),
 									(msg.type === "image" || msg.type === "video") && isViewOnceMsg ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										disabled: isMine || isViewOnceConsumed || isDownloadingMedia,
@@ -3681,29 +4041,50 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 								className: `text-xs mb-1.5 px-2 rounded-lg py-1 inline-block ${isPrivacyChat ? "text-rose-300 bg-[#242B38]" : "text-rose-600 bg-white/90"}`,
 								children: micError || composerError
 							}),
-							replyTo && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: `mb-2 px-3 py-2 rounded-2xl shadow-sm border flex items-center justify-between gap-2 ${isPrivacyChat ? "bg-[#242B38] border-slate-700" : "bg-white border-blue-100"}`,
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: `border-s-3 ps-2.5 min-w-0 ${isPrivacyChat ? "border-sky-400" : "border-[#167BE0]"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: `text-[11px] font-bold truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
-										children: [
-											t.chatRoom.replyingTo,
-											" · ",
-											replyTo.senderName
-										]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: `text-xs truncate ${isPrivacyChat ? "text-slate-300" : "text-slate-600"}`,
-										children: replyTo.text
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setReplyTo(null),
-									"aria-label": t.chatRoom.cancelReplyAria,
-									className: `w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${isPrivacyChat ? "hover:bg-slate-700 text-slate-300" : "hover:bg-slate-100 text-slate-400"}`,
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
-								})]
-							}),
+							replyTo && (() => {
+								const composerReplyThumb = resolveReplyThumb(replyTo);
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: `mb-2 px-3 py-2 rounded-2xl shadow-sm border flex items-center justify-between gap-2.5 ${isPrivacyChat ? "bg-[#242B38] border-slate-700" : "bg-white border-blue-100"}`,
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: `border-s-3 ps-2.5 min-w-0 flex-1 ${isPrivacyChat ? "border-sky-400" : "border-[#167BE0]"}`,
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: `text-[11px] font-bold truncate ${isPrivacyChat ? "text-sky-300" : "text-[#167BE0]"}`,
+												children: [
+													t.chatRoom.replyingTo,
+													" · ",
+													replyTo.senderName
+												]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: `text-xs truncate flex items-center gap-1 ${isPrivacyChat ? "text-slate-300" : "text-slate-600"}`,
+												children: [
+													replyTo.type === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3.5 h-3.5 shrink-0 opacity-75" }),
+													replyTo.type === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3.5 h-3.5 shrink-0 opacity-75" }),
+													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "truncate",
+														children: replyTo.text
+													})
+												]
+											})]
+										}),
+										composerReplyThumb ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+											src: composerReplyThumb,
+											alt: t.chatRoom.photoLabel,
+											className: "w-10 h-10 rounded-lg object-cover shrink-0 bg-slate-200"
+										}) : replyTo.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "w-10 h-10 rounded-lg bg-slate-900/80 text-white flex items-center justify-center shrink-0",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 fill-current" })
+										}) : null,
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => setReplyTo(null),
+											"aria-label": t.chatRoom.cancelReplyAria,
+											className: `w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${isPrivacyChat ? "hover:bg-slate-700 text-slate-300" : "hover:bg-slate-100 text-slate-400"}`,
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
+										})
+									]
+								});
+							})(),
 							sendMenuOpen && outboundTranslateEnabled && !recording && !pendingVoice && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: `mb-2.5 p-2.5 rounded-2xl shadow-lg border space-y-1.5 ${isPrivacyChat ? "bg-[#242B38] border-slate-700" : "bg-white border-blue-100"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -3837,7 +4218,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 											onClick: () => setTrayMode((prev) => prev === "attachments" ? "none" : "attachments"),
 											"aria-label": t.chatRoom.attachmentsAria,
 											className: `w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${trayMode === "attachments" ? isPrivacyChat ? "bg-sky-500/20 text-sky-300" : "bg-blue-50 text-[#167BE0]" : isPrivacyChat ? "text-slate-300 hover:bg-slate-700/60" : "text-slate-500 hover:bg-slate-100"}`,
-											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image, { className: "w-5 h-5" })
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-5 h-5" })
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", {
 											ref: textareaRef,
@@ -3915,7 +4296,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 								{
 									key: "gallery",
 									label: t.chatRoom.attachGallery,
-									icon: Image,
+									icon: Image$1,
 									tone: "bg-blue-50 text-[#167BE0]",
 									badge: void 0,
 									onClick: () => galleryInputRef.current?.click()
@@ -4574,7 +4955,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 											type: "button",
 											onClick: () => chatWallpaperInputRef.current?.click(),
 											className: "w-full min-h-[40px] px-3 py-2 rounded-xl border border-dashed border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-[#167BE0] text-xs font-semibold flex items-center justify-center gap-2 transition-colors",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: s.chooseWallpaperFromGallery })]
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: s.chooseWallpaperFromGallery })]
 										}), wallpaperError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: "text-[11px] text-rose-600 px-1",
 											children: wallpaperError
@@ -5642,134 +6023,210 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					})]
 				})
 			}),
-			lightboxMedia && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "fixed inset-0 z-50 bg-black/95 flex flex-col",
-				onClick: () => {
-					setLightboxMenuOpen(false);
-					setLightboxMedia(null);
-				},
-				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
-						className: "relative h-14 px-3 flex items-center justify-between text-white shrink-0 pt-safe",
-						onClick: (e) => e.stopPropagation(),
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: () => {
-									setLightboxMenuOpen(false);
-									setLightboxMedia(null);
-								},
-								"aria-label": t.profilePage.sections.closeLabel,
-								className: "w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "text-center min-w-0 px-2",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "text-xs font-semibold text-white truncate max-w-[180px]",
-									children: lightboxMedia.msg.fileName || (lightboxMedia.kind === "video" ? t.chatRoom.videoLabel : t.chatRoom.photoLabel)
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "text-[10px] text-slate-300 uppercase",
-									children: [lightboxMedia.msg.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal, lightboxMedia.msg.fileSize ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}` : ""]
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-1.5 shrink-0",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+			lightboxMedia && (() => {
+				const albumItems = lightboxMedia.albumItems || [];
+				const isAlbum = albumItems.length > 1;
+				const albumIdx = lightboxMedia.albumIndex ?? 0;
+				return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "fixed inset-0 z-50 bg-black/95 flex flex-col",
+					onClick: () => {
+						setLightboxMenuOpen(false);
+						setLightboxMedia(null);
+					},
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", {
+							className: "relative h-14 px-3 flex items-center justify-between text-white shrink-0 pt-safe",
+							onClick: (e) => e.stopPropagation(),
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
-									onClick: () => handleDownloadMediaToDevice(lightboxMedia.msg),
-									"aria-label": t.chatRoom.downloadFile,
-									title: t.chatRoom.downloadFile,
-									className: "w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4" })
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setLightboxMenuOpen((v) => !v),
-									"aria-label": t.chatRoom.mediaActionsAria,
+									onClick: () => {
+										setLightboxMenuOpen(false);
+										setLightboxMedia(null);
+									},
+									"aria-label": t.profilePage.sections.closeLabel,
 									className: "w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EllipsisVertical, { className: "w-5 h-5" })
-								})]
-							}),
-							lightboxMenuOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "absolute end-3 top-14 z-20 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-center min-w-0 px-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-xs font-semibold text-white truncate max-w-[180px] tabular-nums",
+										children: isAlbum ? `${albumIdx + 1} / ${albumItems.length}` : lightboxMedia.kind === "video" ? t.chatRoom.videoLabel : t.chatRoom.photoLabel
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "text-[10px] text-slate-300 uppercase",
+										children: [lightboxMedia.msg.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal, lightboxMedia.msg.fileSize ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}` : ""]
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-1.5 shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
-										onClick: () => {
-											setLightboxMenuOpen(false);
-											handleDownloadMediaToDevice(lightboxMedia.msg);
-										},
-										className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 text-[#167BE0]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.downloadFile })]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										onClick: () => handleDownloadMediaToDevice(lightboxMedia.msg),
+										"aria-label": t.chatRoom.downloadFile,
+										title: t.chatRoom.downloadFile,
+										className: "w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4" })
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
-										onClick: () => {
-											setLightboxMenuOpen(false);
-											handleShareMedia(lightboxMedia.msg);
-										},
-										className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "w-4 h-4 text-[#167BE0]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.actionShare })]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-										type: "button",
-										onClick: () => {
-											setLightboxMenuOpen(false);
-											setForwardMsg(lightboxMedia.msg);
-										},
-										className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forward, { className: "w-4 h-4 text-[#167BE0]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.actionForward })]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-										type: "button",
-										onClick: () => handleDeleteSingleMessage(lightboxMedia.msg),
-										className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-rose-50 text-rose-600 text-start",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.actionDelete })]
-									})
-								]
+										onClick: () => setLightboxMenuOpen((v) => !v),
+										"aria-label": t.chatRoom.mediaActionsAria,
+										className: "w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EllipsisVertical, { className: "w-5 h-5" })
+									})]
+								}),
+								lightboxMenuOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "absolute end-3 top-14 z-20 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => {
+												setLightboxMenuOpen(false);
+												handleDownloadMediaToDevice(lightboxMedia.msg);
+											},
+											className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4 text-[#167BE0]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.downloadFile })]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => {
+												setLightboxMenuOpen(false);
+												handleShareMedia(lightboxMedia.msg);
+											},
+											className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "w-4 h-4 text-[#167BE0]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.actionShare })]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => {
+												setLightboxMenuOpen(false);
+												setForwardMsg(lightboxMedia.msg);
+											},
+											className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forward, { className: "w-4 h-4 text-[#167BE0]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.actionForward })]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+											type: "button",
+											onClick: () => handleDeleteSingleMessage(lightboxMedia.msg),
+											className: "w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-rose-50 text-rose-600 text-start",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.actionDelete })]
+										})
+									]
+								})
+							]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "relative flex-1 flex items-center justify-center p-4 min-h-0",
+							onClick: (e) => {
+								e.stopPropagation();
+								if (lightboxMenuOpen) setLightboxMenuOpen(false);
+							},
+							onTouchStart: (e) => {
+								if (!isAlbum || e.touches.length !== 1) return;
+								lightboxTouchStartRef.current = {
+									x: e.touches[0].clientX,
+									y: e.touches[0].clientY
+								};
+							},
+							onTouchEnd: (e) => {
+								if (!isAlbum || !lightboxTouchStartRef.current || e.changedTouches.length !== 1) return;
+								const dx = e.changedTouches[0].clientX - lightboxTouchStartRef.current.x;
+								const dy = e.changedTouches[0].clientY - lightboxTouchStartRef.current.y;
+								lightboxTouchStartRef.current = null;
+								if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+									if (dx < 0 && albumIdx < albumItems.length - 1) navigateAlbumLightbox(albumIdx + 1);
+									else if (dx > 0 && albumIdx > 0) navigateAlbumLightbox(albumIdx - 1);
+								}
+							},
+							children: [
+								isAlbum && albumIdx > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: (e) => {
+										e.stopPropagation();
+										navigateAlbumLightbox(albumIdx - 1);
+									},
+									"aria-label": "Previous",
+									className: "absolute start-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronLeft, { className: "w-5 h-5" })
+								}),
+								lightboxMedia.loading || !lightboxMedia.src ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "flex flex-col items-center gap-2 text-white/80",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-8 h-8 animate-spin" })
+								}) : lightboxMedia.kind === "image" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+									src: lightboxMedia.src,
+									alt: lightboxMedia.msg.fileName || t.chatRoom.photoLabel,
+									className: "max-h-full max-w-full rounded-xl object-contain"
+								}, lightboxMedia.msg.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+									src: lightboxMedia.src,
+									controls: true,
+									autoPlay: true,
+									playsInline: true,
+									className: "max-h-full max-w-full rounded-xl object-contain"
+								}, lightboxMedia.msg.id),
+								isAlbum && albumIdx < albumItems.length - 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: (e) => {
+										e.stopPropagation();
+										navigateAlbumLightbox(albumIdx + 1);
+									},
+									"aria-label": "Next",
+									className: "absolute end-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronRight, { className: "w-5 h-5" })
+								})
+							]
+						}),
+						isAlbum && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "px-3 py-2 bg-black/75 border-t border-white/10 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar shrink-0",
+							onClick: (e) => e.stopPropagation(),
+							children: albumItems.map((it, idx) => {
+								const thumbSrc = getMediaDataUrl(it);
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => navigateAlbumLightbox(idx),
+									className: `relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border-2 transition-all ${idx === albumIdx ? "border-[#167BE0] scale-105 opacity-100" : "border-transparent opacity-60 hover:opacity-90"}`,
+									children: [thumbSrc ? it.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+										src: thumbSrc,
+										muted: true,
+										playsInline: true,
+										preload: "metadata",
+										className: "w-full h-full object-cover"
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+										src: thumbSrc,
+										alt: "",
+										className: "w-full h-full object-cover"
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "w-full h-full bg-slate-800 text-white/70 flex items-center justify-center",
+										children: it.type === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4" })
+									}), it.type === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "absolute inset-0 flex items-center justify-center bg-black/25 text-white",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-3.5 h-3.5 fill-current" })
+									})]
+								}, it.id);
 							})
-						]
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						className: "flex-1 flex items-center justify-center p-4 min-h-0",
-						onClick: (e) => {
-							e.stopPropagation();
-							if (lightboxMenuOpen) setLightboxMenuOpen(false);
-						},
-						children: lightboxMedia.kind === "image" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-							src: lightboxMedia.src,
-							alt: lightboxMedia.msg.fileName || t.chatRoom.photoLabel,
-							className: "max-h-full max-w-full rounded-xl object-contain"
-						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
-							src: lightboxMedia.src,
-							controls: true,
-							autoPlay: true,
-							playsInline: true,
-							className: "max-h-full max-w-full rounded-xl object-contain"
-						})
-					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "px-4 py-2.5 pb-safe bg-black/75 border-t border-white/10 flex items-center justify-between gap-3 text-white shrink-0",
-						onClick: (e) => e.stopPropagation(),
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-2 min-w-0 text-xs text-slate-200",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3.5 h-3.5 text-sky-400 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "truncate",
-								children: (() => {
-									const expAt = lightboxMedia.msg.expiresAt ?? lightboxMedia.msg.createdAt + 2592e6;
-									const daysLeft = Math.max(1, Math.ceil((expAt - Date.now()) / 864e5));
-									return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
-								})()
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "px-4 py-2.5 pb-safe bg-black/75 border-t border-white/10 flex items-center justify-between gap-3 text-white shrink-0",
+							onClick: (e) => e.stopPropagation(),
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2 min-w-0 text-xs text-slate-200",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3.5 h-3.5 text-sky-400 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "truncate",
+									children: (() => {
+										const expAt = lightboxMedia.msg.expiresAt ?? lightboxMedia.msg.createdAt + 2592e6;
+										const daysLeft = Math.max(1, Math.ceil((expAt - Date.now()) / 864e5));
+										return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
+									})()
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => handleDownloadMediaToDevice(lightboxMedia.msg),
+								className: "px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.downloadFile })]
 							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: () => handleDownloadMediaToDevice(lightboxMedia.msg),
-							className: "px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.chatRoom.downloadFile })]
-						})]
-					})
-				]
-			}),
+						})
+					]
+				});
+			})(),
 			viewOnceViewer && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "fixed inset-0 z-[60] bg-black flex flex-col select-none sur-view-once-protected",
 				onContextMenu: (e) => e.preventDefault(),

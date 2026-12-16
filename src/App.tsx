@@ -7,6 +7,7 @@ import { BottomNav } from "./components/BottomNav";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { authService, DEFAULT_PREFERENCES } from "./services/authService";
 import { dbService } from "./services/dbService";
+import { isUserEffectivelyOnline } from "./services/firebaseClient";
 import {
   endCallSignal,
   subscribeToIncomingCalls,
@@ -552,17 +553,70 @@ export default function App() {
     const uid = sessionUserId;
 
     loadContacts(token);
+    void dbService.updateMyPresence(token, true);
+
+    const syncOnReconnect = () => {
+      void dbService.updateMyPresence(token, true);
+      void flushPendingMessages(token);
+      void loadContacts(token);
+      const openPeer = activePeerIdRef.current;
+      if (openPeer) {
+        void loadMessagesForPeer(token, openPeer);
+      }
+    };
 
     const handleOnline = () => {
-      flushPendingMessages(token);
-      loadContacts(token);
+      syncOnReconnect();
     };
+
+    const handleOffline = () => {
+      void dbService.updateMyPresence(token, false);
+    };
+
+    const handleVisibilityPresence = () => {
+      if (document.visibilityState === "visible") {
+        void dbService.updateMyPresence(token, true);
+      } else {
+        void dbService.updateMyPresence(token, false);
+      }
+    };
+
+    const handlePageHide = () => {
+      void dbService.updateMyPresence(token, false);
+    };
+
+    const presenceHeartbeat = setInterval(() => {
+      if (
+        document.visibilityState === "visible" &&
+        (typeof navigator === "undefined" || navigator.onLine !== false)
+      ) {
+        void dbService.updateMyPresence(token, true);
+      }
+    }, 45_000);
+
+    const stalePresenceSweep = setInterval(() => {
+      const now = Date.now();
+      setContacts((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (c.isGroup || !c.user.online) return c;
+          const stillOnline = isUserEffectivelyOnline(c.user, now);
+          if (stillOnline) return c;
+          changed = true;
+          return { ...c, user: { ...c.user, online: false } };
+        });
+        return changed ? next : prev;
+      });
+    }, 30_000);
+
     window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    window.addEventListener("pagehide", handlePageHide);
+    document.addEventListener("visibilitychange", handleVisibilityPresence);
 
     const disconnect = dbService.connectRealtime(token, {
       onReconnect: () => {
-        flushPendingMessages(token);
-        loadContacts(token);
+        syncOnReconnect();
       },
       onNewMessage: (msg) => {
         const peerId = msg.isGroup
@@ -683,10 +737,47 @@ export default function App() {
     });
 
     return () => {
+      clearInterval(presenceHeartbeat);
+      clearInterval(stalePresenceSweep);
       window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("pagehide", handlePageHide);
+      document.removeEventListener("visibilitychange", handleVisibilityPresence);
+      void dbService.updateMyPresence(token, false);
       disconnect();
     };
-  }, [sessionUserId, sessionToken, loadContacts, flushPendingMessages, triggerMessageAlert]);
+  }, [
+    sessionUserId,
+    sessionToken,
+    loadContacts,
+    loadMessagesForPeer,
+    flushPendingMessages,
+    triggerMessageAlert,
+  ]);
+
+  // Live Online / Last seen listener for the currently open 1-to-1 chat peer
+  useEffect(() => {
+    if (
+      !sessionUserId ||
+      !sessionToken ||
+      sessionToken.startsWith("local_tok_") ||
+      !activePeerId ||
+      activePeerId.startsWith("grp_") ||
+      activePeerId.startsWith("usr_")
+    ) {
+      return;
+    }
+
+    return dbService.watchUserPresence(activePeerId, ({ userId, online, lastSeenAt }) => {
+      setContacts((prev) =>
+        prev.map((c) =>
+          c.user.id === userId
+            ? { ...c, user: { ...c.user, online, lastSeenAt } }
+            : c
+        )
+      );
+    });
+  }, [sessionUserId, sessionToken, activePeerId]);
 
   // Real-time Firestore listener for cross-device 1-to-1 incoming Audio/Video calls
   useEffect(() => {

@@ -24,8 +24,7 @@ import { useBackHandler } from "../utils/backNavigation";
 import { CALL_RING_TIMEOUT_SEC, startCallRingback } from "../utils/sound";
 import {
   buildAdaptiveVideoConstraints,
-  buildCleanAudioConstraints,
-  enhanceVoiceStreamClarity,
+  buildCallAudioConstraints,
   isWeakNetworkConnection,
   subscribeNetworkQuality,
 } from "../utils/audioClarity";
@@ -99,7 +98,7 @@ const FILTER_STYLES: Record<
 };
 
 function getSurBackNativePlugin(): {
-  setCallActive?: (opts: { active: boolean }) => Promise<void> | void;
+  setCallActive?: (opts: { active: boolean; isVideo?: boolean }) => Promise<void> | void;
   setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<void> | void;
   requestCallPermissions?: (opts: { video: boolean }) => Promise<{ granted?: boolean }>;
 } | null {
@@ -109,7 +108,7 @@ function getSurBackNativePlugin(): {
         Capacitor?: {
           Plugins?: {
             SurBack?: {
-              setCallActive?: (opts: { active: boolean }) => Promise<void> | void;
+              setCallActive?: (opts: { active: boolean; isVideo?: boolean }) => Promise<void> | void;
               setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<void> | void;
               requestCallPermissions?: (opts: { video: boolean }) => Promise<{ granted?: boolean }>;
             };
@@ -123,9 +122,9 @@ function getSurBackNativePlugin(): {
   }
 }
 
-function notifyNativeCallActive(active: boolean): void {
+function notifyNativeCallActive(active: boolean, isVideo = false): void {
   try {
-    void getSurBackNativePlugin()?.setCallActive?.({ active });
+    void getSurBackNativePlugin()?.setCallActive?.({ active, isVideo });
   } catch {
     // Ignore outside Android Capacitor
   }
@@ -385,15 +384,10 @@ export function VoiceCallModal({
         });
       if (!mountedRef.current) return;
       setAudioDevices(outputs);
-      const bt = outputs.find((d) => d.isBluetooth);
-      if (bt && !selectedSinkId) {
-        setAudioOutput("bluetooth");
-        setSelectedSinkId(bt.deviceId);
-      }
     } catch {
       // Ignore enumerateDevices restrictions
     }
-  }, [selectedSinkId]);
+  }, []);
 
   const applySinkId = useCallback(async (sinkId: string) => {
     const el = audioSinkElRef.current as
@@ -443,9 +437,8 @@ export function VoiceCallModal({
         localStreamRef.current = null;
       }
 
-      const weakNet = isWeakNetworkConnection(lowDataMode);
       const audioConstraint: boolean | MediaTrackConstraints = opts.wantAudio
-        ? buildCleanAudioConstraints(weakNet)
+        ? buildCallAudioConstraints()
         : false;
 
       const fallbackAudioConstraint: boolean | MediaTrackConstraints = opts.wantAudio
@@ -550,14 +543,19 @@ export function VoiceCallModal({
       }
 
       if (rawStream) {
-        const enhanced = opts.wantAudio
-          ? enhanceVoiceStreamClarity(rawStream, weakNet)
-          : {
-              stream: rawStream,
-              cleanup: () => rawStream?.getTracks().forEach((tr) => tr.stop()),
-            };
-        audioCleanupRef.current = enhanced.cleanup;
-        const stream = enhanced.stream;
+        // Use Android/Chromium native hardware-processed MediaStream directly for WebRTC calls.
+        // Avoids extra Web Audio AudioContext + MediaStreamDestination DSP pipelines that crash
+        // Android WebView audio renderers during MODE_IN_COMMUNICATION audio calls.
+        audioCleanupRef.current = () => {
+          rawStream?.getTracks().forEach((tr) => {
+            try {
+              tr.stop();
+            } catch {
+              // Ignore
+            }
+          });
+        };
+        const stream = rawStream;
 
         // Preserve current mute / cameraOff states on newly acquired stream
         stream.getAudioTracks().forEach((tr) => {
@@ -637,8 +635,11 @@ export function VoiceCallModal({
     setRtcState("idle");
     setPermissionNotice("");
     setAudioOutput(initialAudioMode);
-    notifyNativeCallActive(true);
-    notifyNativeAudioOutput(initialAudioMode);
+    // For audio calls on Android, defer MODE_IN_COMMUNICATION until after runtime permission check
+    // (handled inside initializeCall) so system permission dialogs never trigger PiP/audio conflict.
+    if (callType === "video") {
+      notifyNativeCallActive(true, true);
+    }
 
     const isRealFirebasePeer =
       !DEMO_AUTO_ANSWER_IDS.has(peer.id) &&
@@ -707,6 +708,8 @@ export function VoiceCallModal({
       }
 
       if (cancelled || !mountedRef.current) return;
+      notifyNativeCallActive(true, callType === "video");
+      notifyNativeAudioOutput(initialAudioMode);
       if (!isRealFirebasePeer) return;
 
       if (initialPhase === "outgoing") {
