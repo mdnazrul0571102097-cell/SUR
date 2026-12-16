@@ -25,23 +25,26 @@ const PALETTE = [
   "bg-cyan-700 text-white",
 ];
 
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
+function getInitials(name?: string | null): string {
+  const safe = typeof name === "string" ? name.trim() : "";
+  const parts = safe.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return "U";
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-function pickTone(name: string): string {
+function pickTone(name?: string | null): string {
+  const safe = typeof name === "string" ? name : "";
   let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  for (let i = 0; i < safe.length; i++) {
+    hash = (hash * 31 + safe.charCodeAt(i)) >>> 0;
   }
   return PALETTE[hash % PALETTE.length];
 }
 
 export function Avatar({ name, src, size = "md", online, onlineLabel, imgClassName }: AvatarProps) {
   const [imgError, setImgError] = useState(false);
+  const safeName = typeof name === "string" && name.trim() ? name : "SUR User";
   const showImage = Boolean(src) && !imgError;
 
   return (
@@ -49,7 +52,7 @@ export function Avatar({ name, src, size = "md", online, onlineLabel, imgClassNa
       {showImage ? (
         <img
           src={src}
-          alt={name}
+          alt={safeName}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
@@ -58,10 +61,10 @@ export function Avatar({ name, src, size = "md", online, onlineLabel, imgClassNa
         />
       ) : (
         <div
-          aria-label={name}
-          className={`${SIZE_CLASSES[size]} ${pickTone(name)} rounded-full flex items-center justify-center font-display font-semibold select-none`}
+          aria-label={safeName}
+          className={`${SIZE_CLASSES[size]} ${pickTone(safeName)} rounded-full flex items-center justify-center font-display font-semibold select-none`}
         >
-          {getInitials(name)}
+          {getInitials(safeName)}
         </div>
       )}
       {online === true && (

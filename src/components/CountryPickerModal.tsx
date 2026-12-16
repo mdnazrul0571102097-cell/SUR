@@ -42,7 +42,7 @@ export function CountryPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/45 backdrop-blur-xs"
+      className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center bg-slate-950/45 backdrop-blur-xs"
       onClick={onClose}
     >
       <div

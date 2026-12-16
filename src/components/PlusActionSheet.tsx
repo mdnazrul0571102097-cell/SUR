@@ -30,7 +30,7 @@ interface PlusActionSheetProps {
   contacts: ContactItem[];
   language: LanguageCode;
   onClose: () => void;
-  onRefreshContacts: () => void;
+  onRefreshContacts: () => Promise<void> | void;
   onSelectChat: (peerId: string) => void;
 }
 
@@ -127,7 +127,12 @@ export function PlusActionSheet({
   useEffect(() => {
     if (!open || subView !== "scan_barcode") return;
     let active = true;
-    QRCode.toDataURL(`SUR:${currentUser.id}`, {
+    const toDataURL =
+      QRCode?.toDataURL ||
+      (QRCode as unknown as { default?: { toDataURL?: typeof QRCode.toDataURL } })
+        ?.default?.toDataURL;
+    if (typeof toDataURL !== "function") return;
+    toDataURL(`SUR:${currentUser.id}`, {
       width: 240,
       margin: 2,
       color: { dark: "#167BE0", light: "#FFFFFF" },
@@ -376,9 +381,15 @@ export function PlusActionSheet({
           if (!ctx) return;
           ctx.drawImage(video, 0, 0, w, h);
           const imageData = ctx.getImageData(0, 0, w, h);
-          const code = jsQR(imageData.data, w, h, {
-            inversionAttempts: "attemptBoth",
-          });
+          const decodeQr =
+            typeof jsQR === "function"
+              ? jsQR
+              : (jsQR as unknown as { default?: typeof jsQR })?.default;
+          const code = decodeQr
+            ? decodeQr(imageData.data, w, h, {
+                inversionAttempts: "attemptBoth",
+              })
+            : null;
           if (code?.data) {
             const payload = code.data.trim();
             setQrInput(payload.replace(/^sur:/i, "").split("|")[0].trim());
@@ -413,14 +424,26 @@ export function PlusActionSheet({
   const allSurUsers = useMemo(() => {
     const map = new Map<string, User>();
     for (const c of directContacts) {
-      map.set(c.user.id, c.user);
-    }
-    for (const u of directoryUsers) {
-      if (!map.has(u.id)) {
-        map.set(u.id, u);
+      if (c?.user?.id) {
+        map.set(c.user.id, {
+          ...c.user,
+          name: c.user.name || c.user.phone || "SUR User",
+          phone: c.user.phone || "",
+        });
       }
     }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+    for (const u of directoryUsers) {
+      if (u?.id && !map.has(u.id)) {
+        map.set(u.id, {
+          ...u,
+          name: u.name || u.phone || "SUR User",
+          phone: u.phone || "",
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) =>
+      (a.name || "").localeCompare(b.name || "")
+    );
   }, [directContacts, directoryUsers]);
 
   const filteredGroupMembers = useMemo(() => {
@@ -429,10 +452,10 @@ export function PlusActionSheet({
     const digits = q.replace(/\D/g, "");
     return allSurUsers.filter(
       (u) =>
-        u.name.toLowerCase().includes(q) ||
-        u.id.toLowerCase().includes(q) ||
-        u.phone.toLowerCase().includes(q) ||
-        (digits.length >= 2 && u.phone.replace(/\D/g, "").includes(digits))
+        (u.name || "").toLowerCase().includes(q) ||
+        (u.id || "").toLowerCase().includes(q) ||
+        (u.phone || "").toLowerCase().includes(q) ||
+        (digits.length >= 2 && (u.phone || "").replace(/\D/g, "").includes(digits))
     );
   }, [allSurUsers, memberSearchQuery]);
 
@@ -461,7 +484,7 @@ export function PlusActionSheet({
     try {
       if (!existingIds.has(userId)) {
         await dbService.addContact(token, userId);
-        onRefreshContacts();
+        await Promise.resolve(onRefreshContacts());
       }
       resetAndClose();
       onSelectChat(userId);
@@ -532,9 +555,15 @@ export function PlusActionSheet({
         if (!ctx) return;
         ctx.drawImage(img, 0, 0, w, h);
         const imageData = ctx.getImageData(0, 0, w, h);
-        const code = jsQR(imageData.data, w, h, {
-          inversionAttempts: "attemptBoth",
-        });
+        const decodeQr =
+          typeof jsQR === "function"
+            ? jsQR
+            : (jsQR as unknown as { default?: typeof jsQR })?.default;
+        const code = decodeQr
+          ? decodeQr(imageData.data, w, h, {
+              inversionAttempts: "attemptBoth",
+            })
+          : null;
         if (code?.data) {
           const payload = code.data.trim();
           setQrInput(payload.replace(/^sur:/i, "").split("|")[0].trim());
@@ -562,7 +591,7 @@ export function PlusActionSheet({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-white flex flex-col">
+    <div className="fixed inset-0 z-[60] bg-white flex flex-col">
       {/* SUR Blue Sheet Header */}
       <header className="h-[58px] px-3 bg-[#167BE0] text-white flex items-center justify-between gap-2 shrink-0 pt-safe">
         <div className="flex items-center gap-2">

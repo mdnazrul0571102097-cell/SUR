@@ -11,6 +11,7 @@ import {
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from "firebase/firestore";
 
@@ -41,7 +42,9 @@ if (typeof window !== "undefined") {
 let resolvedDb: Firestore;
 try {
   resolvedDb = initializeFirestore(firebaseApp, {
-    localCache: persistentLocalCache(),
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
     // Automatically falls back to long-polling on slow 2G/3G or restricted mobile/Android WebView networks
     // while keeping full streaming speed on fast Wi-Fi/4G/5G connections.
     experimentalAutoDetectLongPolling: true,

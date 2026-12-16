@@ -276,20 +276,21 @@ export function installAudioAutoplayUnlock(): void {
   if (audioUnlockInstalled || typeof window === "undefined") return;
   audioUnlockInstalled = true;
 
+  const opts: AddEventListenerOptions = { capture: true, passive: true };
   const unlock = () => {
     const ctx = getSharedAudioContext();
     if (ctx && ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
     }
     if (ctx && ctx.state === "running") {
-      window.removeEventListener("pointerdown", unlock, true);
-      window.removeEventListener("touchstart", unlock, true);
+      window.removeEventListener("pointerdown", unlock, opts);
+      window.removeEventListener("touchstart", unlock, opts);
       window.removeEventListener("keydown", unlock, true);
     }
   };
 
-  window.addEventListener("pointerdown", unlock, true);
-  window.addEventListener("touchstart", unlock, true);
+  window.addEventListener("pointerdown", unlock, opts);
+  window.addEventListener("touchstart", unlock, opts);
   window.addEventListener("keydown", unlock, true);
 }
 

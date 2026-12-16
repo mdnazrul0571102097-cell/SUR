@@ -604,14 +604,29 @@ class SurDatabaseService {
     try {
       const snap = await getDocs(query(collection(firebaseDb, "users"), limit(100)));
       for (const d of snap.docs) {
-        const u = d.data() as User;
-        if (u.id !== uid) {
-          byId.set(u.id, {
-            ...u,
-            avatar: u.avatar || "",
-            online: isUserEffectivelyOnline(u),
-          });
-        }
+        const raw = d.data() as Partial<User> | undefined;
+        if (!raw) continue;
+        const resolvedId =
+          typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : d.id;
+        if (!resolvedId || resolvedId === uid) continue;
+        const resolvedName =
+          typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : "";
+        const resolvedPhone =
+          typeof raw.phone === "string" && raw.phone.trim() ? raw.phone.trim() : "";
+        // Skip incomplete/placeholder docs that lack both name and phone
+        if (!resolvedName && !resolvedPhone) continue;
+        byId.set(resolvedId, {
+          id: resolvedId,
+          name: resolvedName || resolvedPhone || "SUR User",
+          phone: resolvedPhone,
+          countryCode: typeof raw.countryCode === "string" ? raw.countryCode : "",
+          avatar: typeof raw.avatar === "string" ? raw.avatar : "",
+          status: typeof raw.status === "string" ? raw.status : "",
+          preferredLanguage: raw.preferredLanguage || "en",
+          online: isUserEffectivelyOnline(raw),
+          createdAt: typeof raw.createdAt === "number" ? raw.createdAt : 0,
+          lastSeenAt: typeof raw.lastSeenAt === "number" ? raw.lastSeenAt : 0,
+        });
       }
     } catch {
       // Offline/network fallback still exposes seeded SUR directory users
@@ -638,11 +653,25 @@ class SurDatabaseService {
     try {
       const snap = await getDoc(doc(firebaseDb, "users", cleanId));
       if (snap.exists()) {
-        const u = snap.data() as User;
+        const raw = snap.data() as Partial<User>;
+        const resolvedId =
+          typeof raw.id === "string" && raw.id.trim() ? raw.id.trim() : snap.id;
         return {
-          ...u,
-          avatar: u.avatar || "",
-          online: isUserEffectivelyOnline(u),
+          id: resolvedId,
+          name:
+            typeof raw.name === "string" && raw.name.trim()
+              ? raw.name.trim()
+              : typeof raw.phone === "string" && raw.phone.trim()
+                ? raw.phone.trim()
+                : "SUR User",
+          phone: typeof raw.phone === "string" ? raw.phone : "",
+          countryCode: typeof raw.countryCode === "string" ? raw.countryCode : "",
+          avatar: typeof raw.avatar === "string" ? raw.avatar : "",
+          status: typeof raw.status === "string" ? raw.status : "",
+          preferredLanguage: raw.preferredLanguage || "en",
+          online: isUserEffectivelyOnline(raw),
+          createdAt: typeof raw.createdAt === "number" ? raw.createdAt : 0,
+          lastSeenAt: typeof raw.lastSeenAt === "number" ? raw.lastSeenAt : 0,
         };
       }
     } catch {
@@ -651,7 +680,7 @@ class SurDatabaseService {
 
     const dir = await this.fetchDirectoryUsers(token);
     const lower = cleanId.toLowerCase();
-    return dir.find((u) => u.id.toLowerCase() === lower) || null;
+    return dir.find((u) => (u.id || "").toLowerCase() === lower) || null;
   }
 
   async searchUsersByPhone(token: string, phoneQuery: string): Promise<User[]> {
@@ -723,10 +752,10 @@ class SurDatabaseService {
       } catch {
         // Non-fatal preference cleanup
       }
-      // Create shared 1-to-1 conversation doc so the other phone immediately discovers this connection
-      // via its live conversations listener (e.g. instant two-way connect on QR scan).
+      // Create shared 1-to-1 conversation doc in the background so the other phone discovers this connection
+      // via its live conversations listener without blocking addContact on slow networks.
       if (targetSnap.exists() && !contactUserId.startsWith("grp_")) {
-        await ensureConversationDoc(
+        void ensureConversationDoc(
           getConversationId(uid, contactUserId),
           uid,
           contactUserId
@@ -737,6 +766,9 @@ class SurDatabaseService {
         : demoTarget!;
       return { ...target, avatar: target.avatar || "" };
     } catch (err) {
+      if (isTransientNetworkError(err)) {
+        throw new Error("Network connection failed. Please check your internet and try again.");
+      }
       handleFirestoreError(
         err,
         OperationType.WRITE,

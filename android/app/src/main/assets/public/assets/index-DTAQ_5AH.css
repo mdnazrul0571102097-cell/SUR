@@ -695,8 +695,8 @@
     bottom: calc(var(--spacing) * 32);
   }
 
-  .bottom-\[62px\] {
-    bottom: 62px;
+  .bottom-\[calc\(62px\+env\(safe-area-inset-bottom\,0px\)\)\] {
+    bottom: calc(62px + env(safe-area-inset-bottom, 0px));
   }
 
   .left-0 {
@@ -729,6 +729,10 @@
 
   .z-50 {
     z-index: 50;
+  }
+
+  .z-\[45\] {
+    z-index: 45;
   }
 
   .z-\[60\] {

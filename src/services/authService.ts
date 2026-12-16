@@ -1290,6 +1290,10 @@ class SurAuthService implements AuthProvider {
       };
     }
 
+    if (!firebaseAuth.currentUser || firebaseAuth.currentUser.uid !== userId) {
+      return () => {};
+    }
+
     const settingsRef = doc(firebaseDb, "users", userId, "private", "settings");
     const unsubscribeSnap = onSnapshot(
       settingsRef,
@@ -1308,11 +1312,12 @@ class SurAuthService implements AuthProvider {
         callbacks.onPreferencesUpdated(mergedPrefs);
       },
       (err) => {
-        // Ignore transient offline or post-signout permission errors cleanly
+        // Ignore transient offline, pre-auth, or post-signout permission errors cleanly without uncaught throws
         if (revokedTriggered || !firebaseAuth.currentUser) return;
-        if (err && (err as { code?: string }).code === "permission-denied") {
-          handleFirestoreError(err, OperationType.GET, `users/${userId}/private/settings`);
-        }
+        console.warn(
+          "[SUR Session] Private settings listener error:",
+          err instanceof Error ? err.message : String(err)
+        );
       }
     );
 

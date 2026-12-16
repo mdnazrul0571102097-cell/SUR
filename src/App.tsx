@@ -4,10 +4,12 @@ import { SurHeaderLogo } from "./components/SurHeaderLogo";
 import { Avatar } from "./components/Avatar";
 import { ChatsTab } from "./components/ChatsTab";
 import { BottomNav } from "./components/BottomNav";
+import { PlusActionSheet } from "./components/PlusActionSheet";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
+import { onAuthStateChanged } from "firebase/auth";
 import { authService, DEFAULT_PREFERENCES } from "./services/authService";
 import { dbService } from "./services/dbService";
-import { isUserEffectivelyOnline } from "./services/firebaseClient";
+import { firebaseAuth, isUserEffectivelyOnline } from "./services/firebaseClient";
 import {
   endCallSignal,
   subscribeToIncomingCalls,
@@ -54,10 +56,6 @@ const loadSearchContactsTab = () =>
   }));
 const loadChatRoom = () =>
   import("./components/ChatRoom").then((m) => ({ default: m.ChatRoom }));
-const loadPlusActionSheet = () =>
-  import("./components/PlusActionSheet").then((m) => ({
-    default: m.PlusActionSheet,
-  }));
 const loadVoiceCallModal = () =>
   import("./components/VoiceCallModal").then((m) => ({
     default: m.VoiceCallModal,
@@ -72,7 +70,6 @@ const loadAppLockScreen = () =>
 const StatusTab = lazy(loadStatusTab);
 const SearchContactsTab = lazy(loadSearchContactsTab);
 const ChatRoom = lazy(loadChatRoom);
-const PlusActionSheet = lazy(loadPlusActionSheet);
 const VoiceCallModal = lazy(loadVoiceCallModal);
 const ProfileModal = lazy(loadProfileModal);
 const AppLockScreen = lazy(loadAppLockScreen);
@@ -118,6 +115,9 @@ export default function App() {
     }
   });
   const [session, setSession] = useState<AuthSession | null>(initialCachedSession);
+  const [firebaseAuthUid, setFirebaseAuthUid] = useState<string | null>(
+    () => firebaseAuth.currentUser?.uid ?? null
+  );
   const [restoringSession, setRestoringSession] = useState(!initialCachedSession);
   const [activeTab, setActiveTab] = useState<TabKey>("chats");
   const [contacts, setContacts] = useState<ContactItem[]>(() =>
@@ -238,6 +238,12 @@ export default function App() {
     return subscribeRootBackToast(setShowExitToast);
   }, []);
 
+  useEffect(() => {
+    return onAuthStateChanged(firebaseAuth, (fbUser) => {
+      setFirebaseAuthUid(fbUser?.uid ?? null);
+    });
+  }, []);
+
   useBackHandler(
     Boolean(session) &&
       !isAppLocked &&
@@ -307,7 +313,6 @@ export default function App() {
       void loadStatusTab();
       void loadSearchContactsTab();
       void loadProfileModal();
-      void loadPlusActionSheet();
       void loadVoiceCallModal();
     }, 300);
 
@@ -550,9 +555,14 @@ export default function App() {
 
   const sessionUserId = session?.user.id || null;
   const sessionToken = session?.token || null;
+  const firebaseReady = Boolean(
+    sessionUserId &&
+      sessionToken &&
+      (sessionToken.startsWith("local_tok_") || firebaseAuthUid === sessionUserId)
+  );
 
   useEffect(() => {
-    if (!sessionUserId || !sessionToken) return;
+    if (!sessionUserId || !sessionToken || !firebaseReady) return;
     const token = sessionToken;
     const uid = sessionUserId;
 
@@ -782,6 +792,7 @@ export default function App() {
     loadMessagesForPeer,
     flushPendingMessages,
     triggerMessageAlert,
+    firebaseReady,
   ]);
 
   // Live Online / Last seen listener for the currently open 1-to-1 chat peer
@@ -789,6 +800,7 @@ export default function App() {
     if (
       !sessionUserId ||
       !sessionToken ||
+      !firebaseReady ||
       sessionToken.startsWith("local_tok_") ||
       !activePeerId ||
       activePeerId.startsWith("grp_") ||
@@ -806,13 +818,14 @@ export default function App() {
         )
       );
     });
-  }, [sessionUserId, sessionToken, activePeerId]);
+  }, [sessionUserId, sessionToken, firebaseReady, activePeerId]);
 
   // Real-time subcollection listener for the currently open chat so every message arrives instantly
   useEffect(() => {
     if (
       !sessionUserId ||
       !sessionToken ||
+      !firebaseReady ||
       sessionToken.startsWith("local_tok_") ||
       !activePeerId
     ) {
@@ -863,11 +876,16 @@ export default function App() {
         }
       }
     });
-  }, [sessionUserId, sessionToken, activePeerId]);
+  }, [sessionUserId, sessionToken, firebaseReady, activePeerId]);
 
   // Real-time Firestore listener for cross-device 1-to-1 incoming Audio/Video calls
   useEffect(() => {
-    if (!sessionUserId || !sessionToken || sessionToken.startsWith("local_tok_")) {
+    if (
+      !sessionUserId ||
+      !sessionToken ||
+      !firebaseReady ||
+      sessionToken.startsWith("local_tok_")
+    ) {
       return;
     }
 
@@ -949,12 +967,12 @@ export default function App() {
     return () => {
       unsubscribeCalls();
     };
-  }, [sessionUserId, sessionToken, loadContacts]);
+  }, [sessionUserId, sessionToken, firebaseReady, loadContacts]);
 
   // Real-time Active Devices & Remote Logout enforcement (immediately drops revoked devices to Login screen)
   useEffect(() => {
     void initDeviceSessionIdentity();
-    if (!sessionUserId || !sessionToken) return;
+    if (!sessionUserId || !sessionToken || !firebaseReady) return;
 
     const unsubscribe = authService.subscribeToSessionUpdates(
       sessionUserId,
@@ -1026,7 +1044,7 @@ export default function App() {
       document.removeEventListener("visibilitychange", handleActiveHeartbeat);
       window.removeEventListener("focus", handleActiveHeartbeat);
     };
-  }, [sessionUserId, sessionToken, language]);
+  }, [sessionUserId, sessionToken, firebaseReady, language]);
 
   const handleAuthenticated = (authSession: AuthSession) => {
     setSessionNotice("");
@@ -1545,20 +1563,18 @@ export default function App() {
         )}
       </main>
 
-      {/* Floating + Action Sheet (mounted only when open) */}
+      {/* Floating + Action Sheet (mounted immediately when open) */}
       {plusMenuOpen && (
-        <Suspense fallback={null}>
-          <PlusActionSheet
-            open={plusMenuOpen}
-            token={session.token}
-            currentUser={session.user}
-            contacts={contacts}
-            language={language}
-            onClose={() => setPlusMenuOpen(false)}
-            onRefreshContacts={() => loadContacts(session.token)}
-            onSelectChat={handleOpenChat}
-          />
-        </Suspense>
+        <PlusActionSheet
+          open={plusMenuOpen}
+          token={session.token}
+          currentUser={session.user}
+          contacts={contacts}
+          language={language}
+          onClose={() => setPlusMenuOpen(false)}
+          onRefreshContacts={() => loadContacts(session.token)}
+          onSelectChat={handleOpenChat}
+        />
       )}
 
       {/* Audio & Video Call Overlay (mounted only during active call) */}

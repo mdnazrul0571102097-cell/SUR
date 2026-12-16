@@ -595,7 +595,7 @@ export const ChatsTab = memo(function ChatsTab({
             style={
               pullOffset > 0
                 ? { transform: `translateY(${pullOffset}px)`, transition: "none" }
-                : { transform: "translateY(0px)", transition: "transform 180ms ease-out" }
+                : undefined
             }
             className="flex-1 overflow-y-auto sur-scroll divide-y divide-slate-100 pb-20 md:pb-20"
           >
@@ -618,7 +618,7 @@ export const ChatsTab = memo(function ChatsTab({
             type="button"
             aria-label={t.chats.newChatAria}
             onClick={onOpenPlusMenu}
-            className="fixed bottom-[62px] end-4 md:absolute md:bottom-5 md:end-4 z-30 w-[45px] h-[45px] rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white shadow-lg shadow-[#167BE0]/28 flex items-center justify-center transition-all"
+            className="fixed bottom-[calc(62px+env(safe-area-inset-bottom,0px))] end-4 md:absolute md:bottom-5 md:end-4 z-[45] w-[45px] h-[45px] rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white shadow-lg shadow-[#167BE0]/28 flex items-center justify-center transition-all cursor-pointer"
           >
             <Plus className="w-[22px] h-[22px]" strokeWidth={2.4} />
           </button>
