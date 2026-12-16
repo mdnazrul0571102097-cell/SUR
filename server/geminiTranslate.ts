@@ -15,6 +15,15 @@ const LANGUAGE_NAMES: Record<LanguageCode, string> = {
   es: "Spanish",
 };
 
+const LANGUAGE_SCRIPT_INSTRUCTIONS: Record<LanguageCode, string> = {
+  en: "Natural, idiomatic everyday English in Latin script.",
+  bn: "Natural, idiomatic Bangladeshi/standard Bengali (বাংলা) strictly in Bengali script (বাংলা লিপি). Do NOT output Hindi, Urdu, or Romanized Banglish.",
+  ar: "Natural, clear, idiomatic Arabic (العربية) strictly in Arabic script. Use modern everyday Arabic understood across Saudi Arabia, Gulf, and all Arab countries. Do NOT output Urdu/Persian words or Latin transliteration.",
+  ur: "Natural, idiomatic everyday Urdu (اردو) strictly in Urdu Perso-Arabic script (نستعلیق/اردو). Do NOT output Hindi Devanagari or Arabic phrasing.",
+  hi: "Natural, idiomatic everyday Hindi (हिन्दी) strictly in Devanagari script (देवनागरी). Do NOT output Urdu script, Bengali script, or Hinglish.",
+  es: "Natural, idiomatic everyday Spanish (Español) strictly in Latin script with proper Spanish accents and punctuation.",
+};
+
 const TTS_LOCALE_MAP: Record<LanguageCode, string> = {
   bn: "bn-BD",
   en: "en-IN",
@@ -23,6 +32,48 @@ const TTS_LOCALE_MAP: Record<LanguageCode, string> = {
   hi: "hi-IN",
   es: "es-ES",
 };
+
+function matchesExpectedTargetScript(text: string, targetLanguage: LanguageCode): boolean {
+  const clean = text.trim();
+  if (!clean) return false;
+  // If input is purely digits/punctuation/emojis, any output is fine
+  if (!/\p{L}/u.test(clean)) return true;
+  if (targetLanguage === "bn") return /[\u0980-\u09FF]/.test(clean);
+  if (targetLanguage === "hi") return /[\u0900-\u097F]/.test(clean);
+  if (targetLanguage === "ar") {
+    return /[\u0600-\u06FF]/.test(clean) && !/[ٹڈڑںےھپچژگک]/.test(clean);
+  }
+  if (targetLanguage === "ur") return /[\u0600-\u06FF]/.test(clean);
+  if (targetLanguage === "en" || targetLanguage === "es") return /[A-Za-z]/.test(clean);
+  return true;
+}
+
+function getHumanTtsStyle(targetLanguage: LanguageCode, gender: VoiceGender): string {
+  const isMale = gender === "male";
+  switch (targetLanguage) {
+    case "ar":
+      return isMale
+        ? "Speak like a real, warm, friendly Arabic-speaking man having an everyday conversation with a close friend. Use a smooth, natural, relaxed adult male voice with genuine human warmth, lively conversational rhythm, and clear Arabic pronunciation—never robotic, artificial, or monotone."
+        : "Speak like a real, warm, friendly Arabic-speaking woman having an everyday conversation with a close friend. Use a smooth, natural, lively voice with genuine human warmth and clear Arabic pronunciation—never robotic or monotone.";
+    case "es":
+      return isMale
+        ? "Speak like a real, warm, friendly Spanish-speaking man having a relaxed everyday conversation. Use natural human phrasing, lively intonation, and clear pronunciation—never robotic or monotone."
+        : "Speak like a real, warm, friendly Spanish-speaking woman having a relaxed everyday conversation. Use natural human phrasing, lively intonation, and clear pronunciation—never robotic or monotone.";
+    case "hi":
+      return isMale
+        ? "Speak like a real, warm, friendly South Asian man having a natural everyday conversation in Hindi. Use relaxed, lively human intonation, natural speaking pace, and authentic warmth—never robotic, stiff, or overly slow."
+        : "Speak like a real, warm, friendly South Asian woman having a natural everyday conversation in Hindi. Use relaxed, lively human intonation, natural speaking pace, and authentic warmth—never robotic, stiff, or overly slow.";
+    case "ur":
+      return isMale
+        ? "Speak like a real, warm, friendly South Asian man having a natural everyday conversation in Urdu. Use relaxed, lively human intonation, natural speaking pace, and authentic warmth—never robotic, stiff, or overly slow."
+        : "Speak like a real, warm, friendly South Asian woman having a natural everyday conversation in Urdu. Use relaxed, lively human intonation, natural speaking pace, and authentic warmth—never robotic, stiff, or overly slow.";
+    default:
+      // Warm, natural everyday Bangladeshi / South Asian human conversational voice (Bengali & English)
+      return isMale
+        ? "Speak like a real, warm, friendly Bangladeshi / South Asian man talking naturally to a friend in everyday life. Keep the speed, pitch, breath, and rhythm completely natural and lively like a real human conversation—warm, clear, expressive, and never robotic, artificial, or overly slow."
+        : "Speak like a real, warm, friendly Bangladeshi / South Asian woman talking naturally to a friend in everyday life. Keep the speed, pitch, breath, and rhythm completely natural and lively like a real human conversation—warm, clear, expressive, and never robotic, artificial, or overly slow.";
+  }
+}
 
 const TRANSLATION_CACHE = new Map<
   string,
@@ -180,46 +231,111 @@ async function generateTextTranslation(
   ai: GoogleGenAI,
   model: string,
   text: string,
-  targetName: string
+  targetLanguage: LanguageCode
 ): Promise<{ detectedLanguage: string; translatedText: string }> {
+  const targetName = LANGUAGE_NAMES[targetLanguage];
+  const scriptRule = LANGUAGE_SCRIPT_INSTRUCTIONS[targetLanguage];
   const isGemini4 = model.startsWith("gemini-4-");
-  const response = await withTimeout(
-    ai.models.generateContent({
-      model,
-      contents: `Detect the language (including regional dialects, mixed languages, or Romanized scripts like Banglish, Hinglish, Arabizi, or Roman Urdu) of the following chat message and translate it into natural, idiomatic, grammatically accurate ${targetName} using the proper native script for ${targetName}.\nPreserve emojis, numbers, names, punctuation, and URLs.\n\nMessage:\n${text}`,
-      config: {
-        abortSignal: AbortSignal.timeout(20000),
-        ...(isGemini4
-          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-          : { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }),
-        systemInstruction:
-          "You are an expert multilingual chat translator fluent in Bengali, Arabic, Urdu, Hindi, English, Spanish, and colloquial dialects or Romanized transliterations. Return ONLY valid JSON with detectedLanguage (short language name in English) and translatedText (fluent, accurate translation strictly in the requested target language's native script).",
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            detectedLanguage: {
-              type: Type.STRING,
-              description: "Detected source language name in English, e.g. Arabic, Bengali, Hindi, Urdu, Spanish, English",
-            },
-            translatedText: {
-              type: Type.STRING,
-              description: "The natural, accurate translated text in the requested target language",
-            },
-          },
-          required: ["detectedLanguage", "translatedText"],
-        },
-      },
-    }),
-    21000,
-    "Translation request"
-  );
+  const prompt = [
+    `Detect the true source language of the following chat message (including Bengali, Arabic, Urdu, Hindi, Spanish, English, regional dialects, and Romanized chat like Banglish, Hinglish, Roman Urdu, or Arabizi).`,
+    `Translate the full meaning accurately into ${targetName}.`,
+    `Target requirement: ${scriptRule}`,
+    `Never transliterate words phonetically into the target script—always translate the actual meaning naturally.`,
+    `Preserve emojis, numbers, proper names, punctuation, and URLs.`,
+    ``,
+    `Message:`,
+    text,
+  ].join("\n");
 
-  const raw = (response.text ?? "{}").trim();
-  const parsed = parseJsonObjectSafe(raw);
+  const systemInstruction =
+    "You are an expert multilingual chat translator fluent in Bengali, Arabic, Urdu, Hindi, English, Spanish, regional dialects, and Romanized chat (Banglish, Hinglish, Roman Urdu, Arabizi). Always translate the true meaning into natural, idiomatic phrasing strictly in the requested target language and its native script. Return ONLY valid JSON with detectedLanguage and translatedText.";
+
+  let raw = "";
+  const interactionsApi = (
+    ai as unknown as {
+      interactions?: {
+        create?: (req: Record<string, unknown>) => Promise<{ output_text?: string }>;
+      };
+    }
+  ).interactions;
+
+  if (interactionsApi && typeof interactionsApi.create === "function") {
+    try {
+      const interaction = await withTimeout(
+        interactionsApi.create({
+          model,
+          input: prompt,
+          system_instruction: systemInstruction,
+          generation_config: {
+            thinking_level: isGemini4 ? "low" : "minimal",
+          },
+          response_format: {
+            type: "object",
+            properties: {
+              detectedLanguage: {
+                type: "string",
+                description:
+                  "Detected source language name in English, e.g. Bengali, Arabic, Urdu, Hindi, Spanish, English",
+              },
+              translatedText: {
+                type: "string",
+                description:
+                  "The natural, accurate translated text strictly in the requested target language and native script",
+              },
+            },
+            required: ["detectedLanguage", "translatedText"],
+          },
+          store: false,
+        }),
+        20000,
+        "Translation request"
+      );
+      raw = (interaction.output_text ?? "").trim();
+    } catch {
+      raw = "";
+    }
+  }
+
+  if (!raw) {
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          abortSignal: AbortSignal.timeout(20000),
+          ...(isGemini4
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : { thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }),
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              detectedLanguage: {
+                type: Type.STRING,
+                description:
+                  "Detected source language name in English, e.g. Arabic, Bengali, Hindi, Urdu, Spanish, English",
+              },
+              translatedText: {
+                type: Type.STRING,
+                description:
+                  "The natural, accurate translated text strictly in the requested target language and native script",
+              },
+            },
+            required: ["detectedLanguage", "translatedText"],
+          },
+        },
+      }),
+      21000,
+      "Translation request"
+    );
+    raw = (response.text ?? "{}").trim();
+  }
+
+  const parsed = parseJsonObjectSafe(raw || "{}");
   return {
     detectedLanguage: parsed.detectedLanguage || "Auto",
-    translatedText: parsed.translatedText || text,
+    translatedText: (parsed.translatedText || "").trim() || text,
   };
 }
 
@@ -234,26 +350,97 @@ export async function translateTextWithGemini(
   }
 
   const ai = getAiClient();
-  const targetName = LANGUAGE_NAMES[targetLanguage];
-  const modelsToTry = ["gemini-4-hydrogen", "gemini-3.5-flash-lite"];
+  const modelsToTry = ["gemini-3.5-flash-lite", "gemini-4-hydrogen"];
 
   let lastError: unknown;
+  let fallbackResult: { detectedLanguage: string; translatedText: string } | null = null;
   for (let i = 0; i < modelsToTry.length; i++) {
     try {
-      const result = await generateTextTranslation(ai, modelsToTry[i], text, targetName);
-      setCachedTranslation(cacheKey, result);
-      return result;
+      const result = await generateTextTranslation(
+        ai,
+        modelsToTry[i],
+        text,
+        targetLanguage
+      );
+      if (matchesExpectedTargetScript(result.translatedText, targetLanguage)) {
+        setCachedTranslation(cacheKey, result);
+        return result;
+      }
+      fallbackResult = result;
     } catch (err) {
       lastError = err;
-      if (i < modelsToTry.length - 1) {
-        await sleep(250);
-      }
     }
+    if (i < modelsToTry.length - 1) {
+      await sleep(250);
+    }
+  }
+  if (fallbackResult) {
+    setCachedTranslation(cacheKey, fallbackResult);
+    return fallbackResult;
   }
   throw formatReadableGeminiError(lastError);
 }
 
 export type VoiceGender = "female" | "male";
+
+const TTS_MODEL_COOLDOWN = new Map<string, number>();
+
+function ensureWavBase64(rawBase64: string, mimeType?: string): string {
+  const buf = Buffer.from(rawBase64, "base64");
+  if (buf.length >= 4 && buf.subarray(0, 4).toString("ascii") === "RIFF") {
+    return rawBase64;
+  }
+  const mimeLower = (mimeType || "").toLowerCase();
+  const rateMatch = mimeLower.match(/rate=(\d+)/);
+  const channelsMatch = mimeLower.match(/channels=(\d+)/);
+  const sampleRate = rateMatch ? Number(rateMatch[1]) || 24000 : 24000;
+  const numChannels = channelsMatch ? Number(channelsMatch[1]) || 1 : 1;
+  const bitsPerSample = 16;
+  const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const blockAlign = numChannels * (bitsPerSample / 8);
+
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0, 4, "ascii");
+  header.writeUInt32LE(36 + buf.length, 4);
+  header.write("WAVE", 8, 4, "ascii");
+  header.write("fmt ", 12, 4, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, 4, "ascii");
+  header.writeUInt32LE(buf.length, 40);
+
+  return Buffer.concat([header, buf]).toString("base64");
+}
+
+function getShortConversationalPrompt(
+  text: string,
+  targetLanguage: LanguageCode,
+  gender: VoiceGender
+): string {
+  const isMale = gender === "male";
+  const persona =
+    targetLanguage === "ar"
+      ? isMale
+        ? "warm, friendly Arabic man"
+        : "sweet, warm Arabic woman"
+      : targetLanguage === "es"
+        ? isMale
+          ? "warm, friendly Spanish man"
+          : "sweet, warm Spanish woman"
+        : targetLanguage === "hi" || targetLanguage === "ur"
+          ? isMale
+            ? "warm, friendly South Asian man"
+            : "sweet, warm South Asian woman"
+          : isMale
+            ? "warm, friendly Bangladeshi man"
+            : "sweet, warm Bangladeshi woman";
+  return `Say warmly and naturally like a ${persona} speaking to a friend: ${text}`;
+}
 
 export async function synthesizeSpeechWithGemini(
   text: string,
@@ -269,37 +456,51 @@ export async function synthesizeSpeechWithGemini(
   }
 
   const ttsAi = getTtsClient();
-  const targetName = LANGUAGE_NAMES[targetLanguage];
   const ttsLocale = TTS_LOCALE_MAP[targetLanguage] || "en-IN";
-  const voiceCandidates =
-    normalizedGender === "male" ? ["Puck", "Charon"] : ["Zephyr", "Kore"];
-  const modelsToTry = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts"];
-  const humanStyle =
+  // Keep the sweet, warm, natural primary human voices consistently across failover models:
+  // Puck (warm natural male), Kore (sweet natural female), and Charon for Arabic male.
+  const primaryVoice =
     normalizedGender === "male"
-      ? `Speak like a real, warm, friendly South Asian / Bangladeshi man having a natural everyday conversation in ${targetName}. Use lively, authentic human intonation, natural normal conversational pace and pitch, gentle phrasing, and clear native pronunciation — never robotic, flat, or monotone.`
-      : `Speak like a real, warm, friendly South Asian / Bangladeshi woman having a natural everyday conversation in ${targetName}. Use lively, authentic human intonation, natural normal conversational pace and pitch, gentle phrasing, and clear native pronunciation — never robotic, flat, or monotone.`;
+      ? targetLanguage === "ar"
+        ? "Charon"
+        : "Puck"
+      : "Kore";
+  const modelsToTry = [
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-3.8-flash-tts",
+    "gemini-2.5-flash-preview-tts",
+  ];
+  const humanStyle = getHumanTtsStyle(targetLanguage, normalizedGender);
+  const now = Date.now();
 
   let lastError: unknown;
   for (let attempt = 0; attempt < modelsToTry.length; attempt++) {
     const model = modelsToTry[attempt];
-    const voiceName = voiceCandidates[attempt % voiceCandidates.length];
+    const cooldownUntil = TTS_MODEL_COOLDOWN.get(model) || 0;
+    if (cooldownUntil > now) {
+      continue;
+    }
+
+    const isGemini38 = model.startsWith("gemini-3.8-");
     try {
       let base64Audio: string | undefined;
+      let returnedMimeType: string | undefined;
 
-      // Preferred v1beta Interactions API for gemini-3.8 TTS (returns complete natural 24kHz WAV)
-      const interactionsApi = (
-        ttsAi as unknown as {
-          interactions?: {
-            create?: (req: Record<string, unknown>) => Promise<{
-              output_audio?: { data?: string };
-              outputs?: Array<{ type?: string; data?: string }>;
-            }>;
-          };
-        }
-      ).interactions;
+      if (isGemini38) {
+        // Preferred v1beta Interactions API for gemini-3.8 TTS (returns complete natural 24kHz WAV)
+        const interactionsApi = (
+          ttsAi as unknown as {
+            interactions?: {
+              create?: (req: Record<string, unknown>) => Promise<{
+                output_audio?: { data?: string; mime_type?: string };
+                outputs?: Array<{ type?: string; data?: string; mime_type?: string }>;
+              }>;
+            };
+          }
+        ).interactions;
 
-      if (interactionsApi && typeof interactionsApi.create === "function") {
-        try {
+        if (interactionsApi && typeof interactionsApi.create === "function") {
           const interaction = await withTimeout(
             interactionsApi.create({
               model,
@@ -317,69 +518,67 @@ export async function synthesizeSpeechWithGemini(
               ],
               response_format: { type: "audio" },
               generation_config: {
-                speech_config: [{ language: ttsLocale, voice: voiceName }],
+                speech_config: [{ language: ttsLocale, voice: primaryVoice }],
               },
               store: false,
             }),
-            29000,
+            12000,
             "Speech synthesis"
           );
-          base64Audio =
-            interaction.output_audio?.data ||
-            interaction.outputs?.find((o) => o?.type === "audio" && typeof o.data === "string")
-              ?.data;
-        } catch (interErr) {
-          lastError = interErr;
+          const audioOut =
+            interaction.output_audio ||
+            interaction.outputs?.find((o) => o?.type === "audio" && typeof o.data === "string");
+          base64Audio = audioOut?.data;
+          returnedMimeType = audioOut?.mime_type || "audio/wav";
         }
-      }
-
-      // Secondary fallback to generateContent if Interactions API returned no audio
-      if (!base64Audio) {
+      } else {
+        // High-quality Gemini 3.1 / 2.5 TTS failover via generateContent (returns 24kHz PCM -> wrapped as WAV)
         const response = await withTimeout(
           ttsAi.models.generateContent({
             model,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    text: cleanText,
-                    speechMetadata: {
-                      style: humanStyle,
-                    },
-                  },
-                ],
-              },
-            ],
+            contents: getShortConversationalPrompt(cleanText, targetLanguage, normalizedGender),
             config: {
-              abortSignal: AbortSignal.timeout(28000),
+              abortSignal: AbortSignal.timeout(18000),
               responseModalities: ["AUDIO"],
               speechConfig: {
                 voiceConfig: {
-                  prebuiltVoiceConfig: { voiceName },
+                  prebuiltVoiceConfig: { voiceName: primaryVoice },
                 },
               },
             },
           }),
-          29000,
+          19000,
           "Speech synthesis"
         );
-        base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+        const inlineData = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+        base64Audio = inlineData?.data;
+        returnedMimeType = inlineData?.mimeType;
       }
 
       if (!base64Audio) {
         throw new Error("Voice synthesis did not return audio output.");
       }
 
+      const wavBase64 = ensureWavBase64(base64Audio, returnedMimeType);
       const result = {
-        audioBase64: base64Audio,
+        audioBase64: wavBase64,
         mimeType: "audio/wav",
       };
       setCachedTts(cacheKey, result);
       return result;
     } catch (err) {
       lastError = err;
-      if (attempt < modelsToTry.length - 1) await sleep(300);
+      const errMsg = err instanceof Error ? err.message : String(err || "");
+      if (
+        errMsg.includes("429") ||
+        errMsg.includes("RESOURCE_EXHAUSTED") ||
+        errMsg.includes("Rate limit") ||
+        (isGemini38 && errMsg.includes("timed out"))
+      ) {
+        // Put rate-limited/stalled TTS model on temporary cooldown so users get instant sweet audio
+        TTS_MODEL_COOLDOWN.set(model, Date.now() + 10 * 60 * 1000);
+      }
+      if (attempt < modelsToTry.length - 1) await sleep(150);
     }
   }
 
@@ -404,7 +603,7 @@ export async function synthesizeSpeechWithGemini(
     if (buffers.length > 0) {
       const mergedMp3 = Buffer.concat(buffers);
       if (normalizedGender === "male") {
-        const maleWavBase64 = await convertMp3ToMaleWav(mergedMp3);
+        const maleWavBase64 = await convertMp3ToMaleWav(mergedMp3, targetLanguage);
         if (maleWavBase64) {
           const fallbackResult = {
             audioBase64: maleWavBase64,
@@ -428,11 +627,18 @@ export async function synthesizeSpeechWithGemini(
   throw formatReadableGeminiError(lastError);
 }
 
-async function convertMp3ToMaleWav(mp3Buf: Buffer): Promise<string | null> {
+async function convertMp3ToMaleWav(
+  mp3Buf: Buffer,
+  targetLanguage: LanguageCode
+): Promise<string | null> {
   const tmpDir = os.tmpdir();
   const id = `sur_male_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const inputPath = path.join(tmpDir, `${id}.mp3`);
   const outputPath = path.join(tmpDir, `${id}.wav`);
+  // Gentle, natural male vocal shift (0.86 for Bangladeshi/South Asian/general, 0.82 for Arabic)
+  // so voices stay warm and human without sounding robotic or overly deep.
+  const rateFactor = targetLanguage === "ar" ? 0.82 : 0.86;
+  const tempoFactor = Number((1 / rateFactor).toFixed(3));
   try {
     await fs.writeFile(inputPath, mp3Buf);
     await execFileAsync(
@@ -445,7 +651,7 @@ async function convertMp3ToMaleWav(mp3Buf: Buffer): Promise<string | null> {
         "-ac",
         "1",
         "-af",
-        "aresample=24000,asetrate=24000*0.86,aresample=24000,atempo=1.163,equalizer=f=180:t=q:w=1.2:g=3,lowpass=f=7600",
+        `aresample=24000,asetrate=24000*${rateFactor},aresample=24000,atempo=${tempoFactor},lowpass=f=7600`,
         "-c:a",
         "pcm_s16le",
         outputPath,
@@ -614,13 +820,80 @@ async function runTranscriptionAttempts(
   let transcript = "";
   let lastErr: unknown;
   const promptText =
-    "Listen carefully to this voice message and transcribe every spoken word verbatim in its original spoken language and native script (including Bengali, English, Arabic, Urdu, Hindi, Spanish, or regional dialects). Even if the speaker is quiet, fast, accented, or there is mild background noise, accurately transcribe the spoken words. Output ONLY the spoken words with no extra commentary.";
+    "Listen carefully to this voice message and transcribe every spoken word verbatim in its ORIGINAL spoken language and native script (whether Bengali বাংলা, Arabic العربية, Urdu اردو, Hindi हिन्दी, Spanish Español, English, or regional dialects like Bangladeshi Bangla, Gulf/Saudi/Egyptian Arabic, or colloquial Hindi/Urdu). Do NOT translate—only transcribe the exact spoken words in the speaker's own language and script. Output ONLY the spoken words with no extra commentary.";
 
+  // 1. Preferred v1beta Interactions API with dedicated gemini-3.5-transcribe model
+  const betaInteractions = (
+    betaAi as unknown as {
+      interactions?: {
+        create?: (req: Record<string, unknown>) => Promise<{ output_text?: string }>;
+      };
+    }
+  ).interactions;
+  if (betaInteractions && typeof betaInteractions.create === "function") {
+    try {
+      const interaction = await withTimeout(
+        betaInteractions.create({
+          model: "gemini-3.5-transcribe",
+          input: [
+            {
+              type: "audio",
+              data: audioPart.inlineData.data,
+              mime_type: audioPart.inlineData.mimeType,
+            },
+            { type: "text", text: promptText },
+          ],
+          store: false,
+        }),
+        24000,
+        "Audio transcription"
+      );
+      transcript = cleanTranscriptText(interaction.output_text || "");
+      if (transcript) return { transcript, lastErr: undefined };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // 2. Fast multimodal fallback via gemini-3.5-flash-lite Interactions API
+  const mainInteractions = (
+    ai as unknown as {
+      interactions?: {
+        create?: (req: Record<string, unknown>) => Promise<{ output_text?: string }>;
+      };
+    }
+  ).interactions;
+  if (mainInteractions && typeof mainInteractions.create === "function") {
+    try {
+      const interaction = await withTimeout(
+        mainInteractions.create({
+          model: "gemini-3.5-flash-lite",
+          input: [
+            {
+              type: "audio",
+              data: audioPart.inlineData.data,
+              mime_type: audioPart.inlineData.mimeType,
+            },
+            { type: "text", text: promptText },
+          ],
+          generation_config: { thinking_level: "minimal" },
+          store: false,
+        }),
+        24000,
+        "Audio transcription"
+      );
+      transcript = cleanTranscriptText(interaction.output_text || "");
+      if (transcript) return { transcript, lastErr: undefined };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  // 3. Secondary fallback via generateContent
   const attempts: Array<{ client: GoogleGenAI; model: string }> = [
-    { client: ai, model: "gemini-3.5-transcribe" },
-    { client: ai, model: "gemini-4-hydrogen" },
     { client: betaAi, model: "gemini-3.5-transcribe" },
     { client: ai, model: "gemini-3.5-flash-lite" },
+    { client: ai, model: "gemini-4-hydrogen" },
   ];
 
   for (const attempt of attempts) {
@@ -733,20 +1006,21 @@ export async function translateVoiceWithGemini(params: {
     // Final direct multimodal audio-to-translation attempt (transcribe + translate in one pass)
     try {
       const targetName = LANGUAGE_NAMES[params.targetLanguage];
+      const scriptRule = LANGUAGE_SCRIPT_INSTRUCTIONS[params.targetLanguage];
       const directResp = await withTimeout(
         ai.models.generateContent({
-          model: "gemini-4-hydrogen",
+          model: "gemini-3.5-flash-lite",
           contents: {
             parts: [
               activeAudioPart,
               {
-                text: `Listen carefully to this voice message. Transcribe the exact spoken words in their original language, detect the spoken language, and translate the message into natural ${targetName} in native script. Return JSON with transcript, detectedLanguage, and translatedText.`,
+                text: `Listen carefully to this voice message. Transcribe the exact spoken words in their original language, detect the spoken language, and translate the message into natural ${targetName}. Target requirement: ${scriptRule} Return JSON with transcript, detectedLanguage, and translatedText.`,
               },
             ],
           },
           config: {
             abortSignal: AbortSignal.timeout(24000),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
             responseMimeType: "application/json",
             responseSchema: {
               type: Type.OBJECT,

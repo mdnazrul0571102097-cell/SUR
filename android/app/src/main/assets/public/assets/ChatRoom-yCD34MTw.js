@@ -1,12 +1,12 @@
-import { At as MapPin, B as useBackHandler, Bt as Check, C as estimateSpeechDurationSec, Ct as Search, D as startLiveSpeechCapture, Dt as PhoneMissed, E as speakTranslatedVoiceLocally, Et as Phone, Ft as FileText, G as compressGroupPhotoFile, Gt as createLucideIcon, H as require_jsx_runtime, Ht as Bell, K as getGroupPhoto, Kt as require_react, Nt as Image$1, O as stopLocalSpeechPlayback, Ot as Mic, R as Avatar, S as dbService, St as ShieldCheck, T as rememberVoiceTranscript, Tt as Pin, U as authService, Ut as BellOff, Vt as Camera, W as GROUP_PHOTO_CHANGED_EVENT, Wt as ArrowLeft, Y as isStandaloneNative, _t as X, a as hasDownloadedMediaOnDevice, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, dt as SUPPORTED_LANGUAGES, f as getCustomWallpaperUrl, ft as TRANSLATIONS, g as acquireCleanVoiceRecordingStream, jt as Lock, k as supportsNativeAudioSourceTranscription, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as getLocaleForLanguage, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, vt as Video, w as getRememberedVoiceTranscript, wt as Plus, x as BLOCKED_USERS_CHANGED_EVENT, xt as Trash2, y as getAdaptiveVoiceBitrate, yt as Users, z as setNativeSecureScreen, zt as ChevronDown } from "./index-D3Yq4Wv5.js";
-import { a as Square, c as ChevronRight, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-B3rcQ2XP.js";
-import { t as Copy } from "./copy-Bv8phJBJ.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-DS1Sukwq.js";
-import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-DSvADrok.js";
-import { t as ShieldAlert } from "./shield-alert-Cijm9I-Y.js";
-import { t as Sparkles } from "./sparkles-B9fxxinl.js";
-import { t as UserPlus } from "./user-plus-wgZULSKP.js";
-import { t as Volume2 } from "./volume-2-DRCDKh92.js";
+import { At as MapPin, B as useBackHandler, Bt as Check, C as estimateSpeechDurationSec, Ct as Search, D as startLiveSpeechCapture, Dt as PhoneMissed, E as speakTranslatedVoiceLocally, Et as Phone, Ft as FileText, G as compressGroupPhotoFile, Gt as createLucideIcon, H as require_jsx_runtime, Ht as Bell, K as getGroupPhoto, Kt as require_react, Nt as Image$1, O as stopLocalSpeechPlayback, Ot as Mic, R as Avatar, S as dbService, St as ShieldCheck, T as rememberVoiceTranscript, Tt as Pin, U as authService, Ut as BellOff, Vt as Camera, W as GROUP_PHOTO_CHANGED_EVENT, Wt as ArrowLeft, Y as isStandaloneNative, _t as X, a as hasDownloadedMediaOnDevice, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, dt as SUPPORTED_LANGUAGES, f as getCustomWallpaperUrl, ft as TRANSLATIONS, g as acquireCleanVoiceRecordingStream, jt as Lock, k as supportsNativeAudioSourceTranscription, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as getLocaleForLanguage, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, vt as Video, w as getRememberedVoiceTranscript, wt as Plus, x as BLOCKED_USERS_CHANGED_EVENT, xt as Trash2, y as getAdaptiveVoiceBitrate, yt as Users, z as setNativeSecureScreen, zt as ChevronDown } from "./index-ByMVjIyD.js";
+import { a as Square, c as ChevronRight, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-LhSxC4Lb.js";
+import { t as Copy } from "./copy-n6ea3paZ.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-BOyuCnzW.js";
+import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-BKwmCCMk.js";
+import { t as ShieldAlert } from "./shield-alert-DCF8Q9wz.js";
+import { t as Sparkles } from "./sparkles-DpbMphAo.js";
+import { t as UserPlus } from "./user-plus-Lkjci3aa.js";
+import { t as Volume2 } from "./volume-2-C2ETKx37.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -2018,7 +2018,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		setTranslatingSend(true);
 		setComposerError("");
 		try {
-			const result = await dbService.translateVoice(token, pendingVoice.base64, pendingVoice.mimeType, targetLang, true, voiceGender, pendingVoice.transcript, language);
+			const result = await dbService.translateVoice(token, pendingVoice.base64, pendingVoice.mimeType, targetLang, true, voiceGender, pendingVoice.transcript, currentUser.preferredLanguage || language);
 			if (result.translatedAudioBase64) {
 				const estDuration = estimateSpeechDurationSec(result.translatedText || "", pendingVoice.durationSec);
 				await dispatchVoiceMessage(result.translatedAudioBase64, result.translatedAudioMimeType || "audio/wav", estDuration, result.translatedText || pendingVoice.transcript || "");
@@ -2423,7 +2423,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			};
 			mediaRecorderRef.current = recorder;
 			const canUseNativeAudioSource = isStandaloneNative() ? await supportsNativeAudioSourceTranscription() : false;
-			speechCapturerRef.current = isStandaloneNative() && !canUseNativeAudioSource ? startLiveSpeechCapture(language) : null;
+			speechCapturerRef.current = isStandaloneNative() && !canUseNativeAudioSource ? startLiveSpeechCapture(currentUser.preferredLanguage || language) : null;
 			recorder.start(250);
 			setRecording(true);
 			recordTimerRef.current = setInterval(() => {
@@ -2580,7 +2580,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				}
 			}
 			if (!audioBase64 && !fallbackTranscript) throw new Error(t.chatRoom.translationError);
-			const result = await dbService.translateVoice(token, audioBase64, msg.audioMimeType || "audio/webm", translateTarget, true, voiceGender, fallbackTranscript, language);
+			const spokenHint = msg.senderId === currentUser.id ? currentUser.preferredLanguage || language : peer.preferredLanguage || language;
+			const result = await dbService.translateVoice(token, audioBase64, msg.audioMimeType || "audio/webm", translateTarget, true, voiceGender, fallbackTranscript, spokenHint);
 			if (!result.translatedAudioBase64 && !result.translatedText?.trim()) throw new Error(t.chatRoom.translationError);
 			if (result.transcript) rememberVoiceTranscript(msg.id, result.transcript);
 			setVoiceTranslations((prev) => ({

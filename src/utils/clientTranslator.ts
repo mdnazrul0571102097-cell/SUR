@@ -45,16 +45,79 @@ function normalizeLanguageLabel(code: string | undefined): string {
   return LANG_DISPLAY_NAMES[base] || code.toUpperCase();
 }
 
-function guessScriptLanguage(text: string): string {
-  if (/[\u0980-\u09FF]/.test(text)) return "bn";
-  if (/[\u0900-\u097F]/.test(text)) return "hi";
-  if (/[\u0600-\u06FF]/.test(text)) {
-    // Urdu-specific characters vs general Arabic
-    if (/[ٹڈڑںےھپچژگک]/.test(text)) return "ur";
-    return "ar";
+const URDU_SPECIFIC_CHAR_RE = /[ٹڈڑںےھپچژگکڈےہۓ]/;
+const URDU_COMMON_WORD_RE =
+  /(?:^|\s)(?:کیا|ہے|ہیں|نہیں|آپ|میں|تم|کیسے|کیسی|کہاں|کب|کیوں|ٹھیک|اچھا|شکریہ|بہت|بھی|تھا|تھی|کرو|کرنا|جاؤں|گا|گی)(?=$|\s|[؟?.,!])/;
+
+const BANGLISH_WORD_RE =
+  /\b(?:ami|tumi|apni|kemon|acho|achen|valo|bhalo|korcho|korchi|korbo|jabo|asbo|kothay|kothai|kokhon|keno|ki|khobor|taka|bari|kaj|ekhon|pore|kal|aj|ajke|bhai|vai|apu|dhonnobad|hobe|ache|nai|tomar|amar|amader|tader|khabo|khaiso|kheyecho|ghum|kotha|bolo|bolchi|dekho|suno|thik|lagche|parbo|parina|jao|aso|cholo|khub|onek|bujhchi|bujhi|jani|janina)\b/gi;
+
+const HINGLISH_URDU_WORD_RE =
+  /\b(?:kya|hai|hain|nahi|nahin|kaise|kaisa|kaisi|kahan|kab|kyun|kyunki|mera|meri|tera|tumhara|aapka|aapki|main|mein|tum|aap|hum|theek|thik|accha|achha|shukriya|dhanyawad|baat|karo|karna|jaana|jana|aana|dost|ghar|kaam|abhi|aaj|bohot|bahut|sab|kuch|chalo|batao|suno|dekho|samajh|hoon|hun|tha|thi|hoga|hogi)\b/gi;
+
+const ARABIZI_WORD_RE =
+  /\b(?:salam|marhaba|habibi|shukran|afwan|inshallah|mashallah|alhamdulillah|kifak|keefak|kayf|halak|tamam|yalla|wallah|mabrook|khalas|shlonak|shlonik|ahlan|tayyib|zain|mashaallah)\b/gi;
+
+function detectSourceLanguageSmart(text: string): {
+  code: string;
+  confidentScript: boolean;
+  romanized: boolean;
+} {
+  if (/[\u0980-\u09FF]/.test(text)) {
+    return { code: "bn", confidentScript: true, romanized: false };
   }
-  if (/[ñáéíóúü¿¡]/i.test(text)) return "es";
-  return "en";
+  if (/[\u0900-\u097F]/.test(text)) {
+    return { code: "hi", confidentScript: true, romanized: false };
+  }
+  if (/[\u0600-\u06FF]/.test(text)) {
+    if (URDU_SPECIFIC_CHAR_RE.test(text) || URDU_COMMON_WORD_RE.test(text)) {
+      return { code: "ur", confidentScript: true, romanized: false };
+    }
+    return { code: "ar", confidentScript: true, romanized: false };
+  }
+  if (/[ñáéíóúü¿¡]/i.test(text)) {
+    return { code: "es", confidentScript: true, romanized: false };
+  }
+
+  // Check Romanized Bengali / Hindi-Urdu / Arabic chat phrases
+  const banglishHits = (text.match(BANGLISH_WORD_RE) || []).length;
+  const hinglishHits = (text.match(HINGLISH_URDU_WORD_RE) || []).length;
+  const arabiziHits = (text.match(ARABIZI_WORD_RE) || []).length;
+  const wordCount = text.split(/\s+/).filter(Boolean).length || 1;
+
+  if (banglishHits >= 2 || (banglishHits === 1 && wordCount <= 3)) {
+    if (banglishHits >= hinglishHits) {
+      return { code: "bn", confidentScript: false, romanized: true };
+    }
+  }
+  if (hinglishHits >= 2 || (hinglishHits === 1 && wordCount <= 3)) {
+    return { code: "hi", confidentScript: false, romanized: true };
+  }
+  if (arabiziHits >= 1 && (arabiziHits >= 2 || wordCount <= 4)) {
+    return { code: "ar", confidentScript: false, romanized: true };
+  }
+
+  return { code: "auto", confidentScript: false, romanized: false };
+}
+
+function matchesExpectedTargetScript(
+  translated: string,
+  targetLanguage: LanguageCode
+): boolean {
+  const clean = translated.trim();
+  if (!clean) return false;
+  // Pure numbers/punctuation/emojis don't need script check
+  if (!/\p{L}/u.test(clean)) return true;
+  if (targetLanguage === "bn") return /[\u0980-\u09FF]/.test(clean);
+  if (targetLanguage === "hi") return /[\u0900-\u097F]/.test(clean);
+  if (targetLanguage === "ar") {
+    return /[\u0600-\u06FF]/.test(clean) && !URDU_SPECIFIC_CHAR_RE.test(clean);
+  }
+  if (targetLanguage === "ur") return /[\u0600-\u06FF]/.test(clean);
+  if (targetLanguage === "en" || targetLanguage === "es") {
+    return /[A-Za-z]/.test(clean);
+  }
+  return true;
 }
 
 function setCachedDirectTranslation(key: string, value: TextTranslationResult): void {
@@ -65,9 +128,151 @@ function setCachedDirectTranslation(key: string, value: TextTranslationResult): 
   DIRECT_TEXT_CACHE.set(key, value);
 }
 
+async function fetchGtxTranslate(
+  text: string,
+  sl: string,
+  tl: string
+): Promise<{ translated: string; detected?: string } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      sl
+    )}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as [Array<[string, string]>, unknown, string?];
+    if (Array.isArray(data) && Array.isArray(data[0])) {
+      const translated = data[0]
+        .map((seg) => (Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : ""))
+        .join("")
+        .trim();
+      if (translated) {
+        return {
+          translated,
+          detected: typeof data[2] === "string" ? data[2] : undefined,
+        };
+      }
+    }
+  } catch {
+    // Fall through
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+async function fetchClients5Translate(
+  text: string,
+  sl: string,
+  tl: string
+): Promise<{ translated: string; detected?: string } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(
+      sl
+    )}&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(text)}`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as unknown;
+    // clients5 returns either [["translated", "detectedLang"]] or ["translated"]
+    if (Array.isArray(data) && data.length > 0) {
+      const first = data[0];
+      if (Array.isArray(first) && typeof first[0] === "string" && first[0].trim()) {
+        return {
+          translated: first[0].trim(),
+          detected: typeof first[1] === "string" ? first[1] : undefined,
+        };
+      }
+      if (typeof first === "string" && first.trim()) {
+        return { translated: first.trim() };
+      }
+    }
+  } catch {
+    // Fall through
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+async function fetchMyMemorySingle(
+  text: string,
+  sourceCode: string,
+  targetCode: string
+): Promise<string | null> {
+  if (sourceCode === targetCode) return text;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
+      text.slice(0, 500)
+    )}&langpair=${encodeURIComponent(`${sourceCode}|${targetCode}`)}`;
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      responseStatus?: number;
+      responseData?: { translatedText?: string; match?: number };
+    };
+    const translated = data?.responseData?.translatedText?.trim();
+    if (
+      translated &&
+      !translated.toUpperCase().includes("INVALID LANGUAGE PAIR") &&
+      !translated.toUpperCase().includes("MYMEMORY WARNING") &&
+      !translated.toUpperCase().includes("PLEASE SELECT TWO DISTINCT")
+    ) {
+      return translated;
+    }
+  } catch {
+    // Fall through
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
+async function fetchLingvaTranslate(
+  text: string,
+  sl: string,
+  tl: string
+): Promise<{ translated: string; detected?: string } | null> {
+  const hosts = ["https://lingva.ml", "https://lingva.lunar.icu"];
+  for (const host of hosts) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    try {
+      const url = `${host}/api/v1/${encodeURIComponent(sl)}/${encodeURIComponent(
+        tl
+      )}/${encodeURIComponent(text.slice(0, 500))}`;
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) continue;
+      const data = (await res.json()) as {
+        translation?: string;
+        info?: { detectedSource?: string };
+      };
+      const translated = data?.translation?.trim();
+      if (translated) {
+        return {
+          translated,
+          detected: data?.info?.detectedSource,
+        };
+      }
+    } catch {
+      // Try next mirror
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
 /**
  * Direct client-side HTTPS text translation (works on standalone Android APK
- * and when a custom backend URL is not configured). Zero API key required.
+ * and when a custom backend URL is not configured).
+ * Supports accurate translation across all 6 languages (bn, en, ar, ur, hi, es),
+ * including non-English pairs (bn <-> ar/ur/hi/es) and Romanized chat via smart
+ * script detection, target-script validation, and English semantic pivot.
  */
 export async function translateTextDirect(
   text: string,
@@ -82,100 +287,121 @@ export async function translateTextDirect(
   const cached = DIRECT_TEXT_CACHE.get(cacheKey);
   if (cached) return cached;
 
-  // Provider 1: Google Translate public GTX endpoint (fast, supports auto-detect & all 6 languages)
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(
-      targetLanguage
-    )}&dt=t&q=${encodeURIComponent(clean)}`;
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = (await res.json()) as [Array<[string, string]>, unknown, string?];
-      if (Array.isArray(data) && Array.isArray(data[0])) {
-        const translated = data[0]
-          .map((seg) => (Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : ""))
-          .join("")
-          .trim();
-        if (translated) {
-          const result: TextTranslationResult = {
-            detectedLanguage: normalizeLanguageLabel(
-              typeof data[2] === "string" ? data[2] : guessScriptLanguage(clean)
-            ),
-            translatedText: translated,
-          };
-          setCachedDirectTranslation(cacheKey, result);
-          return result;
-        }
-      }
+  const detectedGuess = detectSourceLanguageSmart(clean);
+  const explicitSl = detectedGuess.confidentScript ? detectedGuess.code : "auto";
+  const isDifferentSourceAndTarget =
+    detectedGuess.code !== "auto" && detectedGuess.code !== targetLanguage;
+
+  const acceptIfValid = (
+    translated: string | undefined,
+    detectedCode: string | undefined
+  ): TextTranslationResult | null => {
+    if (!translated) return null;
+    const out = translated.trim();
+    if (!out) return null;
+    if (!matchesExpectedTargetScript(out, targetLanguage)) return null;
+    // If source is clearly a different language than target, reject unchanged echo
+    if (
+      isDifferentSourceAndTarget &&
+      out.toLowerCase() === clean.toLowerCase() &&
+      /\p{L}/u.test(clean)
+    ) {
+      return null;
     }
-  } catch {
-    // Fall through to secondary provider
+    const result: TextTranslationResult = {
+      detectedLanguage: normalizeLanguageLabel(
+        detectedCode && detectedCode !== "auto" ? detectedCode : detectedGuess.code
+      ),
+      translatedText: out,
+    };
+    setCachedDirectTranslation(cacheKey, result);
+    return result;
+  };
+
+  // Helper: 2-step English semantic pivot (great for Banglish/Hinglish -> ar/ur/hi/es
+  // and whenever direct non-English -> non-English returns transliteration or fails).
+  const tryPivotViaEnglish = async (
+    translator: (t: string, sl: string, tl: string) => Promise<{ translated: string; detected?: string } | null>,
+    sourceSl: string
+  ): Promise<TextTranslationResult | null> => {
+    if (targetLanguage === "en") return null;
+    const toEn = await translator(clean, sourceSl, "en");
+    if (!toEn?.translated) return null;
+    const fromEn = await translator(toEn.translated, "en", targetLanguage);
+    return acceptIfValid(fromEn?.translated, toEn.detected || sourceSl);
+  };
+
+  // Provider 1: Google Translate GTX
+  // For Romanized non-English (e.g., Banglish -> Arabic/Urdu/Hindi/Spanish), pivot via English
+  // first so GTX translates meaning accurately instead of phonetically spelling Banglish in Arabic/Hindi!
+  if (detectedGuess.romanized && targetLanguage !== "en") {
+    const pivoted = await tryPivotViaEnglish(fetchGtxTranslate, "auto");
+    if (pivoted) return pivoted;
   }
 
-  // Provider 2: MyMemory public REST API (works reliably across mobile & cloud IPs)
-  try {
-    const guessedSource = guessScriptLanguage(clean);
-    const sourcePair = guessedSource === targetLanguage ? "en" : guessedSource;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(
-      clean.slice(0, 500)
-    )}&langpair=${encodeURIComponent(`${sourcePair}|${targetLanguage}`)}`;
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = (await res.json()) as {
-        responseStatus?: number;
-        responseData?: { translatedText?: string; match?: number };
-      };
-      const translated = data?.responseData?.translatedText?.trim();
-      if (
-        translated &&
-        !translated.toUpperCase().includes("INVALID LANGUAGE PAIR") &&
-        !translated.toUpperCase().includes("MYMEMORY WARNING")
-      ) {
-        const result: TextTranslationResult = {
-          detectedLanguage: normalizeLanguageLabel(sourcePair),
-          translatedText: translated,
-        };
-        setCachedDirectTranslation(cacheKey, result);
-        return result;
-      }
-    }
-  } catch {
-    // Fall through to tertiary provider
+  const gtxDirect = await fetchGtxTranslate(clean, explicitSl, targetLanguage);
+  const gtxAccepted = acceptIfValid(gtxDirect?.translated, gtxDirect?.detected || explicitSl);
+  if (gtxAccepted) return gtxAccepted;
+
+  // If explicit source failed or returned wrong script, retry GTX with English pivot
+  if (targetLanguage !== "en" && explicitSl !== "en") {
+    const gtxPivot = await tryPivotViaEnglish(fetchGtxTranslate, explicitSl);
+    if (gtxPivot) return gtxPivot;
   }
 
-  // Provider 3: Lingva Translate public mirror
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    const url = `https://lingva.ml/api/v1/auto/${encodeURIComponent(
-      targetLanguage
-    )}/${encodeURIComponent(clean.slice(0, 500))}`;
-    const res = await fetch(url, { signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const data = (await res.json()) as {
-        translation?: string;
-        info?: { detectedSource?: string };
-      };
-      const translated = data?.translation?.trim();
-      if (translated) {
-        const result: TextTranslationResult = {
-          detectedLanguage: normalizeLanguageLabel(
-            data?.info?.detectedSource || guessScriptLanguage(clean)
-          ),
-          translatedText: translated,
-        };
-        setCachedDirectTranslation(cacheKey, result);
-        return result;
-      }
+  // Provider 2: Google clients5 neural endpoint
+  const c5Direct = await fetchClients5Translate(clean, explicitSl, targetLanguage);
+  const c5Accepted = acceptIfValid(c5Direct?.translated, c5Direct?.detected || explicitSl);
+  if (c5Accepted) return c5Accepted;
+
+  if (targetLanguage !== "en" && explicitSl !== "en") {
+    const c5Pivot = await tryPivotViaEnglish(fetchClients5Translate, explicitSl);
+    if (c5Pivot) return c5Pivot;
+  }
+
+  // Provider 3: MyMemory REST API
+  // MyMemory has strong English pairs but weak direct bn|ar, bn|ur, bn|hi, ar|bn, hi|bn pairs,
+  // so ALWAYS pivot via English when neither source nor target is English!
+  const mmSource =
+    detectedGuess.code !== "auto"
+      ? detectedGuess.code
+      : targetLanguage === "en"
+        ? "bn"
+        : "en";
+  if (mmSource !== "en" && targetLanguage !== "en") {
+    const enMid = await fetchMyMemorySingle(clean, mmSource, "en");
+    if (enMid) {
+      const mmFinal = await fetchMyMemorySingle(enMid, "en", targetLanguage);
+      const mmAccepted = acceptIfValid(mmFinal || undefined, mmSource);
+      if (mmAccepted) return mmAccepted;
     }
-  } catch {
-    // All online direct providers unavailable
+  } else {
+    const mmOut = await fetchMyMemorySingle(clean, mmSource, targetLanguage);
+    const mmAccepted = acceptIfValid(mmOut || undefined, mmSource);
+    if (mmAccepted) return mmAccepted;
+  }
+
+  // Provider 4: Lingva public mirrors (direct + English pivot)
+  const lingvaDirect = await fetchLingvaTranslate(clean, explicitSl, targetLanguage);
+  const lingvaAccepted = acceptIfValid(
+    lingvaDirect?.translated,
+    lingvaDirect?.detected || explicitSl
+  );
+  if (lingvaAccepted) return lingvaAccepted;
+
+  if (targetLanguage !== "en" && explicitSl !== "en") {
+    const lingvaPivot = await tryPivotViaEnglish(fetchLingvaTranslate, explicitSl);
+    if (lingvaPivot) return lingvaPivot;
+  }
+
+  // If GTX returned a non-empty fallback (e.g. source and target were already same language), return it cleanly
+  if (gtxDirect?.translated) {
+    const sameLangFallback: TextTranslationResult = {
+      detectedLanguage: normalizeLanguageLabel(gtxDirect.detected || explicitSl),
+      translatedText: gtxDirect.translated,
+    };
+    setCachedDirectTranslation(cacheKey, sameLangFallback);
+    return sameLangFallback;
   }
 
   throw new Error("Unable to translate right now. Please check your internet connection.");
@@ -269,11 +495,11 @@ export function speakTranslatedVoiceLocally(
     let matchedExplicitGender = false;
     if (matching.length > 0) {
       const maleRe =
-        /male|david|mark|daniel|rishi|prabhat|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
+        /male|david|mark|daniel|rishi|prabhat|hemant|madhur|asad|salman|tarik|maged|majed|hamed|shakir|hamdan|fahed|jamal|bassel|omar|naayf|pablo|jorge|diego|alvaro|bnd|bnm|bnb|bdb|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|hib|ard|arc|arb|arm|sbm|egm|aem|urm|urd|urb|urc|eed|eeb|esd|esb/i;
       const femaleRe =
-        /female|zira|samantha|neerja|tanishaa|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
+        /female|zira|samantha|neerja|tanishaa|kalpana|swara|heera|uzma|laila|salma|zariyah|mariam|zeina|fatima|amira|rana|hoda|amina|monica|helena|elvira|bnf|bnc|bne|bna|ban|bda|sfg|tpf|iob|gba|ena|hia|hic|hif|ara|are|arf|arz|arx|sbf|urf|ura|eea|eec|esf|esa/i;
       const naturalRe = /natural|neural|wavenet|online|google|network/i;
-      const southAsiaRe = /bn-bd|bn_bd|en-in|en_in|hi-in|ur-pk/i;
+      const southAsiaRe = /bn-bd|bn_bd|en-in|en_in|hi-in|ur-pk|ar-sa|ar-xa/i;
 
       let bestVoice: SpeechSynthesisVoice = matching[0];
       let bestScore = -1000;
@@ -317,15 +543,17 @@ export function speakTranslatedVoiceLocally(
       matchedExplicitGender = bestGenderMatch;
     }
 
-    // Keep pitch completely natural when matched; gentle warm shift on fallback (never robotic 0.68)
+    // Keep pitch completely natural when matched; use a gentle, non-robotic male pitch for female-only fallbacks
     utterance.pitch =
       voiceGender === "male"
         ? matchedExplicitGender
           ? 1.0
-          : 0.87
+          : targetLanguage === "ar"
+            ? 0.83
+            : 0.86
         : matchedExplicitGender
           ? 1.0
-          : 1.03;
+          : 1.02;
 
     utterance.onstart = () => callbacks?.onStart?.();
     utterance.onend = () => callbacks?.onEnd?.();
@@ -623,11 +851,22 @@ export async function normalizeAudioForSpeech(
 }
 
 interface SurSpeechPluginLike {
-  isAvailable?: () => Promise<{ available?: boolean; supportsAudioSource?: boolean }>;
+  isAvailable?: () => Promise<{
+    available?: boolean;
+    supportsAudioSource?: boolean;
+    supportsAutoDetect?: boolean;
+  }>;
   transcribePcm: (opts: {
     pcmBase64: string;
     locale: string;
-  }) => Promise<{ transcript?: string; supported?: boolean; errorCode?: number }>;
+    autoDetect?: boolean;
+  }) => Promise<{
+    transcript?: string;
+    confidence?: number;
+    detectedLanguage?: string;
+    supported?: boolean;
+    errorCode?: number;
+  }>;
   synthesizeSpeech?: (opts: {
     text: string;
     locale: string;
@@ -853,12 +1092,12 @@ export async function synthesizeTranslatedAudioDirect(
       if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) {
         const mime = nativeRes.mimeType || "audio/wav";
         // If user chose Male but Android device only has a female voice pack for this language,
-        // apply a gentle warm shift into a natural male vocal register (never harsh robotic 0.74).
+        // apply a gentle, natural male shift (0.86 default, 0.82 for Arabic) so it sounds warm and human.
         if (voiceGender === "male" && nativeRes.matchedGender === false) {
           const maleShifted = await convertAudioToMaleVoice(
             nativeRes.audioBase64,
             mime,
-            0.87
+            targetLanguage === "ar" ? 0.82 : 0.86
           );
           if (maleShifted) return maleShifted;
         }
@@ -872,7 +1111,7 @@ export async function synthesizeTranslatedAudioDirect(
     // Fall through to HTTPS TTS
   }
 
-  // 2) Direct HTTPS Google Translate TTS (always female natively -> warm natural male shift when Male selected)
+  // 2) Direct HTTPS Google Translate TTS (female natively -> clear natural male shift when Male selected)
   try {
     const chunks = splitTextForTts(clean, 175);
     const parts: Uint8Array[] = [];
@@ -904,7 +1143,7 @@ export async function synthesizeTranslatedAudioDirect(
         const maleShifted = await convertAudioToMaleVoice(
           rawBase64,
           "audio/mpeg",
-          0.86
+          targetLanguage === "ar" ? 0.82 : 0.86
         );
         if (maleShifted) return maleShifted;
       }
@@ -920,10 +1159,63 @@ export async function synthesizeTranslatedAudioDirect(
   return null;
 }
 
+function scoreNativeTranscriptCandidate(
+  text: string,
+  locale: string,
+  confidence: number,
+  preferredLocale: string,
+  targetLocale: string
+): number {
+  const clean = text.trim();
+  if (!clean) return -1000;
+  const baseLang = locale.toLowerCase().split("-")[0] as LanguageCode;
+  let score = 0;
+
+  // Native SpeechRecognizer confidence (0..1) is our strongest signal
+  if (typeof confidence === "number" && confidence >= 0 && confidence <= 1) {
+    score += confidence * 100;
+  } else {
+    score += 48;
+  }
+
+  // Reward authentic script match for non-Latin locales (bn, ar, hi, ur)
+  if (baseLang === "bn") {
+    score += /[\u0980-\u09FF]/.test(clean) ? 28 : -35;
+  } else if (baseLang === "hi") {
+    score += /[\u0900-\u097F]/.test(clean) ? 28 : -35;
+  } else if (baseLang === "ar") {
+    score += /[\u0600-\u06FF]/.test(clean) ? 28 : -35;
+  } else if (baseLang === "ur") {
+    score += /[\u0600-\u06FF]/.test(clean) ? 26 : -35;
+  } else if (baseLang === "es") {
+    score += /[A-Za-zñáéíóúü]/i.test(clean) ? 14 : -25;
+  } else if (baseLang === "en") {
+    // English SpeechRecognizer tends to phonetically hallucinate non-English speech with lower confidence;
+    // avoid giving English an unfair head start unless confidence is genuinely high.
+    score += /[A-Za-z]/.test(clean) ? 8 : -25;
+  }
+
+  // Mild tie-breaker for user's preferred spoken language
+  if (locale === preferredLocale) {
+    score += 10;
+  }
+  // Slight penalty if recognizer matched the target language (users usually speak a different source language)
+  if (targetLocale && locale === targetLocale) {
+    score -= 12;
+  }
+
+  // Reward fuller multi-word utterances slightly over single-syllable misfires
+  const words = clean.split(/\s+/).filter(Boolean).length;
+  score += Math.min(words, 6) * 2.5;
+  return score;
+}
+
 /**
  * Uses the native Android 13+ SpeechRecognizer audio-source plugin (SurSpeech)
  * to transcribe recorded/received 16kHz PCM voice messages in standalone APK mode.
- * Includes cooldown between attempts and busy-retry to eliminate intermittent failures.
+ * Supports Android 14+ multi-language auto-detection and confidence-ranked locale probing
+ * so speaking Bengali, Arabic, Hindi, Urdu, Spanish, or English is accurately recognized
+ * regardless of the App UI language.
  */
 export async function transcribeAudioOnNativeAndroid(
   pcm16kBase64: string,
@@ -939,50 +1231,114 @@ export async function transcribeAudioOnNativeAndroid(
   const plugin = cap?.Plugins?.SurSpeech;
   if (!plugin || typeof plugin.transcribePcm !== "function") return "";
 
+  const waitMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+  let bestTranscript = "";
+  let bestScore = -Infinity;
+
+  // 1) Try Android 14+ built-in multi-language auto-detection first (single fast pass!)
+  try {
+    const avail = typeof plugin.isAvailable === "function" ? await plugin.isAvailable() : null;
+    if (avail?.supportsAutoDetect) {
+      const autoRes = await plugin.transcribePcm({
+        pcmBase64: pcm16kBase64,
+        locale: SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD",
+        autoDetect: true,
+      });
+      if (autoRes?.supported === false) return "";
+      const autoText = (autoRes?.transcript || "").trim();
+      const autoConf = typeof autoRes?.confidence === "number" ? autoRes.confidence : -1;
+      const autoHasNonLatin = /[\u0980-\u09FF\u0900-\u097F\u0600-\u06FF]/.test(autoText);
+      if (autoText && (autoConf >= 0.72 || (autoHasNonLatin && autoConf !== 0))) {
+        return autoText;
+      }
+      if (autoText) {
+        bestTranscript = autoText;
+        bestScore = scoreNativeTranscriptCandidate(
+          autoText,
+          autoRes?.detectedLanguage || SPEECH_LOCALE_MAP[spokenLanguageHint] || "en-US",
+          autoConf,
+          SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD",
+          targetLanguage ? SPEECH_LOCALE_MAP[targetLanguage] : ""
+        );
+      }
+      await waitMs(220);
+    }
+  } catch {
+    // Fall through to confidence-ranked multi-locale probe
+  }
+
+  // 2) Confidence-ranked multi-locale probe across all 6 SUR languages
   const preferredLocale = SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD";
   const targetLocale = targetLanguage ? SPEECH_LOCALE_MAP[targetLanguage] : "";
-  const baseOrder = ["bn-BD", "bn-IN", "en-US", "ar-SA", "hi-IN", "ur-PK", "es-ES"];
+  const baseOrder = ["bn-BD", "ar-SA", "hi-IN", "ur-PK", "en-US", "es-ES"];
 
   const candidateLocales: string[] = [];
   if (preferredLocale && preferredLocale !== targetLocale) {
     candidateLocales.push(preferredLocale);
-    if (preferredLocale === "bn-BD") candidateLocales.push("bn-IN");
   }
   for (const loc of baseOrder) {
-    if (loc !== targetLocale) {
+    if (loc !== targetLocale && !candidateLocales.includes(loc)) {
       candidateLocales.push(loc);
     }
   }
-  if (targetLocale) {
+  if (targetLocale && !candidateLocales.includes(targetLocale)) {
     candidateLocales.push(targetLocale);
   }
-  const localesToTry = Array.from(new Set(candidateLocales)).slice(0, 6);
 
-  const waitMs = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-  for (let i = 0; i < localesToTry.length; i++) {
-    const locale = localesToTry[i];
+  for (let i = 0; i < candidateLocales.length; i++) {
+    const locale = candidateLocales[i];
     if (i > 0) {
       // Allow Android SpeechRecognizer teardown to complete before next session
-      await waitMs(260);
+      await waitMs(240);
     }
     try {
       let res = await plugin.transcribePcm({ pcmBase64: pcm16kBase64, locale });
       if (res?.supported === false) return "";
-      let text = (res?.transcript || "").trim();
-      if (text) return text;
 
       // Retry same locale once if Android recognizer was briefly busy (ERROR_RECOGNIZER_BUSY = 8)
-      if (res?.errorCode === 8) {
-        await waitMs(520);
+      if (!res?.transcript?.trim() && res?.errorCode === 8) {
+        await waitMs(480);
         res = await plugin.transcribePcm({ pcmBase64: pcm16kBase64, locale });
         if (res?.supported === false) return "";
-        text = (res?.transcript || "").trim();
-        if (text) return text;
+      }
+
+      const text = (res?.transcript || "").trim();
+      if (!text) continue;
+
+      const conf = typeof res?.confidence === "number" ? res.confidence : -1;
+      const score = scoreNativeTranscriptCandidate(
+        text,
+        locale,
+        conf,
+        preferredLocale,
+        targetLocale
+      );
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestTranscript = text;
+      }
+
+      // Fast early-exit ONLY when recognizer is genuinely confident AND script matches the locale:
+      // - Non-Latin locales (bn/ar/hi/ur): confidence >= 0.78 with matching native script
+      // - Latin locales (en/es): confidence >= 0.88 (prevents phonetic English hallucinations from short-circuiting!)
+      const isLatinLocale = locale.startsWith("en") || locale.startsWith("es");
+      const matchesNativeScript =
+        (locale.startsWith("bn") && /[\u0980-\u09FF]/.test(text)) ||
+        (locale.startsWith("hi") && /[\u0900-\u097F]/.test(text)) ||
+        ((locale.startsWith("ar") || locale.startsWith("ur")) && /[\u0600-\u06FF]/.test(text));
+
+      if (!isLatinLocale && matchesNativeScript && conf >= 0.78) {
+        return text;
+      }
+      if (isLatinLocale && conf >= 0.88) {
+        return text;
       }
     } catch {
-      // Continue trying remaining locales instead of giving up early
+      // Continue trying remaining locales
     }
   }
-  return "";
+
+  return bestTranscript;
 }

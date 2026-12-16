@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-DSeNIZyR.js","assets/music-BpIhMPlc.js","assets/share-2-DS1Sukwq.js","assets/mediaCompress-DSvADrok.js","assets/volume-2-DRCDKh92.js","assets/SearchContactsTab-DpN7mIJW.js","assets/user-plus-wgZULSKP.js","assets/ChatRoom-Buuyig8c.js","assets/wallpaperPresets-B3rcQ2XP.js","assets/copy-Bv8phJBJ.js","assets/shield-alert-Cijm9I-Y.js","assets/sparkles-B9fxxinl.js","assets/PlusActionSheet-Dkegdqug.js","assets/VoiceCallModal-C9hzMs-p.js","assets/smartphone-C2yk2JLZ.js","assets/ProfileModal-BzQU1OP3.js","assets/AppLockScreen-BWuBDq9G.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CKKU3zsM.js","assets/music-BR2NL_ED.js","assets/share-2-BOyuCnzW.js","assets/mediaCompress-BKwmCCMk.js","assets/volume-2-C2ETKx37.js","assets/SearchContactsTab-HlcWKzhk.js","assets/user-plus-Lkjci3aa.js","assets/ChatRoom-yCD34MTw.js","assets/wallpaperPresets-LhSxC4Lb.js","assets/copy-n6ea3paZ.js","assets/shield-alert-DCF8Q9wz.js","assets/sparkles-DpbMphAo.js","assets/PlusActionSheet-B7Ynz5HY.js","assets/VoiceCallModal-BockMpo_.js","assets/smartphone-BqOUF8SZ.js","assets/ProfileModal-Djo4bfu3.js","assets/AppLockScreen-CRjFPEht.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -63866,15 +63866,76 @@ function normalizeLanguageLabel(code) {
 	if (!code) return "Auto";
 	return LANG_DISPLAY_NAMES[code.toLowerCase().split("-")[0]] || code.toUpperCase();
 }
-function guessScriptLanguage(text) {
-	if (/[\u0980-\u09FF]/.test(text)) return "bn";
-	if (/[\u0900-\u097F]/.test(text)) return "hi";
+var URDU_SPECIFIC_CHAR_RE = /[ٹڈڑںےھپچژگکڈےہۓ]/;
+var URDU_COMMON_WORD_RE = /(?:^|\s)(?:کیا|ہے|ہیں|نہیں|آپ|میں|تم|کیسے|کیسی|کہاں|کب|کیوں|ٹھیک|اچھا|شکریہ|بہت|بھی|تھا|تھی|کرو|کرنا|جاؤں|گا|گی)(?=$|\s|[؟?.,!])/;
+var BANGLISH_WORD_RE = /\b(?:ami|tumi|apni|kemon|acho|achen|valo|bhalo|korcho|korchi|korbo|jabo|asbo|kothay|kothai|kokhon|keno|ki|khobor|taka|bari|kaj|ekhon|pore|kal|aj|ajke|bhai|vai|apu|dhonnobad|hobe|ache|nai|tomar|amar|amader|tader|khabo|khaiso|kheyecho|ghum|kotha|bolo|bolchi|dekho|suno|thik|lagche|parbo|parina|jao|aso|cholo|khub|onek|bujhchi|bujhi|jani|janina)\b/gi;
+var HINGLISH_URDU_WORD_RE = /\b(?:kya|hai|hain|nahi|nahin|kaise|kaisa|kaisi|kahan|kab|kyun|kyunki|mera|meri|tera|tumhara|aapka|aapki|main|mein|tum|aap|hum|theek|thik|accha|achha|shukriya|dhanyawad|baat|karo|karna|jaana|jana|aana|dost|ghar|kaam|abhi|aaj|bohot|bahut|sab|kuch|chalo|batao|suno|dekho|samajh|hoon|hun|tha|thi|hoga|hogi)\b/gi;
+var ARABIZI_WORD_RE = /\b(?:salam|marhaba|habibi|shukran|afwan|inshallah|mashallah|alhamdulillah|kifak|keefak|kayf|halak|tamam|yalla|wallah|mabrook|khalas|shlonak|shlonik|ahlan|tayyib|zain|mashaallah)\b/gi;
+function detectSourceLanguageSmart(text) {
+	if (/[\u0980-\u09FF]/.test(text)) return {
+		code: "bn",
+		confidentScript: true,
+		romanized: false
+	};
+	if (/[\u0900-\u097F]/.test(text)) return {
+		code: "hi",
+		confidentScript: true,
+		romanized: false
+	};
 	if (/[\u0600-\u06FF]/.test(text)) {
-		if (/[ٹڈڑںےھپچژگک]/.test(text)) return "ur";
-		return "ar";
+		if (URDU_SPECIFIC_CHAR_RE.test(text) || URDU_COMMON_WORD_RE.test(text)) return {
+			code: "ur",
+			confidentScript: true,
+			romanized: false
+		};
+		return {
+			code: "ar",
+			confidentScript: true,
+			romanized: false
+		};
 	}
-	if (/[ñáéíóúü¿¡]/i.test(text)) return "es";
-	return "en";
+	if (/[ñáéíóúü¿¡]/i.test(text)) return {
+		code: "es",
+		confidentScript: true,
+		romanized: false
+	};
+	const banglishHits = (text.match(BANGLISH_WORD_RE) || []).length;
+	const hinglishHits = (text.match(HINGLISH_URDU_WORD_RE) || []).length;
+	const arabiziHits = (text.match(ARABIZI_WORD_RE) || []).length;
+	const wordCount = text.split(/\s+/).filter(Boolean).length || 1;
+	if (banglishHits >= 2 || banglishHits === 1 && wordCount <= 3) {
+		if (banglishHits >= hinglishHits) return {
+			code: "bn",
+			confidentScript: false,
+			romanized: true
+		};
+	}
+	if (hinglishHits >= 2 || hinglishHits === 1 && wordCount <= 3) return {
+		code: "hi",
+		confidentScript: false,
+		romanized: true
+	};
+	if (arabiziHits >= 1 && (arabiziHits >= 2 || wordCount <= 4)) return {
+		code: "ar",
+		confidentScript: false,
+		romanized: true
+	};
+	return {
+		code: "auto",
+		confidentScript: false,
+		romanized: false
+	};
+}
+function matchesExpectedTargetScript(translated, targetLanguage) {
+	const clean = translated.trim();
+	if (!clean) return false;
+	if (!/\p{L}/u.test(clean)) return true;
+	if (targetLanguage === "bn") return /[\u0980-\u09FF]/.test(clean);
+	if (targetLanguage === "hi") return /[\u0900-\u097F]/.test(clean);
+	if (targetLanguage === "ar") return /[\u0600-\u06FF]/.test(clean) && !URDU_SPECIFIC_CHAR_RE.test(clean);
+	if (targetLanguage === "ur") return /[\u0600-\u06FF]/.test(clean);
+	if (targetLanguage === "en" || targetLanguage === "es") return /[A-Za-z]/.test(clean);
+	return true;
 }
 function setCachedDirectTranslation(key, value) {
 	if (DIRECT_TEXT_CACHE.size >= 400) {
@@ -63883,9 +63944,88 @@ function setCachedDirectTranslation(key, value) {
 	}
 	DIRECT_TEXT_CACHE.set(key, value);
 }
+async function fetchGtxTranslate(text, sl, tl) {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 8e3);
+	try {
+		const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&dt=t&q=${encodeURIComponent(text)}`;
+		const res = await fetch(url, { signal: controller.signal });
+		if (!res.ok) return null;
+		const data = await res.json();
+		if (Array.isArray(data) && Array.isArray(data[0])) {
+			const translated = data[0].map((seg) => Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : "").join("").trim();
+			if (translated) return {
+				translated,
+				detected: typeof data[2] === "string" ? data[2] : void 0
+			};
+		}
+	} catch {} finally {
+		clearTimeout(timer);
+	}
+	return null;
+}
+async function fetchClients5Translate(text, sl, tl) {
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 8e3);
+	try {
+		const url = `https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${encodeURIComponent(sl)}&tl=${encodeURIComponent(tl)}&q=${encodeURIComponent(text)}`;
+		const res = await fetch(url, { signal: controller.signal });
+		if (!res.ok) return null;
+		const data = await res.json();
+		if (Array.isArray(data) && data.length > 0) {
+			const first = data[0];
+			if (Array.isArray(first) && typeof first[0] === "string" && first[0].trim()) return {
+				translated: first[0].trim(),
+				detected: typeof first[1] === "string" ? first[1] : void 0
+			};
+			if (typeof first === "string" && first.trim()) return { translated: first.trim() };
+		}
+	} catch {} finally {
+		clearTimeout(timer);
+	}
+	return null;
+}
+async function fetchMyMemorySingle(text, sourceCode, targetCode) {
+	if (sourceCode === targetCode) return text;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), 8e3);
+	try {
+		const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text.slice(0, 500))}&langpair=${encodeURIComponent(`${sourceCode}|${targetCode}`)}`;
+		const res = await fetch(url, { signal: controller.signal });
+		if (!res.ok) return null;
+		const translated = (await res.json())?.responseData?.translatedText?.trim();
+		if (translated && !translated.toUpperCase().includes("INVALID LANGUAGE PAIR") && !translated.toUpperCase().includes("MYMEMORY WARNING") && !translated.toUpperCase().includes("PLEASE SELECT TWO DISTINCT")) return translated;
+	} catch {} finally {
+		clearTimeout(timer);
+	}
+	return null;
+}
+async function fetchLingvaTranslate(text, sl, tl) {
+	for (const host of ["https://lingva.ml", "https://lingva.lunar.icu"]) {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 7e3);
+		try {
+			const url = `${host}/api/v1/${encodeURIComponent(sl)}/${encodeURIComponent(tl)}/${encodeURIComponent(text.slice(0, 500))}`;
+			const res = await fetch(url, { signal: controller.signal });
+			if (!res.ok) continue;
+			const data = await res.json();
+			const translated = data?.translation?.trim();
+			if (translated) return {
+				translated,
+				detected: data?.info?.detectedSource
+			};
+		} catch {} finally {
+			clearTimeout(timer);
+		}
+	}
+	return null;
+}
 /**
 * Direct client-side HTTPS text translation (works on standalone Android APK
-* and when a custom backend URL is not configured). Zero API key required.
+* and when a custom backend URL is not configured).
+* Supports accurate translation across all 6 languages (bn, en, ar, ur, hi, es),
+* including non-English pairs (bn <-> ar/ur/hi/es) and Romanized chat via smart
+* script detection, target-script validation, and English semantic pivot.
 */
 async function translateTextDirect(text, targetLanguage) {
 	const clean = text.trim();
@@ -63896,66 +64036,73 @@ async function translateTextDirect(text, targetLanguage) {
 	const cacheKey = `${targetLanguage}:${clean}`;
 	const cached = DIRECT_TEXT_CACHE.get(cacheKey);
 	if (cached) return cached;
-	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 8e3);
-		const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(targetLanguage)}&dt=t&q=${encodeURIComponent(clean)}`;
-		const res = await fetch(url, { signal: controller.signal });
-		clearTimeout(timer);
-		if (res.ok) {
-			const data = await res.json();
-			if (Array.isArray(data) && Array.isArray(data[0])) {
-				const translated = data[0].map((seg) => Array.isArray(seg) && typeof seg[0] === "string" ? seg[0] : "").join("").trim();
-				if (translated) {
-					const result = {
-						detectedLanguage: normalizeLanguageLabel(typeof data[2] === "string" ? data[2] : guessScriptLanguage(clean)),
-						translatedText: translated
-					};
-					setCachedDirectTranslation(cacheKey, result);
-					return result;
-				}
-			}
+	const detectedGuess = detectSourceLanguageSmart(clean);
+	const explicitSl = detectedGuess.confidentScript ? detectedGuess.code : "auto";
+	const isDifferentSourceAndTarget = detectedGuess.code !== "auto" && detectedGuess.code !== targetLanguage;
+	const acceptIfValid = (translated, detectedCode) => {
+		if (!translated) return null;
+		const out = translated.trim();
+		if (!out) return null;
+		if (!matchesExpectedTargetScript(out, targetLanguage)) return null;
+		if (isDifferentSourceAndTarget && out.toLowerCase() === clean.toLowerCase() && /\p{L}/u.test(clean)) return null;
+		const result = {
+			detectedLanguage: normalizeLanguageLabel(detectedCode && detectedCode !== "auto" ? detectedCode : detectedGuess.code),
+			translatedText: out
+		};
+		setCachedDirectTranslation(cacheKey, result);
+		return result;
+	};
+	const tryPivotViaEnglish = async (translator, sourceSl) => {
+		if (targetLanguage === "en") return null;
+		const toEn = await translator(clean, sourceSl, "en");
+		if (!toEn?.translated) return null;
+		const fromEn = await translator(toEn.translated, "en", targetLanguage);
+		return acceptIfValid(fromEn?.translated, toEn.detected || sourceSl);
+	};
+	if (detectedGuess.romanized && targetLanguage !== "en") {
+		const pivoted = await tryPivotViaEnglish(fetchGtxTranslate, "auto");
+		if (pivoted) return pivoted;
+	}
+	const gtxDirect = await fetchGtxTranslate(clean, explicitSl, targetLanguage);
+	const gtxAccepted = acceptIfValid(gtxDirect?.translated, gtxDirect?.detected || explicitSl);
+	if (gtxAccepted) return gtxAccepted;
+	if (targetLanguage !== "en" && explicitSl !== "en") {
+		const gtxPivot = await tryPivotViaEnglish(fetchGtxTranslate, explicitSl);
+		if (gtxPivot) return gtxPivot;
+	}
+	const c5Direct = await fetchClients5Translate(clean, explicitSl, targetLanguage);
+	const c5Accepted = acceptIfValid(c5Direct?.translated, c5Direct?.detected || explicitSl);
+	if (c5Accepted) return c5Accepted;
+	if (targetLanguage !== "en" && explicitSl !== "en") {
+		const c5Pivot = await tryPivotViaEnglish(fetchClients5Translate, explicitSl);
+		if (c5Pivot) return c5Pivot;
+	}
+	const mmSource = detectedGuess.code !== "auto" ? detectedGuess.code : targetLanguage === "en" ? "bn" : "en";
+	if (mmSource !== "en" && targetLanguage !== "en") {
+		const enMid = await fetchMyMemorySingle(clean, mmSource, "en");
+		if (enMid) {
+			const mmAccepted = acceptIfValid(await fetchMyMemorySingle(enMid, "en", targetLanguage) || void 0, mmSource);
+			if (mmAccepted) return mmAccepted;
 		}
-	} catch {}
-	try {
-		const guessedSource = guessScriptLanguage(clean);
-		const sourcePair = guessedSource === targetLanguage ? "en" : guessedSource;
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 8e3);
-		const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 500))}&langpair=${encodeURIComponent(`${sourcePair}|${targetLanguage}`)}`;
-		const res = await fetch(url, { signal: controller.signal });
-		clearTimeout(timer);
-		if (res.ok) {
-			const translated = (await res.json())?.responseData?.translatedText?.trim();
-			if (translated && !translated.toUpperCase().includes("INVALID LANGUAGE PAIR") && !translated.toUpperCase().includes("MYMEMORY WARNING")) {
-				const result = {
-					detectedLanguage: normalizeLanguageLabel(sourcePair),
-					translatedText: translated
-				};
-				setCachedDirectTranslation(cacheKey, result);
-				return result;
-			}
-		}
-	} catch {}
-	try {
-		const controller = new AbortController();
-		const timer = setTimeout(() => controller.abort(), 8e3);
-		const url = `https://lingva.ml/api/v1/auto/${encodeURIComponent(targetLanguage)}/${encodeURIComponent(clean.slice(0, 500))}`;
-		const res = await fetch(url, { signal: controller.signal });
-		clearTimeout(timer);
-		if (res.ok) {
-			const data = await res.json();
-			const translated = data?.translation?.trim();
-			if (translated) {
-				const result = {
-					detectedLanguage: normalizeLanguageLabel(data?.info?.detectedSource || guessScriptLanguage(clean)),
-					translatedText: translated
-				};
-				setCachedDirectTranslation(cacheKey, result);
-				return result;
-			}
-		}
-	} catch {}
+	} else {
+		const mmAccepted = acceptIfValid(await fetchMyMemorySingle(clean, mmSource, targetLanguage) || void 0, mmSource);
+		if (mmAccepted) return mmAccepted;
+	}
+	const lingvaDirect = await fetchLingvaTranslate(clean, explicitSl, targetLanguage);
+	const lingvaAccepted = acceptIfValid(lingvaDirect?.translated, lingvaDirect?.detected || explicitSl);
+	if (lingvaAccepted) return lingvaAccepted;
+	if (targetLanguage !== "en" && explicitSl !== "en") {
+		const lingvaPivot = await tryPivotViaEnglish(fetchLingvaTranslate, explicitSl);
+		if (lingvaPivot) return lingvaPivot;
+	}
+	if (gtxDirect?.translated) {
+		const sameLangFallback = {
+			detectedLanguage: normalizeLanguageLabel(gtxDirect.detected || explicitSl),
+			translatedText: gtxDirect.translated
+		};
+		setCachedDirectTranslation(cacheKey, sameLangFallback);
+		return sameLangFallback;
+	}
 	throw new Error("Unable to translate right now. Please check your internet connection.");
 }
 /**
@@ -64018,10 +64165,10 @@ function speakTranslatedVoiceLocally(text, targetLanguage, voiceGender = "female
 		const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(langPrefix));
 		let matchedExplicitGender = false;
 		if (matching.length > 0) {
-			const maleRe = /male|david|mark|daniel|rishi|prabhat|hemant|tarik|maged|pablo|jorge|diego|bnd|bnm|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|ard|arc|urm|eed|esd/i;
-			const femaleRe = /female|zira|samantha|neerja|tanishaa|kalpana|heera|laila|salma|monica|helena|bnf|bnc|ban|sfg|tpf|iob|gba|ena|hia|ara|urf|eea/i;
+			const maleRe = /male|david|mark|daniel|rishi|prabhat|hemant|madhur|asad|salman|tarik|maged|majed|hamed|shakir|hamdan|fahed|jamal|bassel|omar|naayf|pablo|jorge|diego|alvaro|bnd|bnm|bnb|bdb|bap|iom|tpd|gbb|gbd|end|ene|hid|hie|hib|ard|arc|arb|arm|sbm|egm|aem|urm|urd|urb|urc|eed|eeb|esd|esb/i;
+			const femaleRe = /female|zira|samantha|neerja|tanishaa|kalpana|swara|heera|uzma|laila|salma|zariyah|mariam|zeina|fatima|amira|rana|hoda|amina|monica|helena|elvira|bnf|bnc|bne|bna|ban|bda|sfg|tpf|iob|gba|ena|hia|hic|hif|ara|are|arf|arz|arx|sbf|urf|ura|eea|eec|esf|esa/i;
 			const naturalRe = /natural|neural|wavenet|online|google|network/i;
-			const southAsiaRe = /bn-bd|bn_bd|en-in|en_in|hi-in|ur-pk/i;
+			const southAsiaRe = /bn-bd|bn_bd|en-in|en_in|hi-in|ur-pk|ar-sa|ar-xa/i;
 			let bestVoice = matching[0];
 			let bestScore = -1e3;
 			let bestGenderMatch = false;
@@ -64052,7 +64199,7 @@ function speakTranslatedVoiceLocally(text, targetLanguage, voiceGender = "female
 			utterance.voice = bestVoice;
 			matchedExplicitGender = bestGenderMatch;
 		}
-		utterance.pitch = voiceGender === "male" ? matchedExplicitGender ? 1 : .87 : matchedExplicitGender ? 1 : 1.03;
+		utterance.pitch = voiceGender === "male" ? matchedExplicitGender ? 1 : targetLanguage === "ar" ? .83 : .86 : matchedExplicitGender ? 1 : 1.02;
 		utterance.onstart = () => callbacks?.onStart?.();
 		utterance.onend = () => callbacks?.onEnd?.();
 		utterance.onerror = () => callbacks?.onError?.();
@@ -64411,7 +64558,7 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 			if (nativeRes?.audioBase64 && nativeRes.audioBase64.length > 64) {
 				const mime = nativeRes.mimeType || "audio/wav";
 				if (voiceGender === "male" && nativeRes.matchedGender === false) {
-					const maleShifted = await convertAudioToMaleVoice(nativeRes.audioBase64, mime, .87);
+					const maleShifted = await convertAudioToMaleVoice(nativeRes.audioBase64, mime, targetLanguage === "ar" ? .82 : .86);
 					if (maleShifted) return maleShifted;
 				}
 				return {
@@ -64447,7 +64594,7 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 			}
 			const rawBase64 = uint8ToBase64(merged);
 			if (voiceGender === "male") {
-				const maleShifted = await convertAudioToMaleVoice(rawBase64, "audio/mpeg", .86);
+				const maleShifted = await convertAudioToMaleVoice(rawBase64, "audio/mpeg", targetLanguage === "ar" ? .82 : .86);
 				if (maleShifted) return maleShifted;
 			}
 			return {
@@ -64458,59 +64605,104 @@ async function synthesizeTranslatedAudioDirect(text, targetLanguage, voiceGender
 	} catch {}
 	return null;
 }
+function scoreNativeTranscriptCandidate(text, locale, confidence, preferredLocale, targetLocale) {
+	const clean = text.trim();
+	if (!clean) return -1e3;
+	const baseLang = locale.toLowerCase().split("-")[0];
+	let score = 0;
+	if (typeof confidence === "number" && confidence >= 0 && confidence <= 1) score += confidence * 100;
+	else score += 48;
+	if (baseLang === "bn") score += /[\u0980-\u09FF]/.test(clean) ? 28 : -35;
+	else if (baseLang === "hi") score += /[\u0900-\u097F]/.test(clean) ? 28 : -35;
+	else if (baseLang === "ar") score += /[\u0600-\u06FF]/.test(clean) ? 28 : -35;
+	else if (baseLang === "ur") score += /[\u0600-\u06FF]/.test(clean) ? 26 : -35;
+	else if (baseLang === "es") score += /[A-Za-zñáéíóúü]/i.test(clean) ? 14 : -25;
+	else if (baseLang === "en") score += /[A-Za-z]/.test(clean) ? 8 : -25;
+	if (locale === preferredLocale) score += 10;
+	if (targetLocale && locale === targetLocale) score -= 12;
+	const words = clean.split(/\s+/).filter(Boolean).length;
+	score += Math.min(words, 6) * 2.5;
+	return score;
+}
 /**
 * Uses the native Android 13+ SpeechRecognizer audio-source plugin (SurSpeech)
 * to transcribe recorded/received 16kHz PCM voice messages in standalone APK mode.
-* Includes cooldown between attempts and busy-retry to eliminate intermittent failures.
+* Supports Android 14+ multi-language auto-detection and confidence-ranked locale probing
+* so speaking Bengali, Arabic, Hindi, Urdu, Spanish, or English is accurately recognized
+* regardless of the App UI language.
 */
 async function transcribeAudioOnNativeAndroid(pcm16kBase64, spokenLanguageHint, targetLanguage) {
 	if (!pcm16kBase64 || typeof window === "undefined") return "";
 	const plugin = window.Capacitor?.Plugins?.SurSpeech;
 	if (!plugin || typeof plugin.transcribePcm !== "function") return "";
+	const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+	let bestTranscript = "";
+	let bestScore = -1e400;
+	try {
+		if ((typeof plugin.isAvailable === "function" ? await plugin.isAvailable() : null)?.supportsAutoDetect) {
+			const autoRes = await plugin.transcribePcm({
+				pcmBase64: pcm16kBase64,
+				locale: SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD",
+				autoDetect: true
+			});
+			if (autoRes?.supported === false) return "";
+			const autoText = (autoRes?.transcript || "").trim();
+			const autoConf = typeof autoRes?.confidence === "number" ? autoRes.confidence : -1;
+			const autoHasNonLatin = /[\u0980-\u09FF\u0900-\u097F\u0600-\u06FF]/.test(autoText);
+			if (autoText && (autoConf >= .72 || autoHasNonLatin && autoConf !== 0)) return autoText;
+			if (autoText) {
+				bestTranscript = autoText;
+				bestScore = scoreNativeTranscriptCandidate(autoText, autoRes?.detectedLanguage || SPEECH_LOCALE_MAP[spokenLanguageHint] || "en-US", autoConf, SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD", targetLanguage ? SPEECH_LOCALE_MAP[targetLanguage] : "");
+			}
+			await waitMs(220);
+		}
+	} catch {}
 	const preferredLocale = SPEECH_LOCALE_MAP[spokenLanguageHint] || "bn-BD";
 	const targetLocale = targetLanguage ? SPEECH_LOCALE_MAP[targetLanguage] : "";
 	const baseOrder = [
 		"bn-BD",
-		"bn-IN",
-		"en-US",
 		"ar-SA",
 		"hi-IN",
 		"ur-PK",
+		"en-US",
 		"es-ES"
 	];
 	const candidateLocales = [];
-	if (preferredLocale && preferredLocale !== targetLocale) {
-		candidateLocales.push(preferredLocale);
-		if (preferredLocale === "bn-BD") candidateLocales.push("bn-IN");
-	}
-	for (const loc of baseOrder) if (loc !== targetLocale) candidateLocales.push(loc);
-	if (targetLocale) candidateLocales.push(targetLocale);
-	const localesToTry = Array.from(new Set(candidateLocales)).slice(0, 6);
-	const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
-	for (let i = 0; i < localesToTry.length; i++) {
-		const locale = localesToTry[i];
-		if (i > 0) await waitMs(260);
+	if (preferredLocale && preferredLocale !== targetLocale) candidateLocales.push(preferredLocale);
+	for (const loc of baseOrder) if (loc !== targetLocale && !candidateLocales.includes(loc)) candidateLocales.push(loc);
+	if (targetLocale && !candidateLocales.includes(targetLocale)) candidateLocales.push(targetLocale);
+	for (let i = 0; i < candidateLocales.length; i++) {
+		const locale = candidateLocales[i];
+		if (i > 0) await waitMs(240);
 		try {
 			let res = await plugin.transcribePcm({
 				pcmBase64: pcm16kBase64,
 				locale
 			});
 			if (res?.supported === false) return "";
-			let text = (res?.transcript || "").trim();
-			if (text) return text;
-			if (res?.errorCode === 8) {
-				await waitMs(520);
+			if (!res?.transcript?.trim() && res?.errorCode === 8) {
+				await waitMs(480);
 				res = await plugin.transcribePcm({
 					pcmBase64: pcm16kBase64,
 					locale
 				});
 				if (res?.supported === false) return "";
-				text = (res?.transcript || "").trim();
-				if (text) return text;
 			}
+			const text = (res?.transcript || "").trim();
+			if (!text) continue;
+			const conf = typeof res?.confidence === "number" ? res.confidence : -1;
+			const score = scoreNativeTranscriptCandidate(text, locale, conf, preferredLocale, targetLocale);
+			if (score > bestScore) {
+				bestScore = score;
+				bestTranscript = text;
+			}
+			const isLatinLocale = locale.startsWith("en") || locale.startsWith("es");
+			const matchesNativeScript = locale.startsWith("bn") && /[\u0980-\u09FF]/.test(text) || locale.startsWith("hi") && /[\u0900-\u097F]/.test(text) || (locale.startsWith("ar") || locale.startsWith("ur")) && /[\u0600-\u06FF]/.test(text);
+			if (!isLatinLocale && matchesNativeScript && conf >= .78) return text;
+			if (isLatinLocale && conf >= .88) return text;
 		} catch {}
 	}
-	return "";
+	return bestTranscript;
 }
 // src/services/dbService.ts
 var MEDIA_EXPIRY_MS = 2592e6;
@@ -67649,13 +67841,13 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-DSeNIZyR.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-DpN7mIJW.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-Buuyig8c.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
-var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-Dkegdqug.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,9,6]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-C9hzMs-p.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-BzQU1OP3.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BWuBDq9G.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CKKU3zsM.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-HlcWKzhk.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-yCD34MTw.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
+var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-B7Ynz5HY.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,9,6]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-BockMpo_.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-Djo4bfu3.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CRjFPEht.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);

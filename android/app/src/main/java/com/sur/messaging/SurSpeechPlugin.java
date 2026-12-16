@@ -36,28 +36,33 @@ import java.util.concurrent.atomic.AtomicReference;
 public class SurSpeechPlugin extends Plugin {
 
     private static final String[] MALE_VOICE_TOKENS = {
-        "bn-in-x-bnd", "bn-in-x-bnm", "bn-bd-x-bap", "bn-bd-x-bnm",
+        "bn-in-x-bnd", "bn-in-x-bnm", "bn-in-x-bnb", "bn-bd-x-bap", "bn-bd-x-bnm", "bn-bd-x-bdb",
         "en-us-x-iom", "en-us-x-tpd", "en-us-x-iol",
         "en-gb-x-gbb", "en-gb-x-gbd", "en-gb-x-rjs",
         "en-in-x-end", "en-in-x-ene", "en-au-x-aub", "en-au-x-aud",
-        "hi-in-x-hid", "hi-in-x-hie", "hi-in-x-him",
-        "ar-xa-x-ard", "ar-xa-x-arc", "ar-xa-x-arm",
-        "ur-pk-x-urm", "ur-pk-x-urd", "ur-in-x-urm",
-        "es-es-x-eed", "es-us-x-esd", "es-us-x-esm",
-        "male", "_m_", "-m-", "david", "mark", "daniel", "rishi",
-        "hemant", "tarik", "maged", "jorge", "pablo", "diego"
+        "hi-in-x-hid", "hi-in-x-hie", "hi-in-x-him", "hi-in-x-hib",
+        "ar-xa-x-arb", "ar-xa-x-arc", "ar-xa-x-ard", "ar-xa-x-arm",
+        "ar-sa-x-sbm", "ar-sa-x-ard", "ar-eg-x-egm", "ar-ae-x-aem",
+        "ur-pk-x-urm", "ur-pk-x-urd", "ur-pk-x-urb", "ur-pk-x-urc", "ur-in-x-urm",
+        "es-es-x-eed", "es-es-x-eeb", "es-us-x-esd", "es-us-x-esb", "es-us-x-esm",
+        "male", "_m_", "-m-", "david", "mark", "daniel", "rishi", "prabhat",
+        "hemant", "madhur", "asad", "salman", "tarik", "maged", "majed",
+        "hamed", "shakir", "hamdan", "fahed", "jamal", "bassel", "omar", "naayf",
+        "jorge", "pablo", "diego", "alvaro"
     };
 
     private static final String[] FEMALE_VOICE_TOKENS = {
-        "bn-in-x-bnf", "bn-in-x-bnc", "bn-in-x-bne", "bn-bd-x-ban",
+        "bn-in-x-bnf", "bn-in-x-bnc", "bn-in-x-bne", "bn-in-x-bna", "bn-bd-x-ban", "bn-bd-x-bda",
         "en-us-x-sfg", "en-us-x-tpf", "en-us-x-iob", "en-us-x-iog",
         "en-gb-x-gba", "en-gb-x-gbc", "en-in-x-ena", "en-in-x-enc",
         "hi-in-x-hia", "hi-in-x-hic", "hi-in-x-hif",
-        "ar-xa-x-ara", "ar-xa-x-arb", "ar-xa-x-arf",
+        "ar-xa-x-ara", "ar-xa-x-are", "ar-xa-x-arf", "ar-xa-x-arz", "ar-xa-x-arx",
+        "ar-sa-x-sbf", "ar-eg-x-egf", "ar-ae-x-aef",
         "ur-pk-x-urf", "ur-pk-x-ura", "ur-in-x-urf",
-        "es-es-x-eea", "es-es-x-eec", "es-us-x-esf",
-        "female", "_f_", "-f-", "zira", "samantha", "kalpana",
-        "heera", "laila", "salma", "monica", "helena"
+        "es-es-x-eea", "es-es-x-eec", "es-us-x-esf", "es-us-x-esa",
+        "female", "_f_", "-f-", "zira", "samantha", "kalpana", "swara", "neerja", "tanishaa",
+        "heera", "uzma", "laila", "salma", "zariyah", "mariam", "zeina", "fatima", "amira", "rana", "hoda", "amina",
+        "monica", "helena", "elvira"
     };
 
     private boolean matchesAnyToken(String lowerName, String[] tokens) {
@@ -173,9 +178,11 @@ public class SurSpeechPlugin extends Plugin {
         Context ctx = getContext();
         boolean available = ctx != null && SpeechRecognizer.isRecognitionAvailable(ctx);
         boolean supportsAudioSource = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU;
+        boolean supportsAutoDetect = Build.VERSION.SDK_INT >= 34;
         JSObject result = new JSObject();
         result.put("available", available);
         result.put("supportsAudioSource", supportsAudioSource);
+        result.put("supportsAutoDetect", supportsAutoDetect);
         call.resolve(result);
     }
 
@@ -249,10 +256,12 @@ public class SurSpeechPlugin extends Plugin {
                     boolean matchedGender = selectBestGenderedVoice(engine, targetLocale, wantMale);
                     matchedGenderRef.set(matchedGender);
 
-                    // Keep speech speed and pitch completely natural & lively (avoid robotic pitch distortion)
+                    // Keep speech speed and pitch natural. When Male is requested but no native male voice
+                    // exists (e.g. Arabic pack with only female voice), keep pitch neutral (1.0f) so our clean
+                    // JS WSOLA formant+pitch converter produces an authentic male voice without double distortion.
                     engine.setSpeechRate(wantMale ? 1.00f : 1.02f);
                     if (wantMale) {
-                        engine.setPitch(matchedGender ? 1.00f : 0.88f);
+                        engine.setPitch(1.00f);
                     } else {
                         engine.setPitch(matchedGender ? 1.00f : 1.03f);
                     }
@@ -352,9 +361,12 @@ public class SurSpeechPlugin extends Plugin {
 
         final String pcmBase64 = call.getString("pcmBase64", "");
         final String locale = call.getString("locale", "en-US");
+        final boolean autoDetect = Boolean.TRUE.equals(call.getBoolean("autoDetect", false));
         if (pcmBase64 == null || pcmBase64.isEmpty()) {
             JSObject result = new JSObject();
             result.put("transcript", "");
+            result.put("confidence", -1.0);
+            result.put("detectedLanguage", "");
             result.put("supported", true);
             result.put("errorCode", 0);
             call.resolve(result);
@@ -416,6 +428,8 @@ public class SurSpeechPlugin extends Plugin {
                         }
                         JSObject result = new JSObject();
                         result.put("transcript", partialHolder.toString().trim());
+                        result.put("confidence", -1.0);
+                        result.put("detectedLanguage", "");
                         result.put("supported", true);
                         result.put("errorCode", SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
                         call.resolve(result);
@@ -424,7 +438,7 @@ public class SurSpeechPlugin extends Plugin {
                 mainHandler.postDelayed(timeoutTask, 22000);
 
                 finalRecognizer.setRecognitionListener(new RecognitionListener() {
-                    private void finishWith(String text, int errorCode) {
+                    private void finishWith(String text, float confidence, String detectedLang, int errorCode) {
                         if (finished.compareAndSet(false, true)) {
                             readyLatch.countDown();
                             mainHandler.removeCallbacks(timeoutTask);
@@ -438,6 +452,8 @@ public class SurSpeechPlugin extends Plugin {
                             }
                             JSObject result = new JSObject();
                             result.put("transcript", text != null ? text.trim() : "");
+                            result.put("confidence", confidence);
+                            result.put("detectedLanguage", detectedLang != null ? detectedLang : "");
                             result.put("supported", true);
                             result.put("errorCode", errorCode);
                             call.resolve(result);
@@ -463,22 +479,32 @@ public class SurSpeechPlugin extends Plugin {
 
                     @Override
                     public void onError(int error) {
-                        finishWith(partialHolder.toString(), error);
+                        finishWith(partialHolder.toString(), -1.0f, "", error);
                     }
 
                     @Override
                     public void onResults(Bundle results) {
                         String best = "";
+                        float bestConf = -1.0f;
+                        String detectedLang = "";
                         if (results != null) {
                             ArrayList<String> matches = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                            float[] scores = results.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES);
                             if (matches != null && !matches.isEmpty() && matches.get(0) != null) {
                                 best = matches.get(0);
+                                if (scores != null && scores.length > 0 && !Float.isNaN(scores[0])) {
+                                    bestConf = scores[0];
+                                }
+                            }
+                            if (Build.VERSION.SDK_INT >= 34) {
+                                String dl = results.getString(SpeechRecognizer.DETECTED_LANGUAGE);
+                                if (dl != null) detectedLang = dl;
                             }
                         }
                         if (best.trim().isEmpty()) {
                             best = partialHolder.toString();
                         }
-                        finishWith(best, 0);
+                        finishWith(best, bestConf, detectedLang, 0);
                     }
 
                     @Override
@@ -498,7 +524,23 @@ public class SurSpeechPlugin extends Plugin {
 
                 Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                 intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale);
+                if (autoDetect && Build.VERSION.SDK_INT >= 34) {
+                    intent.putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true);
+                    ArrayList<String> allowed = new ArrayList<>();
+                    allowed.add("bn-BD");
+                    allowed.add("bn-IN");
+                    allowed.add("en-US");
+                    allowed.add("ar-SA");
+                    allowed.add("ar-EG");
+                    allowed.add("hi-IN");
+                    allowed.add("ur-PK");
+                    allowed.add("es-ES");
+                    intent.putStringArrayListExtra(RecognizerIntent.EXTRA_LANGUAGE_DETECTION_ALLOWED_LANGUAGES, allowed);
+                } else {
+                    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale);
+                    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, locale);
+                    intent.putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, true);
+                }
                 intent.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
                 intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
                 intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 400L);

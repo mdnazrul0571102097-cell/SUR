@@ -2284,7 +2284,7 @@ export function ChatRoom({
         true,
         voiceGender,
         pendingVoice.transcript,
-        language
+        currentUser.preferredLanguage || language
       );
       if (result.translatedAudioBase64) {
         const estDuration = estimateSpeechDurationSec(
@@ -2854,7 +2854,7 @@ export function ChatRoom({
         : false;
       speechCapturerRef.current =
         isStandaloneNative() && !canUseNativeAudioSource
-          ? startLiveSpeechCapture(language)
+          ? startLiveSpeechCapture(currentUser.preferredLanguage || language)
           : null;
       recorder.start(250);
       setRecording(true);
@@ -3073,6 +3073,10 @@ export function ChatRoom({
       if (!audioBase64 && !fallbackTranscript) {
         throw new Error(t.chatRoom.translationError);
       }
+      const spokenHint =
+        msg.senderId === currentUser.id
+          ? currentUser.preferredLanguage || language
+          : peer.preferredLanguage || language;
       const result = await dbService.translateVoice(
         token,
         audioBase64,
@@ -3081,7 +3085,7 @@ export function ChatRoom({
         true,
         voiceGender,
         fallbackTranscript,
-        language
+        spokenHint
       );
       if (!result.translatedAudioBase64 && !result.translatedText?.trim()) {
         throw new Error(t.chatRoom.translationError);
