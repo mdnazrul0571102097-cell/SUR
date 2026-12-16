@@ -76,14 +76,36 @@ const AppLockScreen = lazy(loadAppLockScreen);
 
 const SUR_ICON_SRC = surIconAsset;
 const CONTACTS_CACHE_PREFIX = "sur_contacts_cache_v1_";
-const MAX_SPLASH_WAIT_MS = 1200;
+const MAX_SPLASH_WAIT_MS = 4500;
 
 function readCachedContacts(userId: string): ContactItem[] {
   try {
     const raw = localStorage.getItem(`${CONTACTS_CACHE_PREFIX}${userId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ContactItem[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((c) => c && c.user && typeof c.user.id === "string" && c.user.id.trim().length > 0)
+      .map((c) => ({
+        ...c,
+        user: {
+          ...c.user,
+          id: c.user.id.trim(),
+          name:
+            typeof c.user.name === "string" && c.user.name.trim()
+              ? c.user.name.trim()
+              : typeof c.user.phone === "string" && c.user.phone.trim()
+                ? c.user.phone.trim()
+                : "SUR User",
+          phone: typeof c.user.phone === "string" ? c.user.phone : "",
+          countryCode: typeof c.user.countryCode === "string" ? c.user.countryCode : "",
+          avatar: typeof c.user.avatar === "string" ? c.user.avatar : "",
+          status:
+            typeof c.user.status === "string" && c.user.status.trim()
+              ? c.user.status
+              : "Available on SUR",
+        },
+      }));
   } catch {
     return [];
   }
@@ -568,6 +590,9 @@ export default function App() {
 
     loadContacts(token);
     void dbService.updateMyPresence(token, true);
+    if (activePeerIdRef.current) {
+      void loadMessagesForPeer(token, activePeerIdRef.current);
+    }
 
     const syncOnReconnect = () => {
       void dbService.updateMyPresence(token, true);

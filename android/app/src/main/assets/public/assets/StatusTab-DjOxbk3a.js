@@ -1,8 +1,8 @@
-import { B as useBackHandler, Ct as Trash2, Et as Plus, H as require_jsx_runtime, Jt as createLucideIcon, R as Avatar, Rt as Eye, S as dbService, Tt as Search, Ut as Check, Yt as require_react, mt as getLocaleForLanguage, pt as TRANSLATIONS, vt as X } from "./index-BZlk75_x.js";
-import { t as Music } from "./music-BvetnAIa.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-C_xgQ0pB.js";
-import { n as compressStatusPhoto, o as getVideoDurationSec, r as compressStatusVideo, s as Send } from "./mediaCompress-ClOKzXGu.js";
-import { t as Volume2 } from "./volume-2-BCPTNDSd.js";
+import { B as useBackHandler, Ct as Trash2, Et as Plus, H as require_jsx_runtime, Jt as createLucideIcon, R as Avatar, Rt as Eye, S as dbService, Tt as Search, Ut as Check, Yt as require_react, mt as getLocaleForLanguage, pt as TRANSLATIONS, vt as X } from "./index-DMSJK4eU.js";
+import { t as Music } from "./music-DxcjeQtQ.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-CYWkZNNv.js";
+import { n as compressStatusPhoto, o as getVideoDurationSec, r as compressStatusVideo, s as Send } from "./mediaCompress-o4Bqa_EB.js";
+import { t as Volume2 } from "./volume-2-C4Z3axtF.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -1251,11 +1251,12 @@ function StatusTab({ token, currentUser, contacts, language, lowDataMode = false
 		audio.play().catch(() => setPlayingVoiceId(null));
 	};
 	const buildReplyPreview = (post) => {
+		const safeText = typeof post.text === "string" ? post.text : "";
 		const labelMap = {
-			text: post.text.slice(0, 70),
-			image: post.text ? `📷 ${post.text.slice(0, 55)}` : `📷 ${t.statusTab.typePhoto}`,
-			video: post.text ? `🎬 ${post.text.slice(0, 55)}` : `🎬 ${t.statusTab.videoShortLabel}`,
-			voice: post.text ? `🎤 ${post.text.slice(0, 55)}` : `🎤 ${t.statusTab.voiceStatusLabel}`
+			text: safeText.slice(0, 70),
+			image: safeText ? `📷 ${safeText.slice(0, 55)}` : `📷 ${t.statusTab.typePhoto}`,
+			video: safeText ? `🎬 ${safeText.slice(0, 55)}` : `🎬 ${t.statusTab.videoShortLabel}`,
+			voice: safeText ? `🎤 ${safeText.slice(0, 55)}` : `🎤 ${t.statusTab.voiceStatusLabel}`
 		};
 		const msgType = post.type === "image" ? "image" : post.type === "video" ? "video" : post.type === "voice" ? "voice" : "text";
 		return {
@@ -1798,7 +1799,7 @@ function StatusTab({ token, currentUser, contacts, language, lowDataMode = false
 	const filteredShareFriends = (0, import_react.useMemo)(() => {
 		const q = shareSearch.trim().toLowerCase();
 		if (!q) return surFriends;
-		return surFriends.filter((c) => c.user.name.toLowerCase().includes(q));
+		return surFriends.filter((c) => (c.user.name || "").toLowerCase().includes(q));
 	}, [surFriends, shareSearch]);
 	const activeMyStatusViewers = (0, import_react.useMemo)(() => {
 		if (!viewersTargetPost) return [];
@@ -2027,7 +2028,7 @@ function StatusTab({ token, currentUser, contacts, language, lowDataMode = false
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-6 h-6 ms-0.5" })
 										})
 									}),
-									post.text.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									(post.text || "").trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										className: "absolute inset-x-3 bottom-3 z-10 pointer-events-none flex justify-center",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: "px-3 py-1.5 rounded-xl bg-black/60 text-white text-xs sm:text-[13px] font-medium leading-snug text-center break-words max-w-full",
@@ -2053,7 +2054,7 @@ function StatusTab({ token, currentUser, contacts, language, lowDataMode = false
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-5 h-5 ms-0.5" })
 										})
 									}),
-									post.text.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									(post.text || "").trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										className: "absolute inset-x-3 bottom-3 z-10 pointer-events-none flex justify-center",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: "px-3 py-1.5 rounded-xl bg-black/60 text-white text-xs sm:text-[13px] font-medium leading-snug text-center break-words max-w-full",
@@ -2076,7 +2077,7 @@ function StatusTab({ token, currentUser, contacts, language, lowDataMode = false
 										className: "w-16 h-16 rounded-full bg-white text-[#167BE0] flex items-center justify-center active:scale-95 transition-transform mb-4",
 										"aria-label": isVoicePlaying ? t.statusTab.pauseLabel : t.statusTab.playLabel,
 										children: isVoicePlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-7 h-7" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-7 h-7 ms-0.5" })
-									}), post.text.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									}), (post.text || "").trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 										className: "text-white text-base font-bold leading-snug max-w-xs break-words",
 										style: { textShadow: "0 1px 3px rgba(0,0,0,0.28)" },
 										children: post.text

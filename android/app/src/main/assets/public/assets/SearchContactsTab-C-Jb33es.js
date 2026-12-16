@@ -1,4 +1,4 @@
-import { H as require_jsx_runtime, Ot as Phone, R as Avatar, S as dbService, Tt as Search, Yt as require_react, bt as Users, pt as TRANSLATIONS, vt as X, xt as UserPlus } from "./index-BZlk75_x.js";
+import { H as require_jsx_runtime, Ot as Phone, R as Avatar, S as dbService, Tt as Search, Yt as require_react, bt as Users, pt as TRANSLATIONS, vt as X, xt as UserPlus } from "./index-DMSJK4eU.js";
 // src/components/SearchContactsTab.tsx
 var import_react = require_react();
 var import_jsx_runtime = require_jsx_runtime();
@@ -18,7 +18,7 @@ function SearchContactsTab({ token, contacts, hiddenIds = [], language, onSelect
 	const filteredContacts = (0, import_react.useMemo)(() => {
 		const q = query.trim().toLowerCase();
 		if (!q) return contacts;
-		return contacts.filter((item) => item.user.name.toLowerCase().includes(q) || item.user.phone.toLowerCase().includes(q) || item.user.status.toLowerCase().includes(q));
+		return contacts.filter((item) => (item.user.name || "").toLowerCase().includes(q) || (item.user.phone || "").toLowerCase().includes(q) || (item.user.status || "").toLowerCase().includes(q));
 	}, [contacts, query]);
 	(0, import_react.useEffect)(() => {
 		if (query.replace(/\D/g, "").length < 4) {
@@ -138,9 +138,10 @@ function SearchContactsTab({ token, contacts, hiddenIds = [], language, onSelect
 									className: "text-xs text-slate-500 truncate mt-0.5 tabular-nums",
 									dir: item.isGroup ? void 0 : "ltr",
 									children: item.isGroup ? (() => {
-										const m = item.user.phone.trim().match(/^(\d+)\s+members$/i);
-										return m ? `${m[1]} ${t.chats.membersCountLabel}` : item.user.phone;
-									})() : item.user.phone
+										const safePhone = typeof item.user.phone === "string" ? item.user.phone : "";
+										const m = safePhone.trim().match(/^(\d+)\s+members$/i);
+										return m ? `${m[1]} ${t.chats.membersCountLabel}` : safePhone;
+									})() : item.user.phone || ""
 								})]
 							}),
 							!item.isGroup && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {

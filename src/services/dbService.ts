@@ -143,9 +143,71 @@ function makeId(prefix: string): string {
 }
 
 function getConversationId(userA: string, userB: string): string {
-  if (userB.startsWith("grp_")) return userB;
-  if (userA.startsWith("grp_")) return userA;
-  return [userA, userB].sort().join("__");
+  const a = typeof userA === "string" ? userA : "";
+  const b = typeof userB === "string" ? userB : "";
+  if (b.startsWith("grp_")) return b;
+  if (a.startsWith("grp_")) return a;
+  return [a, b].sort().join("__");
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function sanitizeFirestoreUser(
+  docId: string,
+  raw: Partial<User> | undefined | null
+): User {
+  const data = raw || {};
+  const resolvedId =
+    typeof data.id === "string" && data.id.trim() ? data.id.trim() : docId;
+  const resolvedPhone = typeof data.phone === "string" ? data.phone.trim() : "";
+  const resolvedName =
+    typeof data.name === "string" && data.name.trim()
+      ? data.name.trim()
+      : resolvedPhone || "SUR User";
+  const resolvedCountry =
+    typeof data.countryCode === "string" ? data.countryCode.trim() : "";
+  const rawLang = data.preferredLanguage;
+  const resolvedLang: LanguageCode =
+    rawLang && ["en", "bn", "ar", "ur", "hi", "es"].includes(rawLang)
+      ? rawLang
+      : "en";
+  return {
+    id: resolvedId,
+    name: resolvedName,
+    phone: resolvedPhone,
+    countryCode: resolvedCountry,
+    avatar: typeof data.avatar === "string" ? data.avatar : "",
+    status:
+      typeof data.status === "string" && data.status.trim()
+        ? data.status.trim()
+        : "Available on SUR",
+    preferredLanguage: resolvedLang,
+    online: isUserEffectivelyOnline(data),
+    createdAt:
+      typeof data.createdAt === "number" && Number.isFinite(data.createdAt)
+        ? data.createdAt
+        : 0,
+    lastSeenAt:
+      typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt)
+        ? data.lastSeenAt
+        : 0,
+  };
 }
 
 function sanitizeFileName(name: string): string {
@@ -202,7 +264,7 @@ async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
     senderName: rec.senderName,
     isGroup: rec.isGroup,
     type: rec.type,
-    text: rec.text,
+    text: typeof rec.text === "string" ? rec.text : "",
     audioMimeType: rec.audioMimeType,
     durationSec: rec.durationSec,
     mediaMimeType: rec.mediaMimeType,
@@ -246,10 +308,13 @@ async function hydrateStatus(rec: FirestoreStatusRecord): Promise<StatusPost> {
   const post: StatusPost = {
     id: rec.id,
     userId: rec.userId,
-    userName: rec.userName,
-    userAvatar: rec.userAvatar || "",
+    userName:
+      typeof rec.userName === "string" && rec.userName.trim()
+        ? rec.userName
+        : "SUR User",
+    userAvatar: typeof rec.userAvatar === "string" ? rec.userAvatar : "",
     type: rec.type,
-    text: rec.text,
+    text: typeof rec.text === "string" ? rec.text : "",
     mood: rec.mood,
     bgStyle: rec.bgStyle,
     mediaUrl: rec.mediaUrl,
@@ -267,19 +332,56 @@ async function hydrateStatus(rec: FirestoreStatusRecord): Promise<StatusPost> {
 }
 
 const knownConversationIds = new Set<string>();
+const conversationReadyListeners = new Map<string, Set<() => void>>();
+
+function markConversationKnown(convId: string): void {
+  if (!convId) return;
+  const already = knownConversationIds.has(convId);
+  knownConversationIds.add(convId);
+  if (!already) {
+    const listeners = conversationReadyListeners.get(convId);
+    if (listeners) {
+      for (const cb of Array.from(listeners)) {
+        try {
+          cb();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+}
+
+function onConversationReady(convId: string, cb: () => void): () => void {
+  let set = conversationReadyListeners.get(convId);
+  if (!set) {
+    set = new Set();
+    conversationReadyListeners.set(convId, set);
+  }
+  set.add(cb);
+  return () => {
+    const cur = conversationReadyListeners.get(convId);
+    if (!cur) return;
+    cur.delete(cb);
+    if (cur.size === 0) {
+      conversationReadyListeners.delete(convId);
+    }
+  };
+}
 
 async function ensureConversationDoc(
   convId: string,
   uid: string,
   receiverId: string
 ): Promise<void> {
+  if (!convId || !receiverId) return;
   if (knownConversationIds.has(convId)) return;
 
   const convRef = doc(firebaseDb, "conversations", convId);
   try {
     const existing = await getDoc(convRef);
     if (existing.exists()) {
-      knownConversationIds.add(convId);
+      markConversationKnown(convId);
       return;
     }
   } catch (err) {
@@ -290,7 +392,7 @@ async function ensureConversationDoc(
     }
   }
 
-  if (receiverId.startsWith("grp_")) {
+  if (typeof receiverId === "string" && receiverId.startsWith("grp_")) {
     const grpSnap = await getDoc(doc(firebaseDb, "groups", receiverId));
     if (!grpSnap.exists()) {
       throw new Error("Group not found.");
@@ -304,7 +406,7 @@ async function ensureConversationDoc(
       lastMessage: null,
       updatedAt: Date.now(),
     });
-    knownConversationIds.add(convId);
+    markConversationKnown(convId);
     return;
   }
 
@@ -316,7 +418,7 @@ async function ensureConversationDoc(
     lastMessage: null,
     updatedAt: Date.now(),
   });
-  knownConversationIds.add(convId);
+  markConversationKnown(convId);
 }
 
 function toLastMessageSummary(msg: Message): ConversationDoc["lastMessage"] {
@@ -461,8 +563,9 @@ class SurDatabaseService {
     const convsById = new Map<string, ConversationDoc>();
     for (const d of convsDocs) {
       const conv = d.data() as ConversationDoc;
-      convsById.set(conv.id, conv);
-      if (!conv.isGroup) {
+      const convId = conv.id || d.id;
+      convsById.set(convId, { ...conv, id: convId });
+      if (!conv.isGroup && Array.isArray(conv.participantIds)) {
         const peerId = conv.participantIds.find((p) => p !== uid);
         if (peerId) {
           directPeerIds.add(peerId);
@@ -486,11 +589,12 @@ class SurDatabaseService {
     const list: ContactItem[] = [];
 
     const peerFetches = Array.from(directPeerIds).map(async (peerId) => {
+      if (!peerId || typeof peerId !== "string") return;
       let peer: User | undefined;
       try {
         const snap = await getDoc(doc(firebaseDb, "users", peerId));
         if (snap.exists()) {
-          peer = snap.data() as User;
+          peer = sanitizeFirestoreUser(peerId, snap.data() as Partial<User>);
         }
       } catch {
         // Offline/network error falls back to demo user below when applicable
@@ -539,6 +643,7 @@ class SurDatabaseService {
       list.push({
         user: {
           ...peer,
+          id: peer.id || peerId,
           avatar: peer.avatar || "",
           online: isUserEffectivelyOnline(peer),
         },
@@ -739,10 +844,10 @@ class SurDatabaseService {
             await setDoc(
               settingsRef,
               {
-                preferences: {
+                preferences: stripUndefinedDeep({
                   ...sData.preferences,
                   deletedContactIds: deleted.filter((id) => id !== contactUserId),
-                },
+                }),
                 updatedAt: Date.now(),
               },
               { merge: true }
@@ -762,9 +867,9 @@ class SurDatabaseService {
         ).catch(() => {});
       }
       const target = targetSnap.exists()
-        ? (targetSnap.data() as User)
+        ? sanitizeFirestoreUser(contactUserId, targetSnap.data() as Partial<User>)
         : demoTarget!;
-      return { ...target, avatar: target.avatar || "" };
+      return { ...target, id: target.id || contactUserId, avatar: target.avatar || "" };
     } catch (err) {
       if (isTransientNetworkError(err)) {
         throw new Error("Network connection failed. Please check your internet and try again.");
@@ -800,7 +905,7 @@ class SurDatabaseService {
       await setDoc(
         settingsRef,
         {
-          preferences: {
+          preferences: stripUndefinedDeep({
             ...existingPrefs,
             deletedContactIds: Array.from(
               new Set([...(existingPrefs.deletedContactIds || []), targetUserId])
@@ -818,7 +923,7 @@ class SurDatabaseService {
               (id) => id !== targetUserId
             ),
             autoDeleteTimers: nextTimers,
-          },
+          }),
           updatedAt: Date.now(),
         },
         { merge: true }
@@ -869,8 +974,10 @@ class SurDatabaseService {
           const data = d.data() as { targetUserId: string };
           const uSnap = await getDoc(doc(firebaseDb, "users", data.targetUserId));
           if (uSnap.exists()) {
-            const u = uSnap.data() as User;
-            return { ...u, avatar: u.avatar || "" };
+            return sanitizeFirestoreUser(
+              data.targetUserId,
+              uSnap.data() as Partial<User>
+            );
           }
           return getDemoUserById(data.targetUserId) || null;
         })
@@ -1142,8 +1249,9 @@ class SurDatabaseService {
         try {
           const uSnap = await getDoc(doc(firebaseDb, "users", mId));
           if (uSnap.exists()) {
-            const u = uSnap.data() as User;
-            members.push({ ...u, avatar: u.avatar || "" });
+            members.push(
+              sanitizeFirestoreUser(mId, uSnap.data() as Partial<User>)
+            );
             continue;
           }
         } catch {
@@ -1223,7 +1331,9 @@ class SurDatabaseService {
           const uSnap = await getDoc(doc(firebaseDb, "users", mId));
           if (uSnap.exists()) {
             nextMembers.push(mId);
-            addedNames.push((uSnap.data() as User).name);
+            addedNames.push(
+              sanitizeFirestoreUser(mId, uSnap.data() as Partial<User>).name
+            );
           } else {
             const demoPeer = getDemoUserById(mId);
             if (demoPeer) {
@@ -1235,7 +1345,9 @@ class SurDatabaseService {
       }
 
       const mySnap = await getDoc(doc(firebaseDb, "users", uid));
-      const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
+      const myName = mySnap.exists()
+        ? sanitizeFirestoreUser(uid, mySnap.data() as Partial<User>).name
+        : "SUR User";
       const now = Date.now();
       let notice: Message | null = null;
 
@@ -1507,7 +1619,7 @@ class SurDatabaseService {
       );
       for (const d of convsSnap.docs) {
         const conv = d.data() as ConversationDoc;
-        if (!conv.isGroup) {
+        if (!conv.isGroup && Array.isArray(conv.participantIds)) {
           const peerId = conv.participantIds.find((p) => p !== uid);
           if (peerId) friendIds.add(peerId);
         }
@@ -1578,7 +1690,9 @@ class SurDatabaseService {
         8_000,
         "Profile check"
       );
-      me = mySnap.exists() ? (mySnap.data() as User) : null;
+      me = mySnap.exists()
+        ? sanitizeFirestoreUser(uid, mySnap.data() as Partial<User>)
+        : null;
     } catch {
       // Fallback to Firebase Auth displayName on slow network
     }
@@ -1702,7 +1816,8 @@ class SurDatabaseService {
   }
 
   async fetchMessages(token: string, peerId: string): Promise<Message[]> {
-    if (token.startsWith("local_tok_")) {
+    if (!peerId || typeof peerId !== "string") return [];
+    if (typeof token === "string" && token.startsWith("local_tok_")) {
       return localStore.fetchMessages(token, peerId);
     }
     const uid = requireFirebaseUid();
@@ -1740,7 +1855,7 @@ class SurDatabaseService {
       if (!convSnap.exists()) {
         return starter && (!cutoff || starter.createdAt > cutoff) ? [starter] : [];
       }
-      knownConversationIds.add(convId);
+      markConversationKnown(convId);
 
       const convData = convSnap.data() as ConversationDoc;
       const msgSnap = await getDocs(
@@ -2080,6 +2195,9 @@ class SurDatabaseService {
     }>
   ): Promise<Message> {
     const uid = requireFirebaseUid();
+    if (!receiverId || typeof receiverId !== "string") {
+      throw new Error("Recipient is missing. Please reopen this chat.");
+    }
     const convId = getConversationId(uid, receiverId);
     const isGroup = receiverId.startsWith("grp_");
     const msgId = makeId("msg");
@@ -2129,17 +2247,17 @@ class SurDatabaseService {
         "Conversation sync"
       );
 
-      const docData: Record<string, unknown> = {
+      const docData: Record<string, unknown> = stripUndefinedDeep({
         id: msgId,
         conversationId: convId,
         senderId: uid,
-        senderName: myName.slice(0, 60),
+        senderName: (myName || "SUR User").slice(0, 60),
         receiverId,
         isGroup,
         status: "delivered",
         createdAt,
         ...firestoreFields,
-      };
+      });
 
       const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
       try {
@@ -2910,7 +3028,7 @@ class SurDatabaseService {
     peerId: string,
     onMessages: (messages: Message[]) => void
   ): () => void {
-    if (token.startsWith("local_tok_") || !peerId) {
+    if ((typeof token === "string" && token.startsWith("local_tok_")) || !peerId) {
       return () => {};
     }
     const uid = firebaseAuth.currentUser?.uid;
@@ -2921,9 +3039,11 @@ class SurDatabaseService {
     let disposed = false;
     let unsub: (() => void) | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let waitingForConv = false;
 
     const attach = () => {
       if (disposed || !firebaseAuth.currentUser) return;
+      waitingForConv = false;
       if (unsub) {
         try {
           unsub();
@@ -2943,7 +3063,7 @@ class SurDatabaseService {
         q,
         async (snapshot) => {
           if (disposed || !firebaseAuth.currentUser) return;
-          knownConversationIds.add(convId);
+          markConversationKnown(convId);
           const records = snapshot.docs
             .map((d) => d.data() as FirestoreMessageRecord)
             .reverse();
@@ -2953,23 +3073,31 @@ class SurDatabaseService {
           }
         },
         () => {
-          // Conversation doc may not exist yet; retry gently once it is created
+          // Conversation doc may not exist yet; wait for conversation creation or retry gently
           if (disposed || !firebaseAuth.currentUser) return;
+          waitingForConv = true;
           if (retryTimer) clearTimeout(retryTimer);
           retryTimer = setTimeout(() => {
             retryTimer = null;
             if (!disposed && knownConversationIds.has(convId)) {
               attach();
             }
-          }, 4000);
+          }, 3000);
         }
       );
     };
+
+    const unsubReady = onConversationReady(convId, () => {
+      if (!disposed && waitingForConv) {
+        attach();
+      }
+    });
 
     attach();
 
     return () => {
       disposed = true;
+      unsubReady();
       if (retryTimer) clearTimeout(retryTimer);
       if (unsub) {
         try {
@@ -3057,11 +3185,12 @@ class SurDatabaseService {
           if (initialLoad) {
             for (const d of snapshot.docs) {
               const conv = d.data() as ConversationDoc;
-              knownConvIds.add(conv.id);
-              knownConversationIds.add(conv.id);
+              const convId = conv.id || d.id;
+              knownConvIds.add(convId);
+              markConversationKnown(convId);
               if (conv.lastMessage?.id) {
                 knownLastMessageByConv.set(
-                  conv.id,
+                  convId,
                   `${conv.lastMessage.id}:${conv.lastMessage.status}`
                 );
               }
@@ -3074,7 +3203,7 @@ class SurDatabaseService {
             if (disconnected || !firebaseAuth.currentUser) return;
             const conv = change.doc.data() as ConversationDoc;
             const convId: string = conv.id || change.doc.id;
-            knownConversationIds.add(convId);
+            markConversationKnown(convId);
             const peerId: string = conv.isGroup
               ? convId
               : (Array.isArray(conv.participantIds)
@@ -3092,10 +3221,10 @@ class SurDatabaseService {
             const lm = conv.lastMessage;
             if (!lm) continue;
 
-            const prevKey = knownLastMessageByConv.get(conv.id);
+            const prevKey = knownLastMessageByConv.get(convId);
             const nextKey = `${lm.id}:${lm.status}`;
             if (prevKey === nextKey) continue;
-            knownLastMessageByConv.set(conv.id, nextKey);
+            knownLastMessageByConv.set(convId, nextKey);
 
             const prevId = prevKey?.split(":")[0];
             if (prevId !== lm.id) {
@@ -3103,7 +3232,7 @@ class SurDatabaseService {
               try {
                 const msgSnap = await withNetworkTimeout(
                   getDoc(
-                    doc(firebaseDb, "conversations", conv.id, "messages", lm.id)
+                    doc(firebaseDb, "conversations", convId, "messages", lm.id)
                   ),
                   10_000,
                   "Message fetch"
@@ -3119,7 +3248,9 @@ class SurDatabaseService {
                 // Fall back to conversation lastMessage summary below so incoming messages are never dropped
               }
               if (!delivered && !disconnected) {
-                handlers.onNewMessage?.(buildFallbackMessageFromSummary(conv, lm));
+                handlers.onNewMessage?.(
+                  buildFallbackMessageFromSummary({ ...conv, id: convId }, lm)
+                );
               }
             } else {
               handlers.onStatusUpdate?.({

@@ -249,7 +249,7 @@ export function VoiceCallModal({
   const isDemoOrGroupPeer = Boolean(
     peer &&
       (DEMO_AUTO_ANSWER_IDS.has(peer.id) ||
-        peer.id.startsWith("grp_") ||
+        (typeof peer.id === "string" && peer.id.startsWith("grp_")) ||
         !firebaseAuth.currentUser)
   );
   const bluetoothDevices = useMemo(
@@ -647,7 +647,7 @@ export function VoiceCallModal({
 
     const isRealFirebasePeer =
       !DEMO_AUTO_ANSWER_IDS.has(peer.id) &&
-      !peer.id.startsWith("grp_") &&
+      !(typeof peer.id === "string" && peer.id.startsWith("grp_")) &&
       Boolean(firebaseAuth.currentUser);
 
     const handleIncomingRemoteStream = (remoteStream: MediaStream) => {

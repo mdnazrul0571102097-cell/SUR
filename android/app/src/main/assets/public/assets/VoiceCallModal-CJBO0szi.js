@@ -1,7 +1,7 @@
-import { At as Mic, B as useBackHandler, H as require_jsx_runtime, Jt as createLucideIcon, Ot as Phone, R as Avatar, X as firebaseAuth, Yt as require_react, _ as buildAdaptiveVideoConstraints, b as subscribeNetworkQuality, h as SurWebRtcCallSession, nt as startOutgoingDialTone, pt as TRANSLATIONS, tt as startCallRingback, v as buildCallAudioConstraints, vt as X, yt as Video } from "./index-BZlk75_x.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-jDRUs-21.js";
-import { t as Sparkles } from "./sparkles-DjQL3IzM.js";
-import { t as Volume2 } from "./volume-2-BCPTNDSd.js";
+import { At as Mic, B as useBackHandler, H as require_jsx_runtime, Jt as createLucideIcon, Ot as Phone, R as Avatar, X as firebaseAuth, Yt as require_react, _ as buildAdaptiveVideoConstraints, b as subscribeNetworkQuality, h as SurWebRtcCallSession, nt as startOutgoingDialTone, pt as TRANSLATIONS, tt as startCallRingback, v as buildCallAudioConstraints, vt as X, yt as Video } from "./index-DMSJK4eU.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-BPVbaAuo.js";
+import { t as Sparkles } from "./sparkles-C-5-Zyg7.js";
+import { t as Volume2 } from "./volume-2-C4Z3axtF.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -317,7 +317,7 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 	const currentUserRef = (0, import_react.useRef)(currentUser);
 	currentUserRef.current = currentUser;
 	const isVideo = callType === "video";
-	const isDemoOrGroupPeer = Boolean(peer && (DEMO_AUTO_ANSWER_IDS.has(peer.id) || peer.id.startsWith("grp_") || !firebaseAuth.currentUser));
+	const isDemoOrGroupPeer = Boolean(peer && (DEMO_AUTO_ANSWER_IDS.has(peer.id) || typeof peer.id === "string" && peer.id.startsWith("grp_") || !firebaseAuth.currentUser));
 	const bluetoothDevices = (0, import_react.useMemo)(() => audioDevices.filter((d) => d.isBluetooth), [audioDevices]);
 	const filterOptions = (0, import_react.useMemo)(() => [
 		{
@@ -595,7 +595,7 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 		setPermissionNotice("");
 		setAudioOutput(initialAudioMode);
 		if (callType === "video" && initialPhase === "outgoing") notifyNativeCallActive(true, true);
-		const isRealFirebasePeer = !DEMO_AUTO_ANSWER_IDS.has(peer.id) && !peer.id.startsWith("grp_") && Boolean(firebaseAuth.currentUser);
+		const isRealFirebasePeer = !DEMO_AUTO_ANSWER_IDS.has(peer.id) && !(typeof peer.id === "string" && peer.id.startsWith("grp_")) && Boolean(firebaseAuth.currentUser);
 		const handleIncomingRemoteStream = (remoteStream) => {
 			if (cancelled || !mountedRef.current) return;
 			remoteStreamRef.current = remoteStream;

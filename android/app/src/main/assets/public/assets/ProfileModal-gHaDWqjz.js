@@ -1,9 +1,9 @@
-import { $ as playMessageSound, A as PatternLockGrid, At as Mic, B as useBackHandler, Ct as Trash2, Et as Plus, F as normalizePatternSequence, Ft as Image$1, Gt as Bell, H as require_jsx_runtime, Ht as ChevronDown, I as saveLocalAppLock, It as Globe, Jt as createLucideIcon, Lt as FileText, M as hashAppLockSecret, N as isValidAppLockPin, Nt as Lock, Ot as Phone, P as isValidPattern, Pt as KeyRound, Q as RINGTONE_IDS, R as Avatar, Rt as Eye, S as dbService, St as UserCheck, U as authService, Ut as Check, V as CountryPickerModal, Vt as Copy, Wt as Camera, Yt as require_react, Z as MESSAGE_TONE_IDS, _t as isValidE164, at as preloadCustomTones, ct as getDeviceSessionId, d as getCustomWallpaperMeta, dt as LANGUAGE_LABELS, et as playRingtonePreview, f as getCustomWallpaperUrl, ft as SUPPORTED_LANGUAGES, gt as formatPhoneE164, ht as COUNTRY_CODES, i as clearSurCache, it as getCustomToneMeta, j as clearLocalAppLock, jt as MessageSquare, l as CUSTOM_WALLPAPER_EVENT, lt as initDeviceSessionIdentity, m as saveCustomWallpaper, mt as getLocaleForLanguage, ot as saveCustomTone, p as getCustomWallpaperUrlSync, pt as TRANSLATIONS, qt as ArrowLeft, r as calculateRealCacheBytes, rt as triggerVibration, st as getCurrentDeviceInfo, t as isQuietHoursActive, u as clearAllPeerCustomWallpapers, ut as isSessionOnline, vt as X, wt as ShieldCheck, x as BLOCKED_USERS_CHANGED_EVENT, yt as Video, zt as EyeOff } from "./index-BZlk75_x.js";
-import { a as Square, c as ChevronRight, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-BWn9kMCk.js";
-import { t as Music } from "./music-BvetnAIa.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-C_xgQ0pB.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-jDRUs-21.js";
-import { t as Volume2 } from "./volume-2-BCPTNDSd.js";
+import { $ as playMessageSound, A as PatternLockGrid, At as Mic, B as useBackHandler, Ct as Trash2, Et as Plus, F as normalizePatternSequence, Ft as Image$1, Gt as Bell, H as require_jsx_runtime, Ht as ChevronDown, I as saveLocalAppLock, It as Globe, Jt as createLucideIcon, Lt as FileText, M as hashAppLockSecret, N as isValidAppLockPin, Nt as Lock, Ot as Phone, P as isValidPattern, Pt as KeyRound, Q as RINGTONE_IDS, R as Avatar, Rt as Eye, S as dbService, St as UserCheck, U as authService, Ut as Check, V as CountryPickerModal, Vt as Copy, Wt as Camera, Yt as require_react, Z as MESSAGE_TONE_IDS, _t as isValidE164, at as preloadCustomTones, ct as getDeviceSessionId, d as getCustomWallpaperMeta, dt as LANGUAGE_LABELS, et as playRingtonePreview, f as getCustomWallpaperUrl, ft as SUPPORTED_LANGUAGES, gt as formatPhoneE164, ht as COUNTRY_CODES, i as clearSurCache, it as getCustomToneMeta, j as clearLocalAppLock, jt as MessageSquare, l as CUSTOM_WALLPAPER_EVENT, lt as initDeviceSessionIdentity, m as saveCustomWallpaper, mt as getLocaleForLanguage, ot as saveCustomTone, p as getCustomWallpaperUrlSync, pt as TRANSLATIONS, qt as ArrowLeft, r as calculateRealCacheBytes, rt as triggerVibration, st as getCurrentDeviceInfo, t as isQuietHoursActive, u as clearAllPeerCustomWallpapers, ut as isSessionOnline, vt as X, wt as ShieldCheck, x as BLOCKED_USERS_CHANGED_EVENT, yt as Video, zt as EyeOff } from "./index-DMSJK4eU.js";
+import { a as Square, c as ChevronRight, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-Cm6pR6uc.js";
+import { t as Music } from "./music-DxcjeQtQ.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-CYWkZNNv.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-BPVbaAuo.js";
+import { t as Volume2 } from "./volume-2-C4Z3axtF.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -274,9 +274,10 @@ function formatCacheSize(bytes) {
 	return `${(bytes / 1048576).toFixed(2)} MB`;
 }
 function maskPhoneNumber(phone, countryCode) {
-	const trimmed = phone.trim();
+	const trimmed = typeof phone === "string" ? phone.trim() : "";
 	if (!trimmed) return "";
-	if (countryCode && trimmed.startsWith(countryCode)) return `${countryCode} ${trimmed.slice(countryCode.length).trim().slice(0, 2)}•••• •••`;
+	const safeCode = typeof countryCode === "string" ? countryCode.trim() : "";
+	if (safeCode && trimmed.startsWith(safeCode)) return `${safeCode} ${trimmed.slice(safeCode.length).trim().slice(0, 2)}•••• •••`;
 	return `${trimmed.slice(0, Math.min(6, trimmed.length))}•••• •••`;
 }
 function ProfileModal({ open, user, token, language, contacts, onClose, onOpenChats, onChangeLanguage, onUserUpdated, onSessionSwitched, onLogout, onClearStorageCache }) {
@@ -288,9 +289,9 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 		...user.preferences || {}
 	};
 	const [subPage, setSubPage] = (0, import_react.useState)("main");
-	const [avatarDraft, setAvatarDraft] = (0, import_react.useState)(user.avatar);
+	const [avatarDraft, setAvatarDraft] = (0, import_react.useState)(user.avatar || "");
 	const fileInputRef = (0, import_react.useRef)(null);
-	const [nameDraft, setNameDraft] = (0, import_react.useState)(user.name);
+	const [nameDraft, setNameDraft] = (0, import_react.useState)(user.name || "");
 	const [country, setCountry] = (0, import_react.useState)(() => COUNTRY_CODES.find((c) => c.dialCode === user.countryCode) || COUNTRY_CODES[0]);
 	const [rawPhoneDraft, setRawPhoneDraft] = (0, import_react.useState)("");
 	const [pickerOpen, setPickerOpen] = (0, import_react.useState)(false);
@@ -507,8 +508,8 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 	(0, import_react.useEffect)(() => {
 		if (open && !wasOpenRef.current) {
 			setSubPage("main");
-			setAvatarDraft(user.avatar);
-			setNameDraft(user.name);
+			setAvatarDraft(user.avatar || "");
+			setNameDraft(user.name || "");
 			setCountry(COUNTRY_CODES.find((c) => c.dialCode === user.countryCode) || COUNTRY_CODES[0]);
 			setRawPhoneDraft("");
 			setError("");
@@ -821,7 +822,7 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 		}
 	};
 	const appShareUrl = typeof window !== "undefined" ? window.location.origin : "https://sur.app";
-	const shareText = s.shareMessageTemplate.replace("{phone}", user.phone).replace("{url}", appShareUrl);
+	const shareText = s.shareMessageTemplate.replace("{phone}", user.phone || "").replace("{url}", appShareUrl);
 	const handleCopyShareLink = async () => {
 		try {
 			await navigator.clipboard.writeText(appShareUrl);

@@ -770,11 +770,12 @@ export function StatusTab({
 
   // Build quoted status preview for private chat reply
   const buildReplyPreview = (post: StatusPost) => {
+    const safeText = typeof post.text === "string" ? post.text : "";
     const labelMap: Record<StatusType, string> = {
-      text: post.text.slice(0, 70),
-      image: post.text ? `📷 ${post.text.slice(0, 55)}` : `📷 ${t.statusTab.typePhoto}`,
-      video: post.text ? `🎬 ${post.text.slice(0, 55)}` : `🎬 ${t.statusTab.videoShortLabel}`,
-      voice: post.text ? `🎤 ${post.text.slice(0, 55)}` : `🎤 ${t.statusTab.voiceStatusLabel}`,
+      text: safeText.slice(0, 70),
+      image: safeText ? `📷 ${safeText.slice(0, 55)}` : `📷 ${t.statusTab.typePhoto}`,
+      video: safeText ? `🎬 ${safeText.slice(0, 55)}` : `🎬 ${t.statusTab.videoShortLabel}`,
+      voice: safeText ? `🎤 ${safeText.slice(0, 55)}` : `🎤 ${t.statusTab.voiceStatusLabel}`,
     };
     const msgType: MessageType =
       post.type === "image"
@@ -1507,7 +1508,7 @@ export function StatusTab({
   const filteredShareFriends = useMemo(() => {
     const q = shareSearch.trim().toLowerCase();
     if (!q) return surFriends;
-    return surFriends.filter((c) => c.user.name.toLowerCase().includes(q));
+    return surFriends.filter((c) => (c.user.name || "").toLowerCase().includes(q));
   }, [surFriends, shareSearch]);
 
   // Viewers list for the currently selected My Status post
@@ -1851,7 +1852,7 @@ export function StatusTab({
                         </div>
                       )}
 
-                      {post.text.trim() && (
+                      {(post.text || "").trim() && (
                         <div className="absolute inset-x-3 bottom-3 z-10 pointer-events-none flex justify-center">
                           <p className="px-3 py-1.5 rounded-xl bg-black/60 text-white text-xs sm:text-[13px] font-medium leading-snug text-center break-words max-w-full">
                             {post.text}
@@ -1884,7 +1885,7 @@ export function StatusTab({
                         </div>
                       )}
 
-                      {post.text.trim() && (
+                      {(post.text || "").trim() && (
                         <div className="absolute inset-x-3 bottom-3 z-10 pointer-events-none flex justify-center">
                           <p className="px-3 py-1.5 rounded-xl bg-black/60 text-white text-xs sm:text-[13px] font-medium leading-snug text-center break-words max-w-full">
                             {post.text}
@@ -1922,7 +1923,7 @@ export function StatusTab({
                           <Play className="w-7 h-7 ms-0.5" />
                         )}
                       </button>
-                      {post.text.trim() && (
+                      {(post.text || "").trim() && (
                         <p
                           className="text-white text-base font-bold leading-snug max-w-xs break-words"
                           style={{ textShadow: "0 1px 3px rgba(0,0,0,0.28)" }}

@@ -392,6 +392,68 @@ function waitForFirebaseAuthReady(): Promise<FirebaseUser | null> {
   });
 }
 
+function recoverPhoneFromInternalEmail(email?: string | null): string {
+  if (!email || typeof email !== "string") return "";
+  const match = /^u(\d{6,16})@phone\.sur-app\.internal$/i.exec(email.trim());
+  return match ? `+${match[1]}` : "";
+}
+
+function sanitizeAuthUser(
+  uid: string,
+  raw: Partial<User> | undefined | null,
+  prefs: UserPreferences,
+  cachedFallback?: User | null
+): User {
+  const data = raw || {};
+  const fbUser =
+    firebaseAuth.currentUser?.uid === uid ? firebaseAuth.currentUser : null;
+  const cached = cachedFallback?.id === uid ? cachedFallback : null;
+  const resolvedPhone =
+    (typeof data.phone === "string" && data.phone.trim()) ||
+    (typeof fbUser?.phoneNumber === "string" && fbUser.phoneNumber.trim()) ||
+    recoverPhoneFromInternalEmail(fbUser?.email) ||
+    (typeof cached?.phone === "string" && cached.phone.trim()) ||
+    "";
+  const resolvedCountryCode =
+    (typeof data.countryCode === "string" && data.countryCode.trim()) ||
+    (resolvedPhone ? inferCountryCode(resolvedPhone) : "") ||
+    (typeof cached?.countryCode === "string" && cached.countryCode.trim()) ||
+    "";
+  const resolvedName =
+    (typeof data.name === "string" && data.name.trim()) ||
+    (typeof cached?.name === "string" && cached.name.trim()) ||
+    (typeof fbUser?.displayName === "string" && fbUser.displayName.trim()) ||
+    resolvedPhone ||
+    "SUR User";
+  const now = Date.now();
+  return {
+    id: uid,
+    name: resolvedName,
+    phone: resolvedPhone,
+    countryCode: resolvedCountryCode,
+    avatar: typeof data.avatar === "string" ? data.avatar : "",
+    status:
+      (typeof data.status === "string" && data.status.trim()) ||
+      "Available on SUR",
+    preferredLanguage: normalizeProfileLanguage(
+      data.preferredLanguage || cached?.preferredLanguage
+    ),
+    online: typeof data.online === "boolean" ? data.online : true,
+    createdAt:
+      typeof data.createdAt === "number" && Number.isFinite(data.createdAt)
+        ? data.createdAt
+        : typeof cached?.createdAt === "number" &&
+            Number.isFinite(cached.createdAt)
+          ? cached.createdAt
+          : now,
+    lastSeenAt:
+      typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt)
+        ? data.lastSeenAt
+        : now,
+    preferences: prefs,
+  };
+}
+
 async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
   const userPath = `users/${uid}`;
   const [userRes, settingsRes] = await Promise.allSettled([
@@ -402,7 +464,14 @@ async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
   if (userRes.status === "rejected") {
     if (isNetworkFailure(userRes.reason)) {
       const cached = getCachedUser();
-      if (cached && cached.id === uid) return cached;
+      if (cached && cached.id === uid) {
+        return sanitizeAuthUser(
+          uid,
+          cached,
+          { ...DEFAULT_PREFERENCES, ...(cached.preferences || {}) },
+          cached
+        );
+      }
       return null;
     }
     handleFirestoreError(userRes.reason, OperationType.GET, userPath);
@@ -411,7 +480,7 @@ async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
   const userSnap = userRes.status === "fulfilled" ? userRes.value : null;
   if (!userSnap || !userSnap.exists()) return null;
 
-  const base = userSnap.data() as Omit<User, "preferences">;
+  const base = userSnap.data() as Partial<User>;
   let prefs: UserPreferences = { ...DEFAULT_PREFERENCES };
   if (settingsRes.status === "fulfilled" && settingsRes.value.exists()) {
     const settingsData = settingsRes.value.data() as {
@@ -423,12 +492,7 @@ async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
     };
   }
 
-  return {
-    ...base,
-    avatar: base.avatar || "",
-    status: base.status || "Available on SUR",
-    preferences: prefs,
-  };
+  return sanitizeAuthUser(uid, base, prefs, getCachedUser());
 }
 
 export interface SignInParams {
@@ -486,15 +550,15 @@ class SurAuthService implements AuthProvider {
       return localStore.restoreSession(savedToken);
     }
     const cachedUser = getCachedUser();
-    if (!cachedUser || !cachedUser.id) return null;
+    if (!cachedUser || typeof cachedUser.id !== "string" || !cachedUser.id.trim()) {
+      return null;
+    }
+    const mergedPrefs: UserPreferences = {
+      ...DEFAULT_PREFERENCES,
+      ...(cachedUser.preferences || {}),
+    };
     return {
-      user: {
-        ...cachedUser,
-        preferences: {
-          ...DEFAULT_PREFERENCES,
-          ...(cachedUser.preferences || {}),
-        },
-      },
+      user: sanitizeAuthUser(cachedUser.id.trim(), cachedUser, mergedPrefs, cachedUser),
       token: savedToken,
       isNew: false,
     };
@@ -801,6 +865,7 @@ class SurAuthService implements AuthProvider {
       finalUser = {
         ...existingUser,
         ...updatePayload,
+        id: uid,
         avatar:
           typeof existingUser.avatar === "string" &&
           existingUser.avatar.length <= 160000

@@ -373,10 +373,12 @@ export const ChatsTab = memo(function ChatsTab({
               <span className="text-slate-400">
                 {item.isGroup
                   ? (() => {
-                      const m = item.user.status.trim().match(/^(\d+)\s+members$/i);
+                      const safeStatus =
+                        typeof item.user.status === "string" ? item.user.status : "";
+                      const m = safeStatus.trim().match(/^(\d+)\s+members$/i);
                       return m
                         ? `${m[1]} ${t.chats.membersCountLabel}`
-                        : item.user.status;
+                        : safeStatus;
                     })()
                   : item.user.status}
               </span>

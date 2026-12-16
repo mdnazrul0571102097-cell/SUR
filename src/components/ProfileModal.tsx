@@ -183,13 +183,14 @@ function formatCacheSize(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function maskPhoneNumber(phone: string, countryCode?: string): string {
-  const trimmed = phone.trim();
+function maskPhoneNumber(phone?: string, countryCode?: string): string {
+  const trimmed = typeof phone === "string" ? phone.trim() : "";
   if (!trimmed) return "";
-  if (countryCode && trimmed.startsWith(countryCode)) {
-    const local = trimmed.slice(countryCode.length).trim();
+  const safeCode = typeof countryCode === "string" ? countryCode.trim() : "";
+  if (safeCode && trimmed.startsWith(safeCode)) {
+    const local = trimmed.slice(safeCode.length).trim();
     const visible = local.slice(0, 2);
-    return `${countryCode} ${visible}•••• •••`;
+    return `${safeCode} ${visible}•••• •••`;
   }
   const visible = trimmed.slice(0, Math.min(6, trimmed.length));
   return `${visible}•••• •••`;
@@ -220,9 +221,9 @@ export function ProfileModal({
   const [subPage, setSubPage] = useState<ProfileSubPage>("main");
 
   // Photo, Name, Number edit state
-  const [avatarDraft, setAvatarDraft] = useState(user.avatar);
+  const [avatarDraft, setAvatarDraft] = useState(user.avatar || "");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [nameDraft, setNameDraft] = useState(user.name);
+  const [nameDraft, setNameDraft] = useState(user.name || "");
   const [country, setCountry] = useState<CountryOption>(
     () =>
       COUNTRY_CODES.find((c) => c.dialCode === user.countryCode) ||
@@ -499,8 +500,8 @@ export function ProfileModal({
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       setSubPage("main");
-      setAvatarDraft(user.avatar);
-      setNameDraft(user.name);
+      setAvatarDraft(user.avatar || "");
+      setNameDraft(user.name || "");
       setCountry(
         COUNTRY_CODES.find((c) => c.dialCode === user.countryCode) ||
           COUNTRY_CODES[0]
@@ -851,7 +852,7 @@ export function ProfileModal({
   const appShareUrl =
     typeof window !== "undefined" ? window.location.origin : "https://sur.app";
   const shareText = s.shareMessageTemplate
-    .replace("{phone}", user.phone)
+    .replace("{phone}", user.phone || "")
     .replace("{url}", appShareUrl);
 
   const handleCopyShareLink = async () => {

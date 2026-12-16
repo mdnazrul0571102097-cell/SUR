@@ -1,10 +1,10 @@
-import { At as Mic, B as useBackHandler, C as estimateSpeechDurationSec, Ct as Trash2, D as startLiveSpeechCapture, Dt as Pin, E as speakTranslatedVoiceLocally, Et as Plus, Ft as Image$1, G as compressGroupPhotoFile, Gt as Bell, H as require_jsx_runtime, Ht as ChevronDown, Jt as createLucideIcon, K as getGroupPhoto, Kt as BellOff, Lt as FileText, Mt as MapPin, Nt as Lock, O as stopLocalSpeechPlayback, Ot as Phone, R as Avatar, S as dbService, T as rememberVoiceTranscript, Tt as Search, U as authService, Ut as Check, Vt as Copy, W as GROUP_PHOTO_CHANGED_EVENT, Wt as Camera, Y as isStandaloneNative, Yt as require_react, a as hasDownloadedMediaOnDevice, bt as Users, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, f as getCustomWallpaperUrl, ft as SUPPORTED_LANGUAGES, g as acquireCleanVoiceRecordingStream, k as supportsNativeAudioSourceTranscription, kt as PhoneMissed, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, mt as getLocaleForLanguage, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as TRANSLATIONS, qt as ArrowLeft, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, vt as X, w as getRememberedVoiceTranscript, wt as ShieldCheck, x as BLOCKED_USERS_CHANGED_EVENT, xt as UserPlus, y as getAdaptiveVoiceBitrate, yt as Video, z as setNativeSecureScreen } from "./index-BZlk75_x.js";
-import { a as Square, c as ChevronRight, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-BWn9kMCk.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-C_xgQ0pB.js";
-import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-ClOKzXGu.js";
-import { t as ShieldAlert } from "./shield-alert-Crz3yNWj.js";
-import { t as Sparkles } from "./sparkles-DjQL3IzM.js";
-import { t as Volume2 } from "./volume-2-BCPTNDSd.js";
+import { At as Mic, B as useBackHandler, C as estimateSpeechDurationSec, Ct as Trash2, D as startLiveSpeechCapture, Dt as Pin, E as speakTranslatedVoiceLocally, Et as Plus, Ft as Image$1, G as compressGroupPhotoFile, Gt as Bell, H as require_jsx_runtime, Ht as ChevronDown, Jt as createLucideIcon, K as getGroupPhoto, Kt as BellOff, Lt as FileText, Mt as MapPin, Nt as Lock, O as stopLocalSpeechPlayback, Ot as Phone, R as Avatar, S as dbService, T as rememberVoiceTranscript, Tt as Search, U as authService, Ut as Check, Vt as Copy, W as GROUP_PHOTO_CHANGED_EVENT, Wt as Camera, Y as isStandaloneNative, Yt as require_react, a as hasDownloadedMediaOnDevice, bt as Users, c as shouldAutoDownloadMedia, d as getCustomWallpaperMeta, f as getCustomWallpaperUrl, ft as SUPPORTED_LANGUAGES, g as acquireCleanVoiceRecordingStream, k as supportsNativeAudioSourceTranscription, kt as PhoneMissed, l as CUSTOM_WALLPAPER_EVENT, m as saveCustomWallpaper, mt as getLocaleForLanguage, n as OUTBOUND_TRANSLATE_STORAGE_KEY, o as markMediaDownloadedOnDevice, p as getCustomWallpaperUrlSync, pt as TRANSLATIONS, qt as ArrowLeft, s as sessionMediaCache, u as clearAllPeerCustomWallpapers, vt as X, w as getRememberedVoiceTranscript, wt as ShieldCheck, x as BLOCKED_USERS_CHANGED_EVENT, xt as UserPlus, y as getAdaptiveVoiceBitrate, yt as Video, z as setNativeSecureScreen } from "./index-DMSJK4eU.js";
+import { a as Square, c as ChevronRight, i as getWallpaperDisplayStyle, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-Cm6pR6uc.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-CYWkZNNv.js";
+import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-o4Bqa_EB.js";
+import { t as ShieldAlert } from "./shield-alert-B2SiWDBj.js";
+import { t as Sparkles } from "./sparkles-C-5-Zyg7.js";
+import { t as Volume2 } from "./volume-2-C4Z3axtF.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -975,7 +975,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	}, [autoDeleteMode, peer.id]);
 	(0, import_react.useEffect)(() => {
 		if (!outboundTranslateEnabled || !autoTranslateIncoming) return;
-		for (const msg of visibleMessages) if (msg.senderId !== currentUser.id && msg.type === "text" && msg.text.trim() && !textTranslations[msg.id] && !autoTranslatedIdsRef.current.has(msg.id)) {
+		for (const msg of visibleMessages) if (msg.senderId !== currentUser.id && msg.type === "text" && typeof msg.text === "string" && msg.text.trim() && !textTranslations[msg.id] && !autoTranslatedIdsRef.current.has(msg.id)) {
 			autoTranslatedIdsRef.current.add(msg.id);
 			handleTranslateText(msg);
 		}
@@ -2924,7 +2924,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				setSelectedMemberIds([]);
 				if (groupProfileOpen) loadGroupDetails();
 			} else {
-				const gName = newGroupNameDraft.trim() || `${currentUser.name.split(" ")[0]} & ${peer.name.split(" ")[0]}`;
+				const gName = newGroupNameDraft.trim() || `${(currentUser.name || "SUR").split(" ")[0]} & ${(peer.name || "Friend").split(" ")[0]}`;
 				const grp = await dbService.createGroup(token, gName, [peer.id, ...selectedMemberIds]);
 				setAddMembersOpen(false);
 				setSelectedMemberIds([]);
@@ -2979,8 +2979,9 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const fontClass = CHAT_FONT_CLASSES[chatFontSize] || CHAT_FONT_CLASSES.medium;
 	const autoDeleteLabelText = autoDeleteMode === "on_exit" ? t.chatRoom.autoDeleteOnExitShort : autoDeleteMode === "24h" ? t.chatRoom.autoDelete24h : autoDeleteMode === "7d" ? t.chatRoom.autoDelete7d : t.chatRoom.autoDeleteOff;
 	const statusText = isGroup ? (() => {
-		const m = peer.status.trim().match(/^(\d+)\s+members$/i);
-		return m ? `${m[1]} ${t.chats.membersCountLabel}` : peer.status;
+		const safeStatus = typeof peer.status === "string" ? peer.status : "";
+		const m = safeStatus.trim().match(/^(\d+)\s+members$/i);
+		return m ? `${m[1]} ${t.chats.membersCountLabel}` : safeStatus;
 	})() : peer.online ? t.chats.online : formatLastSeen(peer.lastSeenAt, locale, t.chatRoom.lastSeenPrefix, t.chats.offline);
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: `relative flex flex-col h-full transition-colors duration-200 ${isPrivacyChat ? "bg-[#181C24] text-slate-100 select-none" : wallpaper.extraClass}`,

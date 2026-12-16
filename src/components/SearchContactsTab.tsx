@@ -51,9 +51,9 @@ export function SearchContactsTab({
     if (!q) return contacts;
     return contacts.filter(
       (item) =>
-        item.user.name.toLowerCase().includes(q) ||
-        item.user.phone.toLowerCase().includes(q) ||
-        item.user.status.toLowerCase().includes(q)
+        (item.user.name || "").toLowerCase().includes(q) ||
+        (item.user.phone || "").toLowerCase().includes(q) ||
+        (item.user.status || "").toLowerCase().includes(q)
     );
   }, [contacts, query]);
 
@@ -181,12 +181,14 @@ export function SearchContactsTab({
                   >
                     {item.isGroup
                       ? (() => {
-                          const m = item.user.phone.trim().match(/^(\d+)\s+members$/i);
+                          const safePhone =
+                            typeof item.user.phone === "string" ? item.user.phone : "";
+                          const m = safePhone.trim().match(/^(\d+)\s+members$/i);
                           return m
                             ? `${m[1]} ${t.chats.membersCountLabel}`
-                            : item.user.phone;
+                            : safePhone;
                         })()
-                      : item.user.phone}
+                      : item.user.phone || ""}
                   </div>
                 </div>
 

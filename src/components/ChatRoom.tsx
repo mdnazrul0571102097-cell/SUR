@@ -967,6 +967,7 @@ export function ChatRoom({
       if (
         msg.senderId !== currentUser.id &&
         msg.type === "text" &&
+        typeof msg.text === "string" &&
         msg.text.trim() &&
         !textTranslations[msg.id] &&
         !autoTranslatedIdsRef.current.has(msg.id)
@@ -3509,7 +3510,8 @@ export function ChatRoom({
         }
       } else {
         const gName =
-          newGroupNameDraft.trim() || `${currentUser.name.split(" ")[0]} & ${peer.name.split(" ")[0]}`;
+          newGroupNameDraft.trim() ||
+          `${(currentUser.name || "SUR").split(" ")[0]} & ${(peer.name || "Friend").split(" ")[0]}`;
         const grp = await dbService.createGroup(token, gName, [
           peer.id,
           ...selectedMemberIds,
@@ -3611,8 +3613,9 @@ export function ChatRoom({
 
   const statusText = isGroup
     ? (() => {
-        const m = peer.status.trim().match(/^(\d+)\s+members$/i);
-        return m ? `${m[1]} ${t.chats.membersCountLabel}` : peer.status;
+        const safeStatus = typeof peer.status === "string" ? peer.status : "";
+        const m = safeStatus.trim().match(/^(\d+)\s+members$/i);
+        return m ? `${m[1]} ${t.chats.membersCountLabel}` : safeStatus;
       })()
     : peer.online
       ? t.chats.online

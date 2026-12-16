@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-SXHKym0w.js","assets/music-BvetnAIa.js","assets/share-2-C_xgQ0pB.js","assets/mediaCompress-ClOKzXGu.js","assets/volume-2-BCPTNDSd.js","assets/ChatRoom-DmV1i0vO.js","assets/wallpaperPresets-BWn9kMCk.js","assets/shield-alert-Crz3yNWj.js","assets/sparkles-DjQL3IzM.js","assets/VoiceCallModal-RZegnIF6.js","assets/smartphone-jDRUs-21.js","assets/ProfileModal-DF0X2BD_.js","assets/AppLockScreen-CrCajETA.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-DjOxbk3a.js","assets/music-DxcjeQtQ.js","assets/share-2-CYWkZNNv.js","assets/mediaCompress-o4Bqa_EB.js","assets/volume-2-C4Z3axtF.js","assets/ChatRoom-C2fdIwrC.js","assets/wallpaperPresets-Cm6pR6uc.js","assets/shield-alert-B2SiWDBj.js","assets/sparkles-C-5-Zyg7.js","assets/VoiceCallModal-CJBO0szi.js","assets/smartphone-BPVbaAuo.js","assets/ProfileModal-gHaDWqjz.js","assets/AppLockScreen-Cpeoa70t.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -61969,11 +61969,11 @@ function normalizeProfileLanguage(lang) {
 	if (lang && ALLOWED_PROFILE_LANGUAGES.has(lang)) return lang;
 	return "en";
 }
-function stripUndefinedDeep(value) {
-	if (Array.isArray(value)) return value.filter((item) => item !== void 0).map((item) => stripUndefinedDeep(item));
+function stripUndefinedDeep$1(value) {
+	if (Array.isArray(value)) return value.filter((item) => item !== void 0).map((item) => stripUndefinedDeep$1(item));
 	if (value !== null && typeof value === "object") {
 		const out = {};
-		for (const [k, v] of Object.entries(value)) if (v !== void 0) out[k] = stripUndefinedDeep(v);
+		for (const [k, v] of Object.entries(value)) if (v !== void 0) out[k] = stripUndefinedDeep$1(v);
 		return out;
 	}
 	return value;
@@ -62001,7 +62001,7 @@ function buildSanitizedProfileDoc(uid, base, overrides, fallbackNow) {
 async function writePrivateSettingsSafe(uid, preferences, updatedAt, options) {
 	const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
 	const cleanPayload = {
-		preferences: stripUndefinedDeep(preferences),
+		preferences: stripUndefinedDeep$1(preferences),
 		updatedAt
 	};
 	if (typeof options?.twoStepPin === "string") cleanPayload.twoStepPin = options.twoStepPin.slice(0, 12);
@@ -62096,13 +62096,43 @@ function waitForFirebaseAuthReady() {
 		});
 	});
 }
+function recoverPhoneFromInternalEmail(email) {
+	if (!email || typeof email !== "string") return "";
+	const match = /^u(\d{6,16})@phone\.sur-app\.internal$/i.exec(email.trim());
+	return match ? `+${match[1]}` : "";
+}
+function sanitizeAuthUser(uid, raw, prefs, cachedFallback) {
+	const data = raw || {};
+	const fbUser = firebaseAuth.currentUser?.uid === uid ? firebaseAuth.currentUser : null;
+	const cached = cachedFallback?.id === uid ? cachedFallback : null;
+	const resolvedPhone = typeof data.phone === "string" && data.phone.trim() || typeof fbUser?.phoneNumber === "string" && fbUser.phoneNumber.trim() || recoverPhoneFromInternalEmail(fbUser?.email) || typeof cached?.phone === "string" && cached.phone.trim() || "";
+	const resolvedCountryCode = typeof data.countryCode === "string" && data.countryCode.trim() || (resolvedPhone ? inferCountryCode(resolvedPhone) : "") || typeof cached?.countryCode === "string" && cached.countryCode.trim() || "";
+	const resolvedName = typeof data.name === "string" && data.name.trim() || typeof cached?.name === "string" && cached.name.trim() || typeof fbUser?.displayName === "string" && fbUser.displayName.trim() || resolvedPhone || "SUR User";
+	const now = Date.now();
+	return {
+		id: uid,
+		name: resolvedName,
+		phone: resolvedPhone,
+		countryCode: resolvedCountryCode,
+		avatar: typeof data.avatar === "string" ? data.avatar : "",
+		status: typeof data.status === "string" && data.status.trim() || "Available on SUR",
+		preferredLanguage: normalizeProfileLanguage(data.preferredLanguage || cached?.preferredLanguage),
+		online: typeof data.online === "boolean" ? data.online : true,
+		createdAt: typeof data.createdAt === "number" && Number.isFinite(data.createdAt) ? data.createdAt : typeof cached?.createdAt === "number" && Number.isFinite(cached.createdAt) ? cached.createdAt : now,
+		lastSeenAt: typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt) ? data.lastSeenAt : now,
+		preferences: prefs
+	};
+}
 async function fetchUserProfileWithSettings(uid) {
 	const userPath = `users/${uid}`;
 	const [userRes, settingsRes] = await Promise.allSettled([getDoc(doc(firebaseDb, "users", uid)), getDoc(doc(firebaseDb, "users", uid, "private", "settings"))]);
 	if (userRes.status === "rejected") {
 		if (isNetworkFailure(userRes.reason)) {
 			const cached = getCachedUser();
-			if (cached && cached.id === uid) return cached;
+			if (cached && cached.id === uid) return sanitizeAuthUser(uid, cached, {
+				...DEFAULT_PREFERENCES,
+				...cached.preferences || {}
+			}, cached);
 			return null;
 		}
 		handleFirestoreError(userRes.reason, OperationType.GET, userPath);
@@ -62118,12 +62148,7 @@ async function fetchUserProfileWithSettings(uid) {
 			...settingsData.preferences || {}
 		};
 	}
-	return {
-		...base,
-		avatar: base.avatar || "",
-		status: base.status || "Available on SUR",
-		preferences: prefs
-	};
+	return sanitizeAuthUser(uid, base, prefs, getCachedUser());
 }
 var SurAuthService = class {
 	constructor() {
@@ -62140,15 +62165,13 @@ var SurAuthService = class {
 		if (!savedToken) return null;
 		if (savedToken.startsWith("local_tok_")) return localStore.restoreSession(savedToken);
 		const cachedUser = getCachedUser();
-		if (!cachedUser || !cachedUser.id) return null;
+		if (!cachedUser || typeof cachedUser.id !== "string" || !cachedUser.id.trim()) return null;
+		const mergedPrefs = {
+			...DEFAULT_PREFERENCES,
+			...cachedUser.preferences || {}
+		};
 		return {
-			user: {
-				...cachedUser,
-				preferences: {
-					...DEFAULT_PREFERENCES,
-					...cachedUser.preferences || {}
-				}
-			},
+			user: sanitizeAuthUser(cachedUser.id.trim(), cachedUser, mergedPrefs, cachedUser),
 			token: savedToken,
 			isNew: false
 		};
@@ -62348,6 +62371,7 @@ var SurAuthService = class {
 			finalUser = {
 				...existingUser,
 				...updatePayload,
+				id: uid,
 				avatar: typeof existingUser.avatar === "string" && existingUser.avatar.length <= 16e4 ? existingUser.avatar : "",
 				status: (typeof existingUser.status === "string" ? existingUser.status.trim().slice(0, 120) : "") || "Available on SUR",
 				preferences: mergedPrefs
@@ -64240,8 +64264,9 @@ var ChatsTab = (0, import_react.memo)(function ChatsTab({ token, currentUser, co
 						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.text }) : item.user.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "text-slate-400",
 							children: item.isGroup ? (() => {
-								const m = item.user.status.trim().match(/^(\d+)\s+members$/i);
-								return m ? `${m[1]} ${t.chats.membersCountLabel}` : item.user.status;
+								const safeStatus = typeof item.user.status === "string" ? item.user.status : "";
+								const m = safeStatus.trim().match(/^(\d+)\s+members$/i);
+								return m ? `${m[1]} ${t.chats.membersCountLabel}` : safeStatus;
 							})() : item.user.status
 						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							dir: "ltr",
@@ -78732,9 +78757,48 @@ function makeId(prefix) {
 	return `${prefix}_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
 }
 function getConversationId(userA, userB) {
-	if (userB.startsWith("grp_")) return userB;
-	if (userA.startsWith("grp_")) return userA;
-	return [userA, userB].sort().join("__");
+	const a = typeof userA === "string" ? userA : "";
+	const b = typeof userB === "string" ? userB : "";
+	if (b.startsWith("grp_")) return b;
+	if (a.startsWith("grp_")) return a;
+	return [a, b].sort().join("__");
+}
+function stripUndefinedDeep(value) {
+	if (Array.isArray(value)) return value.filter((item) => item !== void 0).map((item) => stripUndefinedDeep(item));
+	if (value !== null && typeof value === "object") {
+		const out = {};
+		for (const [k, v] of Object.entries(value)) if (v !== void 0) out[k] = stripUndefinedDeep(v);
+		return out;
+	}
+	return value;
+}
+function sanitizeFirestoreUser(docId, raw) {
+	const data = raw || {};
+	const resolvedId = typeof data.id === "string" && data.id.trim() ? data.id.trim() : docId;
+	const resolvedPhone = typeof data.phone === "string" ? data.phone.trim() : "";
+	const resolvedName = typeof data.name === "string" && data.name.trim() ? data.name.trim() : resolvedPhone || "SUR User";
+	const resolvedCountry = typeof data.countryCode === "string" ? data.countryCode.trim() : "";
+	const rawLang = data.preferredLanguage;
+	const resolvedLang = rawLang && [
+		"en",
+		"bn",
+		"ar",
+		"ur",
+		"hi",
+		"es"
+	].includes(rawLang) ? rawLang : "en";
+	return {
+		id: resolvedId,
+		name: resolvedName,
+		phone: resolvedPhone,
+		countryCode: resolvedCountry,
+		avatar: typeof data.avatar === "string" ? data.avatar : "",
+		status: typeof data.status === "string" && data.status.trim() ? data.status.trim() : "Available on SUR",
+		preferredLanguage: resolvedLang,
+		online: isUserEffectivelyOnline(data),
+		createdAt: typeof data.createdAt === "number" && Number.isFinite(data.createdAt) ? data.createdAt : 0,
+		lastSeenAt: typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt) ? data.lastSeenAt : 0
+	};
 }
 function sanitizeFileName(name) {
 	return name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 80) || "file";
@@ -78774,7 +78838,7 @@ async function hydrateMessage(rec) {
 		senderName: rec.senderName,
 		isGroup: rec.isGroup,
 		type: rec.type,
-		text: rec.text,
+		text: typeof rec.text === "string" ? rec.text : "",
 		audioMimeType: rec.audioMimeType,
 		durationSec: rec.durationSec,
 		mediaMimeType: rec.mediaMimeType,
@@ -78810,10 +78874,10 @@ async function hydrateStatus(rec) {
 	return {
 		id: rec.id,
 		userId: rec.userId,
-		userName: rec.userName,
-		userAvatar: rec.userAvatar || "",
+		userName: typeof rec.userName === "string" && rec.userName.trim() ? rec.userName : "SUR User",
+		userAvatar: typeof rec.userAvatar === "string" ? rec.userAvatar : "",
 		type: rec.type,
-		text: rec.text,
+		text: typeof rec.text === "string" ? rec.text : "",
 		mood: rec.mood,
 		bgStyle: rec.bgStyle,
 		mediaUrl: rec.mediaUrl,
@@ -78829,18 +78893,45 @@ async function hydrateStatus(rec) {
 	};
 }
 var knownConversationIds = /* @__PURE__ */ new Set();
+var conversationReadyListeners = /* @__PURE__ */ new Map();
+function markConversationKnown(convId) {
+	if (!convId) return;
+	const already = knownConversationIds.has(convId);
+	knownConversationIds.add(convId);
+	if (!already) {
+		const listeners = conversationReadyListeners.get(convId);
+		if (listeners) for (const cb of Array.from(listeners)) try {
+			cb();
+		} catch {}
+	}
+}
+function onConversationReady(convId, cb) {
+	let set = conversationReadyListeners.get(convId);
+	if (!set) {
+		set = /* @__PURE__ */ new Set();
+		conversationReadyListeners.set(convId, set);
+	}
+	set.add(cb);
+	return () => {
+		const cur = conversationReadyListeners.get(convId);
+		if (!cur) return;
+		cur.delete(cb);
+		if (cur.size === 0) conversationReadyListeners.delete(convId);
+	};
+}
 async function ensureConversationDoc(convId, uid, receiverId) {
+	if (!convId || !receiverId) return;
 	if (knownConversationIds.has(convId)) return;
 	const convRef = doc(firebaseDb, "conversations", convId);
 	try {
 		if ((await getDoc(convRef)).exists()) {
-			knownConversationIds.add(convId);
+			markConversationKnown(convId);
 			return;
 		}
 	} catch (err) {
 		if (isTransientNetworkError(err)) throw err;
 	}
-	if (receiverId.startsWith("grp_")) {
+	if (typeof receiverId === "string" && receiverId.startsWith("grp_")) {
 		const grpSnap = await getDoc(doc(firebaseDb, "groups", receiverId));
 		if (!grpSnap.exists()) throw new Error("Group not found.");
 		const grp = grpSnap.data();
@@ -78852,7 +78943,7 @@ async function ensureConversationDoc(convId, uid, receiverId) {
 			lastMessage: null,
 			updatedAt: Date.now()
 		});
-		knownConversationIds.add(convId);
+		markConversationKnown(convId);
 		return;
 	}
 	await setDoc(convRef, {
@@ -78862,7 +78953,7 @@ async function ensureConversationDoc(convId, uid, receiverId) {
 		lastMessage: null,
 		updatedAt: Date.now()
 	});
-	knownConversationIds.add(convId);
+	markConversationKnown(convId);
 }
 function toLastMessageSummary(msg) {
 	const summary = {
@@ -78940,8 +79031,12 @@ var SurDatabaseService = class {
 		const convsById = /* @__PURE__ */ new Map();
 		for (const d of convsDocs) {
 			const conv = d.data();
-			convsById.set(conv.id, conv);
-			if (!conv.isGroup) {
+			const convId = conv.id || d.id;
+			convsById.set(convId, {
+				...conv,
+				id: convId
+			});
+			if (!conv.isGroup && Array.isArray(conv.participantIds)) {
 				const peerId = conv.participantIds.find((p) => p !== uid);
 				if (peerId) {
 					directPeerIds.add(peerId);
@@ -78953,10 +79048,11 @@ var SurDatabaseService = class {
 		for (const deletedId of deletedSet) directPeerIds.delete(deletedId);
 		const list = [];
 		const peerFetches = Array.from(directPeerIds).map(async (peerId) => {
+			if (!peerId || typeof peerId !== "string") return;
 			let peer;
 			try {
 				const snap = await getDoc(doc(firebaseDb, "users", peerId));
-				if (snap.exists()) peer = snap.data();
+				if (snap.exists()) peer = sanitizeFirestoreUser(peerId, snap.data());
 			} catch {}
 			if (!peer && demoIds.has(peerId)) peer = getDemoUserById(peerId);
 			if (!peer) return;
@@ -78987,6 +79083,7 @@ var SurDatabaseService = class {
 			list.push({
 				user: {
 					...peer,
+					id: peer.id || peerId,
 					avatar: peer.avatar || "",
 					online: isUserEffectivelyOnline(peer)
 				},
@@ -79122,18 +79219,19 @@ var SurDatabaseService = class {
 					const sData = sSnap.data();
 					const deleted = sData.preferences?.deletedContactIds || [];
 					if (deleted.includes(contactUserId)) await setDoc(settingsRef, {
-						preferences: {
+						preferences: stripUndefinedDeep({
 							...sData.preferences,
 							deletedContactIds: deleted.filter((id) => id !== contactUserId)
-						},
+						}),
 						updatedAt: Date.now()
 					}, { merge: true });
 				}
 			} catch {}
 			if (targetSnap.exists() && !contactUserId.startsWith("grp_")) ensureConversationDoc(getConversationId(uid, contactUserId), uid, contactUserId).catch(() => {});
-			const target = targetSnap.exists() ? targetSnap.data() : demoTarget;
+			const target = targetSnap.exists() ? sanitizeFirestoreUser(contactUserId, targetSnap.data()) : demoTarget;
 			return {
 				...target,
+				id: target.id || contactUserId,
 				avatar: target.avatar || ""
 			};
 		} catch (err) {
@@ -79158,7 +79256,7 @@ var SurDatabaseService = class {
 			const nextTimers = { ...existingPrefs.autoDeleteTimers || {} };
 			delete nextTimers[targetUserId];
 			await setDoc(settingsRef, {
-				preferences: {
+				preferences: stripUndefinedDeep({
 					...existingPrefs,
 					deletedContactIds: Array.from(/* @__PURE__ */ new Set([...existingPrefs.deletedContactIds || [], targetUserId])),
 					pinnedConversationIds: (existingPrefs.pinnedConversationIds || []).filter((id) => id !== targetUserId),
@@ -79166,7 +79264,7 @@ var SurDatabaseService = class {
 					privacyConversationIds: (existingPrefs.privacyConversationIds || []).filter((id) => id !== targetUserId),
 					hiddenConversationIds: (existingPrefs.hiddenConversationIds || []).filter((id) => id !== targetUserId),
 					autoDeleteTimers: nextTimers
-				},
+				}),
 				updatedAt: Date.now()
 			}, { merge: true });
 		} catch {}
@@ -79199,13 +79297,7 @@ var SurDatabaseService = class {
 			return (await Promise.all(snap.docs.map(async (d) => {
 				const data = d.data();
 				const uSnap = await getDoc(doc(firebaseDb, "users", data.targetUserId));
-				if (uSnap.exists()) {
-					const u = uSnap.data();
-					return {
-						...u,
-						avatar: u.avatar || ""
-					};
-				}
+				if (uSnap.exists()) return sanitizeFirestoreUser(data.targetUserId, uSnap.data());
 				return getDemoUserById(data.targetUserId) || null;
 			}))).filter((u) => Boolean(u));
 		} catch (err) {
@@ -79399,11 +79491,7 @@ var SurDatabaseService = class {
 				try {
 					const uSnap = await getDoc(doc(firebaseDb, "users", mId));
 					if (uSnap.exists()) {
-						const u = uSnap.data();
-						members.push({
-							...u,
-							avatar: u.avatar || ""
-						});
+						members.push(sanitizeFirestoreUser(mId, uSnap.data()));
 						continue;
 					}
 				} catch {}
@@ -79454,7 +79542,7 @@ var SurDatabaseService = class {
 				const uSnap = await getDoc(doc(firebaseDb, "users", mId));
 				if (uSnap.exists()) {
 					nextMembers.push(mId);
-					addedNames.push(uSnap.data().name);
+					addedNames.push(sanitizeFirestoreUser(mId, uSnap.data()).name);
 				} else {
 					const demoPeer = getDemoUserById(mId);
 					if (demoPeer) {
@@ -79464,7 +79552,7 @@ var SurDatabaseService = class {
 				}
 			}
 			const mySnap = await getDoc(doc(firebaseDb, "users", uid));
-			const myName = mySnap.exists() ? mySnap.data().name : "SUR User";
+			const myName = mySnap.exists() ? sanitizeFirestoreUser(uid, mySnap.data()).name : "SUR User";
 			const now = Date.now();
 			let notice = null;
 			await updateDoc(grpRef, { memberIds: nextMembers });
@@ -79653,7 +79741,7 @@ var SurDatabaseService = class {
 			const friendIds = new Set(contactsSnap.docs.map((d) => d.data().contactUserId));
 			for (const d of convsSnap.docs) {
 				const conv = d.data();
-				if (!conv.isGroup) {
+				if (!conv.isGroup && Array.isArray(conv.participantIds)) {
 					const peerId = conv.participantIds.find((p) => p !== uid);
 					if (peerId) friendIds.add(peerId);
 				}
@@ -79679,7 +79767,7 @@ var SurDatabaseService = class {
 		let me = null;
 		try {
 			const mySnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "users", uid)), 8e3, "Profile check");
-			me = mySnap.exists() ? mySnap.data() : null;
+			me = mySnap.exists() ? sanitizeFirestoreUser(uid, mySnap.data()) : null;
 		} catch {}
 		const body = typeof payload === "string" ? {
 			type: "text",
@@ -79766,7 +79854,8 @@ var SurDatabaseService = class {
 		}
 	}
 	async fetchMessages(token, peerId) {
-		if (token.startsWith("local_tok_")) return localStore.fetchMessages(token, peerId);
+		if (!peerId || typeof peerId !== "string") return [];
+		if (typeof token === "string" && token.startsWith("local_tok_")) return localStore.fetchMessages(token, peerId);
 		const uid = requireFirebaseUid();
 		const convId = getConversationId(uid, peerId);
 		const path = `conversations/${convId}/messages`;
@@ -79790,7 +79879,7 @@ var SurDatabaseService = class {
 				return starter && (!cutoff || starter.createdAt > cutoff) ? [starter] : [];
 			}
 			if (!convSnap.exists()) return starter && (!cutoff || starter.createdAt > cutoff) ? [starter] : [];
-			knownConversationIds.add(convId);
+			markConversationKnown(convId);
 			const convData = convSnap.data();
 			const msgSnap = await getDocs(query(collection(firebaseDb, "conversations", convId, "messages"), orderBy("createdAt", "asc"), limit(150)));
 			const realMsgs = await Promise.all(msgSnap.docs.map((d) => hydrateMessage(d.data())));
@@ -79982,6 +80071,7 @@ var SurDatabaseService = class {
 	}
 	async persistMessage(receiverId, builder) {
 		const uid = requireFirebaseUid();
+		if (!receiverId || typeof receiverId !== "string") throw new Error("Recipient is missing. Please reopen this chat.");
 		const convId = getConversationId(uid, receiverId);
 		const isGroup = receiverId.startsWith("grp_");
 		const msgId = makeId("msg");
@@ -80010,17 +80100,17 @@ var SurDatabaseService = class {
 		}
 		try {
 			await withNetworkTimeout(ensureConversationDoc(convId, uid, receiverId), 12e3, "Conversation sync");
-			const docData = {
+			const docData = stripUndefinedDeep({
 				id: msgId,
 				conversationId: convId,
 				senderId: uid,
-				senderName: myName.slice(0, 60),
+				senderName: (myName || "SUR User").slice(0, 60),
 				receiverId,
 				isGroup,
 				status: "delivered",
 				createdAt,
 				...firestoreFields
-			};
+			});
 			const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
 			try {
 				await withNetworkTimeout(setDoc(msgRef, docData), 15e3, "Message delivery");
@@ -80475,7 +80565,7 @@ var SurDatabaseService = class {
 	* arrive instantaneously without waiting for conversation summary coalescing.
 	*/
 	subscribeToPeerMessages(token, peerId, onMessages) {
-		if (token.startsWith("local_tok_") || !peerId) return () => {};
+		if (typeof token === "string" && token.startsWith("local_tok_") || !peerId) return () => {};
 		const uid = firebaseAuth.currentUser?.uid;
 		if (!uid) return () => {};
 		if (getDemoUserById(peerId)) return () => {};
@@ -80483,8 +80573,10 @@ var SurDatabaseService = class {
 		let disposed = false;
 		let unsub = null;
 		let retryTimer = null;
+		let waitingForConv = false;
 		const attach = () => {
 			if (disposed || !firebaseAuth.currentUser) return;
+			waitingForConv = false;
 			if (unsub) {
 				try {
 					unsub();
@@ -80493,22 +80585,27 @@ var SurDatabaseService = class {
 			}
 			unsub = onSnapshot(query(collection(firebaseDb, "conversations", convId, "messages"), orderBy("createdAt", "desc"), limit(100)), async (snapshot) => {
 				if (disposed || !firebaseAuth.currentUser) return;
-				knownConversationIds.add(convId);
+				markConversationKnown(convId);
 				const records = snapshot.docs.map((d) => d.data()).reverse();
 				const hydrated = await Promise.all(records.map((r) => hydrateMessage(r)));
 				if (!disposed) onMessages(hydrated);
 			}, () => {
 				if (disposed || !firebaseAuth.currentUser) return;
+				waitingForConv = true;
 				if (retryTimer) clearTimeout(retryTimer);
 				retryTimer = setTimeout(() => {
 					retryTimer = null;
 					if (!disposed && knownConversationIds.has(convId)) attach();
-				}, 4e3);
+				}, 3e3);
 			});
 		};
+		const unsubReady = onConversationReady(convId, () => {
+			if (!disposed && waitingForConv) attach();
+		});
 		attach();
 		return () => {
 			disposed = true;
+			unsubReady();
 			if (retryTimer) clearTimeout(retryTimer);
 			if (unsub) try {
 				unsub();
@@ -80568,9 +80665,10 @@ var SurDatabaseService = class {
 				if (initialLoad) {
 					for (const d of snapshot.docs) {
 						const conv = d.data();
-						knownConvIds.add(conv.id);
-						knownConversationIds.add(conv.id);
-						if (conv.lastMessage?.id) knownLastMessageByConv.set(conv.id, `${conv.lastMessage.id}:${conv.lastMessage.status}`);
+						const convId = conv.id || d.id;
+						knownConvIds.add(convId);
+						markConversationKnown(convId);
+						if (conv.lastMessage?.id) knownLastMessageByConv.set(convId, `${conv.lastMessage.id}:${conv.lastMessage.status}`);
 					}
 					initialLoad = false;
 					return;
@@ -80579,7 +80677,7 @@ var SurDatabaseService = class {
 					if (disconnected || !firebaseAuth.currentUser) return;
 					const conv = change.doc.data();
 					const convId = conv.id || change.doc.id;
-					knownConversationIds.add(convId);
+					markConversationKnown(convId);
 					const peerId = conv.isGroup ? convId : (Array.isArray(conv.participantIds) ? conv.participantIds.find((p) => p !== uid) : void 0) || convId;
 					if (!knownConvIds.has(convId)) {
 						knownConvIds.add(convId);
@@ -80587,21 +80685,24 @@ var SurDatabaseService = class {
 					}
 					const lm = conv.lastMessage;
 					if (!lm) continue;
-					const prevKey = knownLastMessageByConv.get(conv.id);
+					const prevKey = knownLastMessageByConv.get(convId);
 					const nextKey = `${lm.id}:${lm.status}`;
 					if (prevKey === nextKey) continue;
-					knownLastMessageByConv.set(conv.id, nextKey);
+					knownLastMessageByConv.set(convId, nextKey);
 					if (prevKey?.split(":")[0] !== lm.id) {
 						let delivered = false;
 						try {
-							const msgSnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "conversations", conv.id, "messages", lm.id)), 1e4, "Message fetch");
+							const msgSnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "conversations", convId, "messages", lm.id)), 1e4, "Message fetch");
 							if (!disconnected && msgSnap.exists()) {
 								const hydrated = await hydrateMessage(msgSnap.data());
 								handlers.onNewMessage?.(hydrated);
 								delivered = true;
 							}
 						} catch {}
-						if (!delivered && !disconnected) handlers.onNewMessage?.(buildFallbackMessageFromSummary(conv, lm));
+						if (!delivered && !disconnected) handlers.onNewMessage?.(buildFallbackMessageFromSummary({
+							...conv,
+							id: convId
+						}, lm));
 					} else handlers.onStatusUpdate?.({
 						messageIds: [lm.id],
 						status: lm.status,
@@ -83095,12 +83196,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-SXHKym0w.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-xqV6kbQG.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-DmV1i0vO.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-RZegnIF6.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-DF0X2BD_.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CrCajETA.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-DjOxbk3a.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-C-Jb33es.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-C2fdIwrC.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-CJBO0szi.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-gHaDWqjz.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-Cpeoa70t.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -83109,13 +83210,25 @@ var ProfileModal = (0, import_react.lazy)(loadProfileModal);
 var AppLockScreen = (0, import_react.lazy)(loadAppLockScreen);
 var SUR_ICON_SRC = sur_user_icon_default;
 var CONTACTS_CACHE_PREFIX = "sur_contacts_cache_v1_";
-var MAX_SPLASH_WAIT_MS = 1200;
+var MAX_SPLASH_WAIT_MS = 4500;
 function readCachedContacts(userId) {
 	try {
 		const raw = localStorage.getItem(`${CONTACTS_CACHE_PREFIX}${userId}`);
 		if (!raw) return [];
 		const parsed = JSON.parse(raw);
-		return Array.isArray(parsed) ? parsed : [];
+		if (!Array.isArray(parsed)) return [];
+		return parsed.filter((c) => c && c.user && typeof c.user.id === "string" && c.user.id.trim().length > 0).map((c) => ({
+			...c,
+			user: {
+				...c.user,
+				id: c.user.id.trim(),
+				name: typeof c.user.name === "string" && c.user.name.trim() ? c.user.name.trim() : typeof c.user.phone === "string" && c.user.phone.trim() ? c.user.phone.trim() : "SUR User",
+				phone: typeof c.user.phone === "string" ? c.user.phone : "",
+				countryCode: typeof c.user.countryCode === "string" ? c.user.countryCode : "",
+				avatar: typeof c.user.avatar === "string" ? c.user.avatar : "",
+				status: typeof c.user.status === "string" && c.user.status.trim() ? c.user.status : "Available on SUR"
+			}
+		}));
 	} catch {
 		return [];
 	}
@@ -83452,6 +83565,7 @@ function App() {
 		const uid = sessionUserId;
 		loadContacts(token);
 		dbService.updateMyPresence(token, true);
+		if (activePeerIdRef.current) loadMessagesForPeer(token, activePeerIdRef.current);
 		const syncOnReconnect = () => {
 			dbService.updateMyPresence(token, true);
 			flushPendingMessages(token);
