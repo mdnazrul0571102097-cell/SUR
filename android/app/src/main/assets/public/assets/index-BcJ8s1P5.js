@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CKKU3zsM.js","assets/music-BR2NL_ED.js","assets/share-2-BOyuCnzW.js","assets/mediaCompress-BKwmCCMk.js","assets/volume-2-C2ETKx37.js","assets/SearchContactsTab-HlcWKzhk.js","assets/user-plus-Lkjci3aa.js","assets/ChatRoom-yCD34MTw.js","assets/wallpaperPresets-LhSxC4Lb.js","assets/copy-n6ea3paZ.js","assets/shield-alert-DCF8Q9wz.js","assets/sparkles-DpbMphAo.js","assets/PlusActionSheet-B7Ynz5HY.js","assets/VoiceCallModal-BockMpo_.js","assets/smartphone-BqOUF8SZ.js","assets/ProfileModal-Djo4bfu3.js","assets/AppLockScreen-CRjFPEht.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-7N-x-xlA.js","assets/music-UX38NnPS.js","assets/share-2-ChU77DV6.js","assets/mediaCompress-DW7VLZyI.js","assets/volume-2-BWTsTUG3.js","assets/SearchContactsTab-CTdjStS7.js","assets/user-plus-CLHwqWVa.js","assets/ChatRoom-D6GeqAdf.js","assets/wallpaperPresets-j_Yt54pB.js","assets/copy-BDtBy09e.js","assets/shield-alert-CRtaShUQ.js","assets/sparkles-DcqFAPS7.js","assets/PlusActionSheet-C1jpH6Vl.js","assets/VoiceCallModal-B2Qk8c6u.js","assets/smartphone-CIpJrrKw.js","assets/ProfileModal-BByCUE3-.js","assets/AppLockScreen-DF4p_KjR.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -58945,6 +58945,46 @@ function createWarmOutputBus(ctx) {
 	return ctx.destination;
 }
 var activeSoundStoppers = /* @__PURE__ */ new Set();
+var sharedAudioCtx = null;
+var audioUnlockInstalled = false;
+function getSharedAudioContext() {
+	const AudioCtx = getAudioContextConstructor();
+	if (!AudioCtx) return null;
+	if (!sharedAudioCtx || sharedAudioCtx.state === "closed") try {
+		sharedAudioCtx = new AudioCtx();
+	} catch {
+		return null;
+	}
+	if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume().catch(() => {});
+	return sharedAudioCtx;
+}
+/**
+* Unlocks Web Audio on the first user touch/click anywhere in the app so incoming
+* call ringtones & message alerts play reliably without browser autoplay blocks.
+*/
+function installAudioAutoplayUnlock() {
+	if (audioUnlockInstalled || typeof window === "undefined") return;
+	audioUnlockInstalled = true;
+	const unlock = () => {
+		const ctx = getSharedAudioContext();
+		if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {});
+		if (ctx && ctx.state === "running") {
+			window.removeEventListener("pointerdown", unlock, true);
+			window.removeEventListener("touchstart", unlock, true);
+			window.removeEventListener("keydown", unlock, true);
+		}
+	};
+	window.addEventListener("pointerdown", unlock, true);
+	window.addEventListener("touchstart", unlock, true);
+	window.addEventListener("keydown", unlock, true);
+}
+function getNativeRingtonePlugin() {
+	try {
+		return window.Capacitor?.Plugins?.SurBack ?? null;
+	} catch {
+		return null;
+	}
+}
 function registerSoundStopper(stop) {
 	let released = false;
 	const wrapped = () => {
@@ -58962,6 +59002,9 @@ function stopAllAppSounds() {
 	for (const stop of Array.from(activeSoundStoppers)) stop();
 	activeSoundStoppers.clear();
 	try {
+		getNativeRingtonePlugin()?.stopIncomingRingtone?.();
+	} catch {}
+	try {
 		if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") navigator.vibrate(0);
 	} catch {}
 	try {
@@ -58976,17 +59019,16 @@ function triggerVibration(enabled, pattern = 60) {
 	} catch {}
 }
 function playSynthSteps(steps, onEnded) {
-	const AudioCtx = getAudioContextConstructor();
-	if (!AudioCtx) {
+	const ctx = getSharedAudioContext();
+	if (!ctx) {
 		onEnded?.();
 		return () => {};
 	}
 	let stopped = false;
-	let ctx = null;
 	let closeTimer = null;
 	let unregister = () => {};
+	const activeOscs = [];
 	try {
-		ctx = new AudioCtx();
 		if (ctx.state === "suspended") ctx.resume().catch(() => {});
 		const output = createWarmOutputBus(ctx);
 		const baseTime = ctx.currentTime + .025;
@@ -59007,12 +59049,9 @@ function playSynthSteps(steps, onEnded) {
 			gain.connect(output);
 			osc.start(t0);
 			osc.stop(t1 + .02);
+			activeOscs.push(osc);
 		}
 		closeTimer = setTimeout(() => {
-			if (!stopped && ctx && ctx.state !== "closed") {
-				ctx.close().catch(() => {});
-				ctx = null;
-			}
 			unregister();
 			if (!stopped) onEnded?.();
 		}, Math.ceil((maxEnd + .18) * 1e3));
@@ -59022,10 +59061,11 @@ function playSynthSteps(steps, onEnded) {
 	const stop = () => {
 		stopped = true;
 		if (closeTimer) clearTimeout(closeTimer);
-		if (ctx) {
-			if (ctx.state !== "closed") ctx.close().catch(() => {});
-			ctx = null;
-		}
+		for (const osc of activeOscs) try {
+			osc.stop();
+			osc.disconnect();
+		} catch {}
+		activeOscs.length = 0;
 	};
 	unregister = registerSoundStopper(stop);
 	return unregister;
@@ -59124,14 +59164,55 @@ function playRingtonePreview(ringtoneId, onEnded) {
 	return playAudioUrl(audioUrl, .85, onEnded, () => playSynthSteps(fallbackSteps, onEnded));
 }
 /**
-* Plays international ringing cadence with gentle breathing pauses between rings:
-* - Clean SUR call ringtones (~4.3s-4.5s MP3 + ~1.7s pause = ~6s cycle)
-* Caller stops cleanly at CALL_RING_TIMEOUT_SEC (30 seconds).
+* Plays a soft, classic outgoing telephone dial/ringback tone ("tuuut... tuuut...")
+* ONLY on the caller's device while waiting for the receiver to answer (never plays the musical ringtone
+* and never vibrates the caller's phone).
+*/
+function startOutgoingDialTone(callSoundEnabled) {
+	if (!callSoundEnabled) return () => {};
+	let stopCurrent = () => {};
+	let pauseTimer = null;
+	let active = true;
+	const dialPulse = [{
+		freq: 440,
+		startSec: 0,
+		durationSec: 1.35,
+		type: "sine",
+		gain: .085
+	}, {
+		freq: 480,
+		startSec: 0,
+		durationSec: 1.35,
+		type: "sine",
+		gain: .075
+	}];
+	const playCycle = () => {
+		if (!active) return;
+		stopCurrent();
+		stopCurrent = playSynthSteps(dialPulse, () => {
+			if (!active) return;
+			pauseTimer = setTimeout(() => {
+				playCycle();
+			}, 2400);
+		});
+	};
+	playCycle();
+	return registerSoundStopper(() => {
+		active = false;
+		if (pauseTimer) clearTimeout(pauseTimer);
+		stopCurrent();
+	});
+}
+/**
+* Plays the receiver's chosen SUR incoming call ringtone + vibration loudly on the
+* callee's device while an incoming call is ringing.
+* Caller stops cleanly at CALL_RING_TIMEOUT_SEC (30 seconds) or immediately upon accept/decline.
 */
 function startCallRingback(ringtoneId, callSoundEnabled, vibrationEnabled) {
 	let stopCurrent = () => {};
 	let pauseTimer = null;
 	let active = true;
+	let usedNativeBackup = false;
 	const pauseBetweenRingsMs = 1700;
 	const scheduleNextCycle = () => {
 		if (!active) return;
@@ -59142,9 +59223,11 @@ function startCallRingback(ringtoneId, callSoundEnabled, vibrationEnabled) {
 	const playCycle = () => {
 		if (!active) return;
 		if (vibrationEnabled) triggerVibration(true, [
-			110,
-			140,
-			110
+			240,
+			180,
+			240,
+			180,
+			240
 		]);
 		if (callSoundEnabled) {
 			stopCurrent();
@@ -59155,11 +59238,33 @@ function startCallRingback(ringtoneId, callSoundEnabled, vibrationEnabled) {
 			playCycle();
 		}, 2500);
 	};
-	playCycle();
+	if (callSoundEnabled) {
+		const ctx = getSharedAudioContext();
+		const nativePlugin = getNativeRingtonePlugin();
+		if (nativePlugin?.startIncomingRingtone && (!ctx || ctx.state === "suspended")) {
+			usedNativeBackup = true;
+			nativePlugin.startIncomingRingtone();
+			if (vibrationEnabled) {
+				const vibTick = () => {
+					if (!active) return;
+					triggerVibration(true, [
+						240,
+						180,
+						240
+					]);
+					pauseTimer = setTimeout(vibTick, 2400);
+				};
+				vibTick();
+			}
+		} else playCycle();
+	} else playCycle();
 	return registerSoundStopper(() => {
 		active = false;
 		if (pauseTimer) clearTimeout(pauseTimer);
 		stopCurrent();
+		if (usedNativeBackup) try {
+			getNativeRingtonePlugin()?.stopIncomingRingtone?.();
+		} catch {}
 	});
 }
 // src/utils/sessionCleanup.ts
@@ -65102,6 +65207,7 @@ var SurDatabaseService = class {
 					}, { merge: true });
 				}
 			} catch {}
+			if (targetSnap.exists() && !contactUserId.startsWith("grp_")) await ensureConversationDoc(getConversationId(uid, contactUserId), uid, contactUserId).catch(() => {});
 			const target = targetSnap.exists() ? targetSnap.data() : demoTarget;
 			return {
 				...target,
@@ -65117,6 +65223,7 @@ var SurDatabaseService = class {
 			return;
 		}
 		const uid = requireFirebaseUid();
+		knownConversationIds.delete(getConversationId(uid, targetUserId));
 		try {
 			await deleteDoc(doc(firebaseDb, "users", uid, "contacts", targetUserId));
 		} catch {}
@@ -65990,7 +66097,16 @@ var SurDatabaseService = class {
 				createdAt,
 				...firestoreFields
 			};
-			await withNetworkTimeout(setDoc(doc(firebaseDb, "conversations", convId, "messages", msgId), docData), 15e3, "Message delivery");
+			const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
+			try {
+				await withNetworkTimeout(setDoc(msgRef, docData), 15e3, "Message delivery");
+			} catch (writeErr) {
+				if ((typeof writeErr === "object" && writeErr !== null && "code" in writeErr ? String(writeErr.code || "") : "") === "permission-denied") {
+					knownConversationIds.delete(convId);
+					await withNetworkTimeout(ensureConversationDoc(convId, uid, receiverId), 12e3, "Conversation sync");
+					await withNetworkTimeout(setDoc(msgRef, docData), 15e3, "Message delivery");
+				} else throw writeErr;
+			}
 			messageConvIndex.set(msgId, convId);
 			const messageObj = {
 				...docData,
@@ -66430,11 +66546,57 @@ var SurDatabaseService = class {
 			} catch {}
 		};
 	}
+	/**
+	* Real-time message listener for the currently open chat room so back-to-back messages
+	* arrive instantaneously without waiting for conversation summary coalescing.
+	*/
+	subscribeToPeerMessages(token, peerId, onMessages) {
+		if (token.startsWith("local_tok_") || !peerId) return () => {};
+		const uid = firebaseAuth.currentUser?.uid;
+		if (!uid) return () => {};
+		if (getDemoUserById(peerId)) return () => {};
+		const convId = getConversationId(uid, peerId);
+		let disposed = false;
+		let unsub = null;
+		let retryTimer = null;
+		const attach = () => {
+			if (disposed || !firebaseAuth.currentUser) return;
+			if (unsub) {
+				try {
+					unsub();
+				} catch {}
+				unsub = null;
+			}
+			unsub = onSnapshot(query(collection(firebaseDb, "conversations", convId, "messages"), orderBy("createdAt", "desc"), limit(100)), async (snapshot) => {
+				if (disposed || !firebaseAuth.currentUser) return;
+				knownConversationIds.add(convId);
+				const records = snapshot.docs.map((d) => d.data()).reverse();
+				const hydrated = await Promise.all(records.map((r) => hydrateMessage(r)));
+				if (!disposed) onMessages(hydrated);
+			}, () => {
+				if (disposed || !firebaseAuth.currentUser) return;
+				if (retryTimer) clearTimeout(retryTimer);
+				retryTimer = setTimeout(() => {
+					retryTimer = null;
+					if (!disposed && knownConversationIds.has(convId)) attach();
+				}, 4e3);
+			});
+		};
+		attach();
+		return () => {
+			disposed = true;
+			if (retryTimer) clearTimeout(retryTimer);
+			if (unsub) try {
+				unsub();
+			} catch {}
+		};
+	}
 	connectRealtime(token, handlers) {
 		if (token.startsWith("local_tok_")) return () => {};
 		const uid = firebaseAuth.currentUser?.uid;
 		if (!uid) return () => {};
 		const knownLastMessageByConv = /* @__PURE__ */ new Map();
+		const knownConvIds = /* @__PURE__ */ new Set();
 		let initialLoad = true;
 		let disconnected = false;
 		let wasFromCache = false;
@@ -66448,6 +66610,22 @@ var SurDatabaseService = class {
 				retryTimer = null;
 			}
 		};
+		const buildFallbackMessageFromSummary = (conv, lm) => ({
+			id: lm.id,
+			conversationId: conv.id,
+			senderId: lm.senderId,
+			receiverId: lm.receiverId,
+			senderName: lm.senderName,
+			isGroup: lm.isGroup ?? conv.isGroup,
+			type: lm.type,
+			text: lm.text || "",
+			durationSec: lm.durationSec,
+			callType: lm.callType,
+			fileName: lm.fileName,
+			isPrivate: lm.isPrivate,
+			status: lm.status,
+			createdAt: lm.createdAt
+		});
 		const attach = () => {
 			if (disconnected || !firebaseAuth.currentUser) return;
 			clearRetry();
@@ -66466,6 +66644,8 @@ var SurDatabaseService = class {
 				if (initialLoad) {
 					for (const d of snapshot.docs) {
 						const conv = d.data();
+						knownConvIds.add(conv.id);
+						knownConversationIds.add(conv.id);
 						if (conv.lastMessage?.id) knownLastMessageByConv.set(conv.id, `${conv.lastMessage.id}:${conv.lastMessage.status}`);
 					}
 					initialLoad = false;
@@ -66474,27 +66654,35 @@ var SurDatabaseService = class {
 				for (const change of snapshot.docChanges()) {
 					if (disconnected || !firebaseAuth.currentUser) return;
 					const conv = change.doc.data();
+					const convId = conv.id || change.doc.id;
+					knownConversationIds.add(convId);
+					const peerId = conv.isGroup ? convId : (Array.isArray(conv.participantIds) ? conv.participantIds.find((p) => p !== uid) : void 0) || convId;
+					if (!knownConvIds.has(convId)) {
+						knownConvIds.add(convId);
+						if (peerId && peerId !== uid) handlers.onConversationAdded?.(peerId);
+					}
 					const lm = conv.lastMessage;
 					if (!lm) continue;
 					const prevKey = knownLastMessageByConv.get(conv.id);
 					const nextKey = `${lm.id}:${lm.status}`;
 					if (prevKey === nextKey) continue;
 					knownLastMessageByConv.set(conv.id, nextKey);
-					if (prevKey?.split(":")[0] !== lm.id) try {
-						const msgSnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "conversations", conv.id, "messages", lm.id)), 1e4, "Message fetch");
-						if (!disconnected && msgSnap.exists()) {
-							const hydrated = await hydrateMessage(msgSnap.data());
-							handlers.onNewMessage?.(hydrated);
-						}
-					} catch {}
-					else {
-						const peerId = conv.isGroup ? conv.id : conv.participantIds.find((p) => p !== uid) || conv.id;
-						handlers.onStatusUpdate?.({
-							messageIds: [lm.id],
-							status: lm.status,
-							peerId
-						});
-					}
+					if (prevKey?.split(":")[0] !== lm.id) {
+						let delivered = false;
+						try {
+							const msgSnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "conversations", conv.id, "messages", lm.id)), 1e4, "Message fetch");
+							if (!disconnected && msgSnap.exists()) {
+								const hydrated = await hydrateMessage(msgSnap.data());
+								handlers.onNewMessage?.(hydrated);
+								delivered = true;
+							}
+						} catch {}
+						if (!delivered && !disconnected) handlers.onNewMessage?.(buildFallbackMessageFromSummary(conv, lm));
+					} else handlers.onStatusUpdate?.({
+						messageIds: [lm.id],
+						status: lm.status,
+						peerId
+					});
 				}
 			}, (error) => {
 				if (disconnected || !firebaseAuth.currentUser) return;
@@ -66519,12 +66707,17 @@ var SurDatabaseService = class {
 				handlers.onReconnect?.();
 			}
 		};
+		const handleVisibility = () => {
+			if (!disconnected && document.visibilityState === "visible") handlers.onReconnect?.();
+		};
 		if (typeof window !== "undefined") window.addEventListener("online", handleOnline);
+		if (typeof document !== "undefined") document.addEventListener("visibilitychange", handleVisibility);
 		attach();
 		return () => {
 			disconnected = true;
 			clearRetry();
 			if (typeof window !== "undefined") window.removeEventListener("online", handleOnline);
+			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handleVisibility);
 			if (activeUnsub) try {
 				activeUnsub();
 			} catch {}
@@ -66848,10 +67041,12 @@ async function acquireCleanVoiceRecordingStream(lowDataMode) {
 }
 // src/services/webrtcCallService.ts
 /**
-* Stale ringing calls older than 45s are ignored (beyond the 30s ring timeout)
-* so offline/crashed callers never ghost-ring a phone later.
+* On initial snapshot (app open), ignore calls older than 3 minutes so crashed old calls
+* don't ghost-ring, while tolerating normal clock skew between two Android phones.
+* Live real-time call additions after initial snapshot are NEVER rejected by local clock skew.
 */
-var MAX_INCOMING_CALL_AGE_MS = 45e3;
+var MAX_INITIAL_INCOMING_CALL_AGE_MS = 18e4;
+var STALE_CLEANUP_AGE_MS = 3e5;
 /**
 * Free public STUN servers for Peer-to-Peer WebRTC NAT traversal (zero paid minutes).
 * Optional custom TURN env vars can be supplied later without code changes.
@@ -66863,7 +67058,8 @@ function buildRtcConfiguration() {
 		"stun:stun2.l.google.com:19302",
 		"stun:stun3.l.google.com:19302",
 		"stun:stun4.l.google.com:19302",
-		"stun:global.stun.twilio.com:3478"
+		"stun:global.stun.twilio.com:3478",
+		"stun:stun.cloudflare.com:3478"
 	] }];
 	const env = {
 		"BASE_URL": "/",
@@ -66960,67 +67156,111 @@ async function endCallSignal(callId, status = "ended", scheduleDelete = false) {
 }
 /**
 * Subscribes to live incoming calls addressed to `currentUserId` via Firestore.
-* Automatically ignores stale (>45s) or already-seen call IDs.
+* Uses a single-field `calleeId` query (zero composite index needed) and sorts newest-first
+* so lingering old call docs can NEVER starve new incoming calls, and live incoming calls
+* are never dropped due to clock differences between two phones.
 */
 function subscribeToIncomingCalls(currentUserId, onIncomingCall, resolvePeerFromLocalContacts) {
 	if (!currentUserId) return () => {};
 	const handledCallIds = /* @__PURE__ */ new Set();
-	const q = query(collection(firebaseDb, "calls"), where("calleeId", "==", currentUserId), where("status", "==", "ringing"), limit(5));
+	const q = query(collection(firebaseDb, "calls"), where("calleeId", "==", currentUserId), limit(50));
 	let disposed = false;
 	let activeUnsub = null;
 	let retryTimer = null;
-	let retryDelayMs = 3e3;
+	let retryDelayMs = 2e3;
+	let initialSnapshotHandled = false;
+	const processRingingCandidates = (docs) => {
+		const now = Date.now();
+		const sorted = [...docs].sort((a, b) => {
+			const ta = typeof a.data.createdAt === "number" ? a.data.createdAt : 0;
+			return (typeof b.data.createdAt === "number" ? b.data.createdAt : 0) - ta;
+		});
+		let dispatchedOne = false;
+		for (const item of sorted) {
+			const data = item.data;
+			const callId = data.id || item.id;
+			if (!callId) continue;
+			const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
+			const updatedAt = typeof data.updatedAt === "number" ? data.updatedAt : createdAt;
+			if (data.status !== "ringing") {
+				if (now - updatedAt > STALE_CLEANUP_AGE_MS) cleanupCallDocument(callId);
+				continue;
+			}
+			if (handledCallIds.has(callId)) continue;
+			if (!data.callerId || data.callerId === currentUserId) continue;
+			if (!item.isLiveAddition && now - createdAt > MAX_INITIAL_INCOMING_CALL_AGE_MS) {
+				handledCallIds.add(callId);
+				endCallSignal(callId, "missed", true);
+				continue;
+			}
+			if (dispatchedOne) {
+				handledCallIds.add(callId);
+				endCallSignal(callId, "missed", true);
+				continue;
+			}
+			handledCallIds.add(callId);
+			dispatchedOne = true;
+			const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
+			const caller = knownPeer ? {
+				...knownPeer,
+				name: knownPeer.name || data.callerName || "SUR User",
+				avatar: knownPeer.avatar || data.callerAvatar || "",
+				phone: knownPeer.phone || data.callerPhone || ""
+			} : {
+				id: data.callerId,
+				name: data.callerName || "SUR User",
+				phone: data.callerPhone || "",
+				countryCode: "",
+				avatar: data.callerAvatar || "",
+				status: "Available on SUR",
+				preferredLanguage: "en",
+				online: true,
+				createdAt,
+				lastSeenAt: now
+			};
+			onIncomingCall({
+				callId,
+				callType: data.callType === "video" ? "video" : "audio",
+				caller,
+				createdAt
+			});
+		}
+	};
 	const attach = () => {
 		if (disposed || !firebaseAuth.currentUser) return;
-		activeUnsub?.();
+		if (activeUnsub) {
+			try {
+				activeUnsub();
+			} catch {}
+			activeUnsub = null;
+		}
+		initialSnapshotHandled = false;
 		activeUnsub = onSnapshot(q, (snapshot) => {
-			retryDelayMs = 3e3;
-			const now = Date.now();
-			for (const change of snapshot.docChanges()) {
+			if (disposed || !firebaseAuth.currentUser) return;
+			retryDelayMs = 2e3;
+			const isInitial = !initialSnapshotHandled;
+			initialSnapshotHandled = true;
+			const candidates = [];
+			if (isInitial) for (const d of snapshot.docs) candidates.push({
+				id: d.id,
+				data: d.data(),
+				isLiveAddition: false
+			});
+			else for (const change of snapshot.docChanges()) {
 				if (change.type !== "added" && change.type !== "modified") continue;
-				const data = change.doc.data();
-				const callId = data.id || change.doc.id;
-				if (!callId || handledCallIds.has(callId)) continue;
-				if (data.status !== "ringing") continue;
-				if (!data.callerId || data.callerId === currentUserId) continue;
-				const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
-				if (now - createdAt > MAX_INCOMING_CALL_AGE_MS) {
-					handledCallIds.add(callId);
-					endCallSignal(callId, "missed", true);
-					continue;
-				}
-				handledCallIds.add(callId);
-				const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
-				const caller = knownPeer ? {
-					...knownPeer,
-					name: knownPeer.name || data.callerName || "SUR User",
-					avatar: knownPeer.avatar || data.callerAvatar || "",
-					phone: knownPeer.phone || data.callerPhone || ""
-				} : {
-					id: data.callerId,
-					name: data.callerName || "SUR User",
-					phone: data.callerPhone || "",
-					countryCode: "",
-					avatar: data.callerAvatar || "",
-					status: "Available on SUR",
-					preferredLanguage: "en",
-					online: true,
-					createdAt,
-					lastSeenAt: now
-				};
-				onIncomingCall({
-					callId,
-					callType: data.callType === "video" ? "video" : "audio",
-					caller,
-					createdAt
+				candidates.push({
+					id: change.doc.id,
+					data: change.doc.data(),
+					isLiveAddition: change.type === "added"
 				});
 			}
+			if (candidates.length > 0) processRingingCandidates(candidates);
 		}, (err) => {
 			console.warn("Incoming call listener error:", err?.message || err);
 			if (disposed || !firebaseAuth.currentUser) return;
 			if (retryTimer) clearTimeout(retryTimer);
 			const delay = retryDelayMs;
-			retryDelayMs = Math.min(15e3, retryDelayMs * 2);
+			retryDelayMs = Math.min(12e3, retryDelayMs * 2);
 			retryTimer = setTimeout(() => {
 				retryTimer = null;
 				if (!disposed) attach();
@@ -67028,14 +67268,36 @@ function subscribeToIncomingCalls(currentUserId, onIncomingCall, resolvePeerFrom
 		});
 	};
 	attach();
+	const checkPendingCallsOnResume = () => {
+		if (disposed || !firebaseAuth.currentUser || isBrowserOffline()) return;
+		getDocs(q).then((snap) => {
+			if (disposed) return;
+			const candidates = snap.docs.map((d) => ({
+				id: d.id,
+				data: d.data(),
+				isLiveAddition: false
+			}));
+			if (candidates.length > 0) processRingingCandidates(candidates);
+		}).catch(() => {
+			if (!disposed) attach();
+		});
+	};
 	const handleOnline = () => {
-		if (!disposed && !activeUnsub) attach();
+		if (!disposed) {
+			retryDelayMs = 2e3;
+			attach();
+		}
+	};
+	const handleVisibility = () => {
+		if (!disposed && document.visibilityState === "visible") checkPendingCallsOnResume();
 	};
 	if (typeof window !== "undefined") window.addEventListener("online", handleOnline);
+	if (typeof document !== "undefined") document.addEventListener("visibilitychange", handleVisibility);
 	return () => {
 		disposed = true;
 		if (retryTimer) clearTimeout(retryTimer);
 		if (typeof window !== "undefined") window.removeEventListener("online", handleOnline);
+		if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handleVisibility);
 		activeUnsub?.();
 		activeUnsub = null;
 	};
@@ -67203,6 +67465,13 @@ var SurWebRtcCallSession = class {
 			this.callbacks.onConnectionStateChange?.("failed");
 			throw new Error("No internet connection. Please connect and try calling again.");
 		}
+		getDocs(query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))).then((snap) => {
+			for (const d of snap.docs) {
+				if (d.id === this.callId) continue;
+				const prev = d.data();
+				if (prev.status === "ringing" || now - (prev.updatedAt || 0) > STALE_CLEANUP_AGE_MS) cleanupCallDocument(d.id);
+			}
+		}).catch(() => {});
 		const callRef = doc(firebaseDb, "calls", this.callId);
 		await withNetworkTimeout(setDoc(callRef, callDoc), 15e3, "Call setup");
 		this.subscribeRemoteCandidates();
@@ -67841,13 +68110,13 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CKKU3zsM.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-HlcWKzhk.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-yCD34MTw.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
-var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-B7Ynz5HY.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,9,6]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-BockMpo_.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-Djo4bfu3.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CRjFPEht.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-7N-x-xlA.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-CTdjStS7.js").then((m) => ({ default: m.SearchContactsTab })), __vite__mapDeps([5,6]));
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-D6GeqAdf.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([7,8,9,2,3,10,11,6,4]));
+var loadPlusActionSheet = () => __vitePreload(() => import("./PlusActionSheet-C1jpH6Vl.js").then((m) => ({ default: m.PlusActionSheet })), __vite__mapDeps([12,9,6]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-B2Qk8c6u.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([13,14,11,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-BByCUE3-.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([15,8,9,1,2,14,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-DF4p_KjR.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([16,10]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -68240,9 +68509,17 @@ function App() {
 		window.addEventListener("offline", handleOffline);
 		window.addEventListener("pagehide", handlePageHide);
 		document.addEventListener("visibilitychange", handleVisibilityPresence);
+		installAudioAutoplayUnlock();
 		const disconnect = dbService.connectRealtime(token, {
 			onReconnect: () => {
 				syncOnReconnect();
+			},
+			onConversationAdded: (peerId) => {
+				if (!peerId || peerId === uid) return;
+				if (!contactsRef.current.some((c) => c.user.id === peerId) && !peerId.startsWith("grp_")) dbService.addContact(token, peerId).catch(() => {}).finally(() => {
+					loadContacts(token);
+				});
+				else loadContacts(token);
 			},
 			onNewMessage: (msg) => {
 				const peerId = msg.isGroup ? msg.receiverId : msg.senderId === uid ? msg.receiverId : msg.senderId;
@@ -68257,7 +68534,10 @@ function App() {
 				const currentOpenPeer = activePeerIdRef.current;
 				setContacts((prev) => {
 					if (!prev.some((c) => c.user.id === peerId)) {
-						loadContacts(token);
+						if (!msg.isGroup && peerId !== uid) dbService.addContact(token, peerId).catch(() => {}).finally(() => {
+							loadContacts(token);
+						});
+						else loadContacts(token);
 						return prev;
 					}
 					const updated = prev.map((c) => {
@@ -68383,6 +68663,47 @@ function App() {
 		activePeerId
 	]);
 	(0, import_react.useEffect)(() => {
+		if (!sessionUserId || !sessionToken || sessionToken.startsWith("local_tok_") || !activePeerId) return;
+		const token = sessionToken;
+		const peerId = activePeerId;
+		return dbService.subscribeToPeerMessages(token, peerId, (liveMsgs) => {
+			setMessagesByPeer((prev) => {
+				const pendingForPeer = (prev[peerId] || []).filter((m) => m.pendingSync);
+				return {
+					...prev,
+					[peerId]: [...liveMsgs, ...pendingForPeer]
+				};
+			});
+			const latest = liveMsgs[liveMsgs.length - 1];
+			if (latest) {
+				setContacts((prev) => prev.map((c) => c.user.id === peerId ? {
+					...c,
+					lastMessage: {
+						id: latest.id,
+						senderId: latest.senderId,
+						receiverId: latest.receiverId,
+						senderName: latest.senderName,
+						isGroup: latest.isGroup,
+						type: latest.type,
+						text: latest.text,
+						durationSec: latest.durationSec,
+						callType: latest.callType,
+						fileName: latest.fileName,
+						status: latest.status,
+						createdAt: latest.createdAt,
+						isPrivate: latest.isPrivate
+					},
+					unreadCount: 0
+				} : c));
+				if (latest.senderId !== sessionUserId && latest.status !== "seen" && prefsRef.current?.readReceiptsEnabled !== false) dbService.markSeen(token, peerId).catch(() => {});
+			}
+		});
+	}, [
+		sessionUserId,
+		sessionToken,
+		activePeerId
+	]);
+	(0, import_react.useEffect)(() => {
 		if (!sessionUserId || !sessionToken || sessionToken.startsWith("local_tok_")) return;
 		const unsubscribeCalls = subscribeToIncomingCalls(sessionUserId, (incoming) => {
 			const currentSession = sessionRef.current;
@@ -68409,18 +68730,40 @@ function App() {
 				endCallSignal(incoming.callId, "rejected");
 				return;
 			}
+			if (incoming.caller.id && incoming.caller.id !== sessionUserId && !contactsRef.current.some((c) => c.user.id === incoming.caller.id)) {
+				setContacts((prev) => {
+					if (prev.some((c) => c.user.id === incoming.caller.id)) return prev;
+					const next = [{
+						user: incoming.caller,
+						isGroup: false,
+						lastMessage: null,
+						unreadCount: 0
+					}, ...prev];
+					writeCachedContacts(sessionUserId, next);
+					return next;
+				});
+				dbService.addContact(sessionToken, incoming.caller.id).catch(() => {}).finally(() => {
+					loadContacts(sessionToken);
+				});
+			}
 			activeCallIdRef.current = incoming.callId;
-			setCallState({
+			const nextCallState = {
 				peer: incoming.caller,
 				callType: incoming.callType,
 				direction: "incoming",
 				callId: incoming.callId
-			});
+			};
+			callStateRef.current = nextCallState;
+			setCallState(nextCallState);
 		}, (callerId) => contactsRef.current.find((c) => c.user.id === callerId)?.user);
 		return () => {
 			unsubscribeCalls();
 		};
-	}, [sessionUserId, sessionToken]);
+	}, [
+		sessionUserId,
+		sessionToken,
+		loadContacts
+	]);
 	(0, import_react.useEffect)(() => {
 		initDeviceSessionIdentity();
 		if (!sessionUserId || !sessionToken) return;
@@ -68933,6 +69276,7 @@ function App() {
 					onClose: async (endedAsMissed) => {
 						const currentCall = callState;
 						activeCallIdRef.current = null;
+						callStateRef.current = null;
 						setCallState(null);
 						if (endedAsMissed && currentCall && !currentCall.peer.id.startsWith("grp_")) try {
 							const saved = await dbService.sendMissedCallMessage(session.token, currentCall.peer.id, currentCall.callType);
@@ -69104,4 +69448,4 @@ var ErrorBoundary = class extends import_react.Component {
 };
 // src/main.tsx
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { playMessageSound as $, PatternLockGrid as A, MapPin as At, useBackHandler as B, Check as Bt, estimateSpeechDurationSec as C, Search as Ct, startLiveSpeechCapture as D, PhoneMissed as Dt, speakTranslatedVoiceLocally as E, Phone as Et, normalizePatternSequence as F, FileText as Ft, compressGroupPhotoFile as G, createLucideIcon as Gt, require_jsx_runtime as H, Bell as Ht, saveLocalAppLock as I, Eye as It, floral_blossom_bg_1796906072221_default as J, __toESM as Jt, getGroupPhoto as K, require_react as Kt, verifyAppLockSecret as L, EyeOff as Lt, hashAppLockSecret as M, KeyRound as Mt, isValidAppLockPin as N, Image$1 as Nt, stopLocalSpeechPlayback as O, Mic as Ot, isValidPattern as P, Globe as Pt, RINGTONE_IDS as Q, Avatar as R, Delete as Rt, dbService as S, ShieldCheck as St, rememberVoiceTranscript as T, Pin as Tt, authService as U, BellOff as Ut, CountryPickerModal as V, Camera as Vt, GROUP_PHOTO_CHANGED_EVENT as W, ArrowLeft as Wt, firebaseAuth as X, isStandaloneNative as Y, MESSAGE_TONE_IDS as Z, buildAdaptiveVideoConstraints as _, X$1 as _t, hasDownloadedMediaOnDevice as a, saveCustomTone as at, subscribeNetworkQuality as b, UserCheck as bt, shouldAutoDownloadMedia as c, initDeviceSessionIdentity as ct, getCustomWallpaperMeta as d, SUPPORTED_LANGUAGES as dt, playRingtonePreview as et, getCustomWallpaperUrl as f, TRANSLATIONS as ft, acquireCleanVoiceRecordingStream as g, isValidE164 as gt, SurWebRtcCallSession as h, formatPhoneE164 as ht, clearSurCache as i, preloadCustomTones as it, clearLocalAppLock as j, Lock as jt, supportsNativeAudioSourceTranscription as k, MessageSquare as kt, CUSTOM_WALLPAPER_EVENT as l, isSessionOnline as lt, saveCustomWallpaper as m, COUNTRY_CODES as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, triggerVibration as nt, markMediaDownloadedOnDevice as o, getCurrentDeviceInfo as ot, getCustomWallpaperUrlSync as p, getLocaleForLanguage as pt, floral_botanical_bg_1796906071837_default as q, __commonJSMin as qt, calculateRealCacheBytes as r, getCustomToneMeta as rt, sessionMediaCache as s, getDeviceSessionId as st, isQuietHoursActive as t, startCallRingback as tt, clearAllPeerCustomWallpapers as u, LANGUAGE_LABELS as ut, buildCallAudioConstraints as v, Video as vt, getRememberedVoiceTranscript as w, Plus as wt, BLOCKED_USERS_CHANGED_EVENT as x, Trash2 as xt, getAdaptiveVoiceBitrate as y, Users as yt, setNativeSecureScreen as z, ChevronDown as zt };
+export { playMessageSound as $, PatternLockGrid as A, MessageSquare as At, useBackHandler as B, ChevronDown as Bt, estimateSpeechDurationSec as C, ShieldCheck as Ct, startLiveSpeechCapture as D, Phone as Dt, speakTranslatedVoiceLocally as E, Pin as Et, normalizePatternSequence as F, Globe as Ft, compressGroupPhotoFile as G, ArrowLeft as Gt, require_jsx_runtime as H, Camera as Ht, saveLocalAppLock as I, FileText as It, floral_blossom_bg_1796906072221_default as J, __commonJSMin as Jt, getGroupPhoto as K, createLucideIcon as Kt, verifyAppLockSecret as L, Eye as Lt, hashAppLockSecret as M, Lock as Mt, isValidAppLockPin as N, KeyRound as Nt, stopLocalSpeechPlayback as O, PhoneMissed as Ot, isValidPattern as P, Image$1 as Pt, RINGTONE_IDS as Q, Avatar as R, EyeOff as Rt, dbService as S, Trash2 as St, rememberVoiceTranscript as T, Plus as Tt, authService as U, Bell as Ut, CountryPickerModal as V, Check as Vt, GROUP_PHOTO_CHANGED_EVENT as W, BellOff as Wt, firebaseAuth as X, isStandaloneNative as Y, __toESM as Yt, MESSAGE_TONE_IDS as Z, buildAdaptiveVideoConstraints as _, isValidE164 as _t, hasDownloadedMediaOnDevice as a, preloadCustomTones as at, subscribeNetworkQuality as b, Users as bt, shouldAutoDownloadMedia as c, getDeviceSessionId as ct, getCustomWallpaperMeta as d, LANGUAGE_LABELS as dt, playRingtonePreview as et, getCustomWallpaperUrl as f, SUPPORTED_LANGUAGES as ft, acquireCleanVoiceRecordingStream as g, formatPhoneE164 as gt, SurWebRtcCallSession as h, COUNTRY_CODES as ht, clearSurCache as i, getCustomToneMeta as it, clearLocalAppLock as j, MapPin as jt, supportsNativeAudioSourceTranscription as k, Mic as kt, CUSTOM_WALLPAPER_EVENT as l, initDeviceSessionIdentity as lt, saveCustomWallpaper as m, getLocaleForLanguage as mt, OUTBOUND_TRANSLATE_STORAGE_KEY as n, startOutgoingDialTone as nt, markMediaDownloadedOnDevice as o, saveCustomTone as ot, getCustomWallpaperUrlSync as p, TRANSLATIONS as pt, floral_botanical_bg_1796906071837_default as q, require_react as qt, calculateRealCacheBytes as r, triggerVibration as rt, sessionMediaCache as s, getCurrentDeviceInfo as st, isQuietHoursActive as t, startCallRingback as tt, clearAllPeerCustomWallpapers as u, isSessionOnline as ut, buildCallAudioConstraints as v, X$1 as vt, getRememberedVoiceTranscript as w, Search as wt, BLOCKED_USERS_CHANGED_EVENT as x, UserCheck as xt, getAdaptiveVoiceBitrate as y, Video as yt, setNativeSecureScreen as z, Delete as zt };

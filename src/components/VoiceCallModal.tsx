@@ -21,7 +21,11 @@ import {
 import { Avatar } from "./Avatar";
 import { TRANSLATIONS } from "../i18n/translations";
 import { useBackHandler } from "../utils/backNavigation";
-import { CALL_RING_TIMEOUT_SEC, startCallRingback } from "../utils/sound";
+import {
+  CALL_RING_TIMEOUT_SEC,
+  startCallRingback,
+  startOutgoingDialTone,
+} from "../utils/sound";
 import {
   buildAdaptiveVideoConstraints,
   buildCallAudioConstraints,
@@ -635,9 +639,9 @@ export function VoiceCallModal({
     setRtcState("idle");
     setPermissionNotice("");
     setAudioOutput(initialAudioMode);
-    // For audio calls on Android, defer MODE_IN_COMMUNICATION until after runtime permission check
-    // (handled inside initializeCall) so system permission dialogs never trigger PiP/audio conflict.
-    if (callType === "video") {
+    // For outgoing video calls on Android, activate call mode right away;
+    // for incoming calls, keep normal loudspeaker/ring mode until user taps Accept so ringtone plays loudly!
+    if (callType === "video" && initialPhase === "outgoing") {
       notifyNativeCallActive(true, true);
     }
 
@@ -708,8 +712,12 @@ export function VoiceCallModal({
       }
 
       if (cancelled || !mountedRef.current) return;
-      notifyNativeCallActive(true, callType === "video");
-      notifyNativeAudioOutput(initialAudioMode);
+      // Only switch Android to MODE_IN_COMMUNICATION / earpiece for outgoing calls;
+      // incoming calls stay in loud loudspeaker ring mode until the user taps Accept.
+      if (initialPhase !== "incoming") {
+        notifyNativeCallActive(true, callType === "video");
+        notifyNativeAudioOutput(initialAudioMode);
+      }
       if (!isRealFirebasePeer) return;
 
       if (initialPhase === "outgoing") {
@@ -821,10 +829,11 @@ export function VoiceCallModal({
   }, [cameraOff]);
 
   // Sync Android native audio routing whenever speaker / earpiece / bluetooth mode changes
+  // (never route incoming ringing calls to quiet earpiece before the user taps Accept)
   useEffect(() => {
-    if (!peer) return;
+    if (!peer || phase === "incoming") return;
     notifyNativeAudioOutput(audioOutput);
-  }, [peer, audioOutput]);
+  }, [peer, phase, audioOutput]);
 
   // Ringing timer & 30-second unanswered timeout
   useEffect(() => {
@@ -854,10 +863,15 @@ export function VoiceCallModal({
     return () => window.clearInterval(timer);
   }, [peer, phase]);
 
-  // Play SUR ringtone & vibration ONLY while ringing (incoming or outgoing)
+  // Play loud SUR ringtone + vibration ONLY on receiver (incoming);
+  // play soft classic telephone dial tone ("tuuut... tuuut...") ONLY on caller (outgoing) with NO vibration.
   useEffect(() => {
     if (!peer || phase === "active" || ringElapsed >= CALL_RING_TIMEOUT_SEC) {
       return;
+    }
+    if (phase === "outgoing") {
+      if (!callSoundEnabled) return;
+      return startOutgoingDialTone(callSoundEnabled);
     }
     if (!callSoundEnabled && !vibrationEnabled) return;
     return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
@@ -984,6 +998,10 @@ export function VoiceCallModal({
       });
     }
 
+    // Now that call is accepted, switch Android into communication audio mode & selected earpiece/speaker output
+    notifyNativeCallActive(true, isVideo);
+    notifyNativeAudioOutput(audioOutput);
+
     if (rtcSessionRef.current) {
       try {
         await rtcSessionRef.current.acceptIncomingCall(
@@ -995,7 +1013,7 @@ export function VoiceCallModal({
         }
       }
     }
-  }, [acquireMedia, broadcastSignal, facingMode, isVideo]);
+  }, [acquireMedia, audioOutput, broadcastSignal, facingMode, isVideo]);
 
   const handleFlipCamera = useCallback(async () => {
     if (!isVideo) return;

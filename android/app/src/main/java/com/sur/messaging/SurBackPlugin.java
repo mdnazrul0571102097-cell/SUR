@@ -5,8 +5,12 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.WindowManager;
@@ -32,6 +36,7 @@ import java.util.List;
 public class SurBackPlugin extends Plugin {
     private static volatile boolean callActive = false;
     private static volatile boolean videoCallActive = false;
+    private Ringtone activeRingtone = null;
 
     public static boolean isCallActive() {
         return callActive;
@@ -111,10 +116,72 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
+    private synchronized void stopNativeRingtoneInternal() {
+        if (activeRingtone != null) {
+            try {
+                if (activeRingtone.isPlaying()) {
+                    activeRingtone.stop();
+                }
+            } catch (Throwable ignored) {
+            }
+            activeRingtone = null;
+        }
+    }
+
+    @PluginMethod
+    public void startIncomingRingtone(PluginCall call) {
+        try {
+            stopNativeRingtoneInternal();
+            Context ctx = getContext();
+            if (ctx != null) {
+                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    try {
+                        am.setMode(AudioManager.MODE_NORMAL);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
+                if (ringUri == null) {
+                    ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+                }
+                if (ringUri != null) {
+                    Ringtone ringtone = RingtoneManager.getRingtone(ctx, ringUri);
+                    if (ringtone != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                            ringtone.setAudioAttributes(
+                                new AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                                    .build()
+                            );
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            ringtone.setLooping(true);
+                        }
+                        ringtone.play();
+                        synchronized (this) {
+                            activeRingtone = ringtone;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopIncomingRingtone(PluginCall call) {
+        stopNativeRingtoneInternal();
+        call.resolve();
+    }
+
     @PluginMethod
     public void setCallActive(PluginCall call) {
         final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
         final boolean isVideo = Boolean.TRUE.equals(call.getBoolean("isVideo", false));
+        stopNativeRingtoneInternal();
         callActive = active;
         videoCallActive = active && isVideo;
 

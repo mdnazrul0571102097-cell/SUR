@@ -17,7 +17,11 @@ import {
   subscribeRootBackToast,
   useBackHandler,
 } from "./utils/backNavigation";
-import { playMessageSound, triggerVibration } from "./utils/sound";
+import {
+  installAudioAutoplayUnlock,
+  playMessageSound,
+  triggerVibration,
+} from "./utils/sound";
 import { preloadCustomTones } from "./utils/customToneStore";
 import { preloadCustomWallpaper } from "./utils/customWallpaperStore";
 import { GROUP_PHOTO_CHANGED_EVENT } from "./utils/groupPhotoStore";
@@ -614,9 +618,25 @@ export default function App() {
     window.addEventListener("pagehide", handlePageHide);
     document.addEventListener("visibilitychange", handleVisibilityPresence);
 
+    installAudioAutoplayUnlock();
+
     const disconnect = dbService.connectRealtime(token, {
       onReconnect: () => {
         syncOnReconnect();
+      },
+      onConversationAdded: (peerId) => {
+        if (!peerId || peerId === uid) return;
+        const alreadyKnown = contactsRef.current.some((c) => c.user.id === peerId);
+        if (!alreadyKnown && !peerId.startsWith("grp_")) {
+          void dbService
+            .addContact(token, peerId)
+            .catch(() => {})
+            .finally(() => {
+              void loadContacts(token);
+            });
+        } else {
+          void loadContacts(token);
+        }
       },
       onNewMessage: (msg) => {
         const peerId = msg.isGroup
@@ -636,7 +656,16 @@ export default function App() {
         setContacts((prev) => {
           const found = prev.some((c) => c.user.id === peerId);
           if (!found) {
-            loadContacts(token);
+            if (!msg.isGroup && peerId !== uid) {
+              void dbService
+                .addContact(token, peerId)
+                .catch(() => {})
+                .finally(() => {
+                  void loadContacts(token);
+                });
+            } else {
+              void loadContacts(token);
+            }
             return prev;
           }
           const updated = prev.map((c) => {
@@ -779,6 +808,63 @@ export default function App() {
     });
   }, [sessionUserId, sessionToken, activePeerId]);
 
+  // Real-time subcollection listener for the currently open chat so every message arrives instantly
+  useEffect(() => {
+    if (
+      !sessionUserId ||
+      !sessionToken ||
+      sessionToken.startsWith("local_tok_") ||
+      !activePeerId
+    ) {
+      return;
+    }
+    const token = sessionToken;
+    const peerId = activePeerId;
+
+    return dbService.subscribeToPeerMessages(token, peerId, (liveMsgs) => {
+      setMessagesByPeer((prev) => {
+        const existing = prev[peerId] || [];
+        const pendingForPeer = existing.filter((m) => m.pendingSync);
+        return { ...prev, [peerId]: [...liveMsgs, ...pendingForPeer] };
+      });
+      const latest = liveMsgs[liveMsgs.length - 1];
+      if (latest) {
+        setContacts((prev) =>
+          prev.map((c) =>
+            c.user.id === peerId
+              ? {
+                  ...c,
+                  lastMessage: {
+                    id: latest.id,
+                    senderId: latest.senderId,
+                    receiverId: latest.receiverId,
+                    senderName: latest.senderName,
+                    isGroup: latest.isGroup,
+                    type: latest.type,
+                    text: latest.text,
+                    durationSec: latest.durationSec,
+                    callType: latest.callType,
+                    fileName: latest.fileName,
+                    status: latest.status,
+                    createdAt: latest.createdAt,
+                    isPrivate: latest.isPrivate,
+                  },
+                  unreadCount: 0,
+                }
+              : c
+          )
+        );
+        if (
+          latest.senderId !== sessionUserId &&
+          latest.status !== "seen" &&
+          prefsRef.current?.readReceiptsEnabled !== false
+        ) {
+          dbService.markSeen(token, peerId).catch(() => {});
+        }
+      }
+    });
+  }, [sessionUserId, sessionToken, activePeerId]);
+
   // Real-time Firestore listener for cross-device 1-to-1 incoming Audio/Video calls
   useEffect(() => {
     if (!sessionUserId || !sessionToken || sessionToken.startsWith("local_tok_")) {
@@ -821,13 +907,41 @@ export default function App() {
           return;
         }
 
+        // Automatically add caller to this phone's contact list so both phones stay connected
+        if (
+          incoming.caller.id &&
+          incoming.caller.id !== sessionUserId &&
+          !contactsRef.current.some((c) => c.user.id === incoming.caller.id)
+        ) {
+          setContacts((prev) => {
+            if (prev.some((c) => c.user.id === incoming.caller.id)) return prev;
+            const added: ContactItem = {
+              user: incoming.caller,
+              isGroup: false,
+              lastMessage: null,
+              unreadCount: 0,
+            };
+            const next = [added, ...prev];
+            writeCachedContacts(sessionUserId, next);
+            return next;
+          });
+          void dbService
+            .addContact(sessionToken, incoming.caller.id)
+            .catch(() => {})
+            .finally(() => {
+              void loadContacts(sessionToken);
+            });
+        }
+
         activeCallIdRef.current = incoming.callId;
-        setCallState({
+        const nextCallState = {
           peer: incoming.caller,
           callType: incoming.callType,
-          direction: "incoming",
+          direction: "incoming" as const,
           callId: incoming.callId,
-        });
+        };
+        callStateRef.current = nextCallState;
+        setCallState(nextCallState);
       },
       (callerId) => contactsRef.current.find((c) => c.user.id === callerId)?.user
     );
@@ -835,7 +949,7 @@ export default function App() {
     return () => {
       unsubscribeCalls();
     };
-  }, [sessionUserId, sessionToken]);
+  }, [sessionUserId, sessionToken, loadContacts]);
 
   // Real-time Active Devices & Remote Logout enforcement (immediately drops revoked devices to Login screen)
   useEffect(() => {
@@ -1496,6 +1610,7 @@ export default function App() {
             onClose={async (endedAsMissed) => {
               const currentCall = callState;
               activeCallIdRef.current = null;
+              callStateRef.current = null;
               setCallState(null);
               if (endedAsMissed && currentCall && !currentCall.peer.id.startsWith("grp_")) {
                 try {

@@ -249,6 +249,72 @@ function createWarmOutputBus(ctx: AudioContext): AudioNode {
 }
 
 const activeSoundStoppers = new Set<() => void>();
+let sharedAudioCtx: AudioContext | null = null;
+let audioUnlockInstalled = false;
+
+function getSharedAudioContext(): AudioContext | null {
+  const AudioCtx = getAudioContextConstructor();
+  if (!AudioCtx) return null;
+  if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+    try {
+      sharedAudioCtx = new AudioCtx();
+    } catch {
+      return null;
+    }
+  }
+  if (sharedAudioCtx.state === "suspended") {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+  return sharedAudioCtx;
+}
+
+/**
+ * Unlocks Web Audio on the first user touch/click anywhere in the app so incoming
+ * call ringtones & message alerts play reliably without browser autoplay blocks.
+ */
+export function installAudioAutoplayUnlock(): void {
+  if (audioUnlockInstalled || typeof window === "undefined") return;
+  audioUnlockInstalled = true;
+
+  const unlock = () => {
+    const ctx = getSharedAudioContext();
+    if (ctx && ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    if (ctx && ctx.state === "running") {
+      window.removeEventListener("pointerdown", unlock, true);
+      window.removeEventListener("touchstart", unlock, true);
+      window.removeEventListener("keydown", unlock, true);
+    }
+  };
+
+  window.addEventListener("pointerdown", unlock, true);
+  window.addEventListener("touchstart", unlock, true);
+  window.addEventListener("keydown", unlock, true);
+}
+
+function getNativeRingtonePlugin(): {
+  startIncomingRingtone?: () => Promise<void> | void;
+  stopIncomingRingtone?: () => Promise<void> | void;
+} | null {
+  try {
+    const cap = (
+      window as unknown as {
+        Capacitor?: {
+          Plugins?: {
+            SurBack?: {
+              startIncomingRingtone?: () => Promise<void> | void;
+              stopIncomingRingtone?: () => Promise<void> | void;
+            };
+          };
+        };
+      }
+    ).Capacitor;
+    return cap?.Plugins?.SurBack ?? null;
+  } catch {
+    return null;
+  }
+}
 
 function registerSoundStopper(stop: () => void): () => void {
   let released = false;
@@ -271,6 +337,11 @@ export function stopAllAppSounds(): void {
     stop();
   }
   activeSoundStoppers.clear();
+  try {
+    void getNativeRingtonePlugin()?.stopIncomingRingtone?.();
+  } catch {
+    // Ignore native ringtone stop errors
+  }
   try {
     if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
       navigator.vibrate(0);
@@ -304,19 +375,18 @@ function playSynthSteps(
   steps: ToneStep[],
   onEnded?: () => void
 ): () => void {
-  const AudioCtx = getAudioContextConstructor();
-  if (!AudioCtx) {
+  const ctx = getSharedAudioContext();
+  if (!ctx) {
     onEnded?.();
     return () => {};
   }
 
   let stopped = false;
-  let ctx: AudioContext | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
   let unregister: () => void = () => {};
+  const activeOscs: OscillatorNode[] = [];
 
   try {
-    ctx = new AudioCtx();
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
     }
@@ -344,13 +414,10 @@ function playSynthSteps(
       gain.connect(output);
       osc.start(t0);
       osc.stop(t1 + 0.02);
+      activeOscs.push(osc);
     }
 
     closeTimer = setTimeout(() => {
-      if (!stopped && ctx && ctx.state !== "closed") {
-        ctx.close().catch(() => {});
-        ctx = null;
-      }
       unregister();
       if (!stopped) onEnded?.();
     }, Math.ceil((maxEnd + 0.18) * 1000));
@@ -361,12 +428,15 @@ function playSynthSteps(
   const stop = () => {
     stopped = true;
     if (closeTimer) clearTimeout(closeTimer);
-    if (ctx) {
-      if (ctx.state !== "closed") {
-        ctx.close().catch(() => {});
+    for (const osc of activeOscs) {
+      try {
+        osc.stop();
+        osc.disconnect();
+      } catch {
+        // Ignore already-stopped oscillators
       }
-      ctx = null;
     }
+    activeOscs.length = 0;
   };
   unregister = registerSoundStopper(stop);
   return unregister;
@@ -574,9 +644,45 @@ export function playRingtonePreview(
 }
 
 /**
- * Plays international ringing cadence with gentle breathing pauses between rings:
- * - Clean SUR call ringtones (~4.3s-4.5s MP3 + ~1.7s pause = ~6s cycle)
- * Caller stops cleanly at CALL_RING_TIMEOUT_SEC (30 seconds).
+ * Plays a soft, classic outgoing telephone dial/ringback tone ("tuuut... tuuut...")
+ * ONLY on the caller's device while waiting for the receiver to answer (never plays the musical ringtone
+ * and never vibrates the caller's phone).
+ */
+export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
+  if (!callSoundEnabled) return () => {};
+  let stopCurrent = () => {};
+  let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+  let active = true;
+
+  const dialPulse: ToneStep[] = [
+    { freq: 440, startSec: 0.0, durationSec: 1.35, type: "sine", gain: 0.085 },
+    { freq: 480, startSec: 0.0, durationSec: 1.35, type: "sine", gain: 0.075 },
+  ];
+
+  const playCycle = () => {
+    if (!active) return;
+    stopCurrent();
+    stopCurrent = playSynthSteps(dialPulse, () => {
+      if (!active) return;
+      pauseTimer = setTimeout(() => {
+        playCycle();
+      }, 2400);
+    });
+  };
+
+  playCycle();
+
+  return registerSoundStopper(() => {
+    active = false;
+    if (pauseTimer) clearTimeout(pauseTimer);
+    stopCurrent();
+  });
+}
+
+/**
+ * Plays the receiver's chosen SUR incoming call ringtone + vibration loudly on the
+ * callee's device while an incoming call is ringing.
+ * Caller stops cleanly at CALL_RING_TIMEOUT_SEC (30 seconds) or immediately upon accept/decline.
  */
 export function startCallRingback(
   ringtoneId: CallRingtoneId,
@@ -586,6 +692,7 @@ export function startCallRingback(
   let stopCurrent = () => {};
   let pauseTimer: ReturnType<typeof setTimeout> | null = null;
   let active = true;
+  let usedNativeBackup = false;
 
   const pauseBetweenRingsMs = 1700;
 
@@ -599,7 +706,7 @@ export function startCallRingback(
   const playCycle = () => {
     if (!active) return;
     if (vibrationEnabled) {
-      triggerVibration(true, [110, 140, 110]);
+      triggerVibration(true, [240, 180, 240, 180, 240]);
     }
     if (callSoundEnabled) {
       stopCurrent();
@@ -613,11 +720,38 @@ export function startCallRingback(
     }
   };
 
-  playCycle();
+  // If HTMLAudio fails due to WebView autoplay block on older Android devices, fall back to native Android ringtone
+  if (callSoundEnabled) {
+    const ctx = getSharedAudioContext();
+    const nativePlugin = getNativeRingtonePlugin();
+    if (nativePlugin?.startIncomingRingtone && (!ctx || ctx.state === "suspended")) {
+      usedNativeBackup = true;
+      void nativePlugin.startIncomingRingtone();
+      if (vibrationEnabled) {
+        const vibTick = () => {
+          if (!active) return;
+          triggerVibration(true, [240, 180, 240]);
+          pauseTimer = setTimeout(vibTick, 2400);
+        };
+        vibTick();
+      }
+    } else {
+      playCycle();
+    }
+  } else {
+    playCycle();
+  }
 
   return registerSoundStopper(() => {
     active = false;
     if (pauseTimer) clearTimeout(pauseTimer);
     stopCurrent();
+    if (usedNativeBackup) {
+      try {
+        void getNativeRingtonePlugin()?.stopIncomingRingtone?.();
+      } catch {
+        // Ignore
+      }
+    }
   });
 }

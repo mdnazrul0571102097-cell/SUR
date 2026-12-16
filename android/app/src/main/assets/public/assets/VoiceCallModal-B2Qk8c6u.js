@@ -1,7 +1,7 @@
-import { B as useBackHandler, Et as Phone, Gt as createLucideIcon, H as require_jsx_runtime, Kt as require_react, Ot as Mic, R as Avatar, X as firebaseAuth, _ as buildAdaptiveVideoConstraints, _t as X, b as subscribeNetworkQuality, ft as TRANSLATIONS, h as SurWebRtcCallSession, tt as startCallRingback, v as buildCallAudioConstraints, vt as Video } from "./index-ByMVjIyD.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-BqOUF8SZ.js";
-import { t as Sparkles } from "./sparkles-DpbMphAo.js";
-import { t as Volume2 } from "./volume-2-C2ETKx37.js";
+import { B as useBackHandler, Dt as Phone, H as require_jsx_runtime, Kt as createLucideIcon, R as Avatar, X as firebaseAuth, _ as buildAdaptiveVideoConstraints, b as subscribeNetworkQuality, h as SurWebRtcCallSession, kt as Mic, nt as startOutgoingDialTone, pt as TRANSLATIONS, qt as require_react, tt as startCallRingback, v as buildCallAudioConstraints, vt as X, yt as Video } from "./index-BcJ8s1P5.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-CIpJrrKw.js";
+import { t as Sparkles } from "./sparkles-DcqFAPS7.js";
+import { t as Volume2 } from "./volume-2-BWTsTUG3.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -594,7 +594,7 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 		setRtcState("idle");
 		setPermissionNotice("");
 		setAudioOutput(initialAudioMode);
-		if (callType === "video") notifyNativeCallActive(true, true);
+		if (callType === "video" && initialPhase === "outgoing") notifyNativeCallActive(true, true);
 		const isRealFirebasePeer = !DEMO_AUTO_ANSWER_IDS.has(peer.id) && !peer.id.startsWith("grp_") && Boolean(firebaseAuth.currentUser);
 		const handleIncomingRemoteStream = (remoteStream) => {
 			if (cancelled || !mountedRef.current) return;
@@ -643,8 +643,10 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 				wantAudio: initialPhase !== "incoming"
 			});
 			if (cancelled || !mountedRef.current) return;
-			notifyNativeCallActive(true, callType === "video");
-			notifyNativeAudioOutput(initialAudioMode);
+			if (initialPhase !== "incoming") {
+				notifyNativeCallActive(true, callType === "video");
+				notifyNativeAudioOutput(initialAudioMode);
+			}
 			if (!isRealFirebasePeer) return;
 			if (initialPhase === "outgoing") {
 				const offerStream = acquiredStream || new MediaStream();
@@ -735,9 +737,13 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 		});
 	}, [cameraOff]);
 	(0, import_react.useEffect)(() => {
-		if (!peer) return;
+		if (!peer || phase === "incoming") return;
 		notifyNativeAudioOutput(audioOutput);
-	}, [peer, audioOutput]);
+	}, [
+		peer,
+		phase,
+		audioOutput
+	]);
 	(0, import_react.useEffect)(() => {
 		if (!peer || phase === "active") return;
 		const timer = window.setInterval(() => {
@@ -762,6 +768,10 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 	}, [peer, phase]);
 	(0, import_react.useEffect)(() => {
 		if (!peer || phase === "active" || ringElapsed >= 30) return;
+		if (phase === "outgoing") {
+			if (!callSoundEnabled) return;
+			return startOutgoingDialTone(callSoundEnabled);
+		}
 		if (!callSoundEnabled && !vibrationEnabled) return;
 		return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
 	}, [
@@ -872,6 +882,8 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 			facing: facingMode,
 			wantAudio: true
 		});
+		notifyNativeCallActive(true, isVideo);
+		notifyNativeAudioOutput(audioOutput);
 		if (rtcSessionRef.current) try {
 			await rtcSessionRef.current.acceptIncomingCall(stream || new MediaStream());
 		} catch {
@@ -879,6 +891,7 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 		}
 	}, [
 		acquireMedia,
+		audioOutput,
 		broadcastSignal,
 		facingMode,
 		isVideo

@@ -79,10 +79,12 @@ export interface IceCandidatePayload {
 }
 
 /**
- * Stale ringing calls older than 45s are ignored (beyond the 30s ring timeout)
- * so offline/crashed callers never ghost-ring a phone later.
+ * On initial snapshot (app open), ignore calls older than 3 minutes so crashed old calls
+ * don't ghost-ring, while tolerating normal clock skew between two Android phones.
+ * Live real-time call additions after initial snapshot are NEVER rejected by local clock skew.
  */
-const MAX_INCOMING_CALL_AGE_MS = 45_000;
+const MAX_INITIAL_INCOMING_CALL_AGE_MS = 180_000;
+const STALE_CLEANUP_AGE_MS = 5 * 60_000;
 
 /**
  * Free public STUN servers for Peer-to-Peer WebRTC NAT traversal (zero paid minutes).
@@ -98,6 +100,7 @@ export function buildRtcConfiguration(): RTCConfiguration {
         "stun:stun3.l.google.com:19302",
         "stun:stun4.l.google.com:19302",
         "stun:global.stun.twilio.com:3478",
+        "stun:stun.cloudflare.com:3478",
       ],
     },
   ];
@@ -241,7 +244,9 @@ export async function endCallSignal(
 
 /**
  * Subscribes to live incoming calls addressed to `currentUserId` via Firestore.
- * Automatically ignores stale (>45s) or already-seen call IDs.
+ * Uses a single-field `calleeId` query (zero composite index needed) and sorts newest-first
+ * so lingering old call docs can NEVER starve new incoming calls, and live incoming calls
+ * are never dropped due to clock differences between two phones.
  */
 export function subscribeToIncomingCalls(
   currentUserId: string,
@@ -254,68 +259,142 @@ export function subscribeToIncomingCalls(
   const q = query(
     collection(firebaseDb, "calls"),
     where("calleeId", "==", currentUserId),
-    where("status", "==", "ringing"),
-    limit(5)
+    limit(50)
   );
 
   let disposed = false;
   let activeUnsub: Unsubscribe | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let retryDelayMs = 3000;
+  let retryDelayMs = 2000;
+  let initialSnapshotHandled = false;
+
+  const processRingingCandidates = (
+    docs: Array<{ id: string; data: Partial<CallSignalDoc>; isLiveAddition: boolean }>
+  ) => {
+    const now = Date.now();
+    // Process newest calls first so the latest ring always wins
+    const sorted = [...docs].sort((a, b) => {
+      const ta = typeof a.data.createdAt === "number" ? a.data.createdAt : 0;
+      const tb = typeof b.data.createdAt === "number" ? b.data.createdAt : 0;
+      return tb - ta;
+    });
+
+    let dispatchedOne = false;
+    for (const item of sorted) {
+      const data = item.data;
+      const callId = data.id || item.id;
+      if (!callId) continue;
+
+      const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
+      const updatedAt = typeof data.updatedAt === "number" ? data.updatedAt : createdAt;
+
+      // Background-clean ancient completed/stale call docs (> 5 min old) so limit(50) stays clean forever
+      if (data.status !== "ringing") {
+        if (now - updatedAt > STALE_CLEANUP_AGE_MS) {
+          void cleanupCallDocument(callId);
+        }
+        continue;
+      }
+
+      if (handledCallIds.has(callId)) continue;
+      if (!data.callerId || data.callerId === currentUserId) continue;
+
+      // Only apply age cutoff on initial snapshot (and with a generous 3-min window for clock skew).
+      // Any live doc added in real time AFTER initial snapshot is accepted immediately!
+      if (!item.isLiveAddition && now - createdAt > MAX_INITIAL_INCOMING_CALL_AGE_MS) {
+        handledCallIds.add(callId);
+        void endCallSignal(callId, "missed", true);
+        continue;
+      }
+
+      if (dispatchedOne) {
+        // Older duplicate ringing doc from an earlier retry: mark missed and clean up
+        handledCallIds.add(callId);
+        void endCallSignal(callId, "missed", true);
+        continue;
+      }
+
+      handledCallIds.add(callId);
+      dispatchedOne = true;
+
+      const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
+      const caller: User = knownPeer
+        ? {
+            ...knownPeer,
+            name: knownPeer.name || data.callerName || "SUR User",
+            avatar: knownPeer.avatar || data.callerAvatar || "",
+            phone: knownPeer.phone || data.callerPhone || "",
+          }
+        : {
+            id: data.callerId,
+            name: data.callerName || "SUR User",
+            phone: data.callerPhone || "",
+            countryCode: "",
+            avatar: data.callerAvatar || "",
+            status: "Available on SUR",
+            preferredLanguage: "en",
+            online: true,
+            createdAt,
+            lastSeenAt: now,
+          };
+
+      onIncomingCall({
+        callId,
+        callType: data.callType === "video" ? "video" : "audio",
+        caller,
+        createdAt,
+      });
+    }
+  };
 
   const attach = () => {
     if (disposed || !firebaseAuth.currentUser) return;
-    activeUnsub?.();
+    if (activeUnsub) {
+      try {
+        activeUnsub();
+      } catch {
+        // ignore
+      }
+      activeUnsub = null;
+    }
+    initialSnapshotHandled = false;
+
     activeUnsub = onSnapshot(
       q,
       (snapshot) => {
-        retryDelayMs = 3000;
-        const now = Date.now();
-        for (const change of snapshot.docChanges()) {
-          if (change.type !== "added" && change.type !== "modified") continue;
-          const data = change.doc.data() as Partial<CallSignalDoc>;
-          const callId = data.id || change.doc.id;
-          if (!callId || handledCallIds.has(callId)) continue;
-          if (data.status !== "ringing") continue;
-          if (!data.callerId || data.callerId === currentUserId) continue;
+        if (disposed || !firebaseAuth.currentUser) return;
+        retryDelayMs = 2000;
 
-          const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
-          if (now - createdAt > MAX_INCOMING_CALL_AGE_MS) {
-            // Stale ringing call from an earlier crashed session
-            handledCallIds.add(callId);
-            void endCallSignal(callId, "missed", true);
-            continue;
+        const isInitial = !initialSnapshotHandled;
+        initialSnapshotHandled = true;
+
+        const candidates: Array<{
+          id: string;
+          data: Partial<CallSignalDoc>;
+          isLiveAddition: boolean;
+        }> = [];
+
+        if (isInitial) {
+          for (const d of snapshot.docs) {
+            candidates.push({
+              id: d.id,
+              data: d.data() as Partial<CallSignalDoc>,
+              isLiveAddition: false,
+            });
           }
+        } else {
+          for (const change of snapshot.docChanges()) {
+            if (change.type !== "added" && change.type !== "modified") continue;
+            candidates.push({
+              id: change.doc.id,
+              data: change.doc.data() as Partial<CallSignalDoc>,
+              isLiveAddition: change.type === "added",
+            });
+          }
+        }
 
-          handledCallIds.add(callId);
-
-          const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
-          const caller: User = knownPeer
-            ? {
-                ...knownPeer,
-                name: knownPeer.name || data.callerName || "SUR User",
-                avatar: knownPeer.avatar || data.callerAvatar || "",
-                phone: knownPeer.phone || data.callerPhone || "",
-              }
-            : {
-                id: data.callerId,
-                name: data.callerName || "SUR User",
-                phone: data.callerPhone || "",
-                countryCode: "",
-                avatar: data.callerAvatar || "",
-                status: "Available on SUR",
-                preferredLanguage: "en",
-                online: true,
-                createdAt,
-                lastSeenAt: now,
-              };
-
-          onIncomingCall({
-            callId,
-            callType: data.callType === "video" ? "video" : "audio",
-            caller,
-            createdAt,
-          });
+        if (candidates.length > 0) {
+          processRingingCandidates(candidates);
         }
       },
       (err) => {
@@ -323,7 +402,7 @@ export function subscribeToIncomingCalls(
         if (disposed || !firebaseAuth.currentUser) return;
         if (retryTimer) clearTimeout(retryTimer);
         const delay = retryDelayMs;
-        retryDelayMs = Math.min(15_000, retryDelayMs * 2);
+        retryDelayMs = Math.min(12_000, retryDelayMs * 2);
         retryTimer = setTimeout(() => {
           retryTimer = null;
           if (!disposed) attach();
@@ -334,13 +413,44 @@ export function subscribeToIncomingCalls(
 
   attach();
 
+  const checkPendingCallsOnResume = () => {
+    if (disposed || !firebaseAuth.currentUser || isBrowserOffline()) return;
+    void getDocs(q)
+      .then((snap) => {
+        if (disposed) return;
+        const candidates = snap.docs.map((d) => ({
+          id: d.id,
+          data: d.data() as Partial<CallSignalDoc>,
+          isLiveAddition: false,
+        }));
+        if (candidates.length > 0) {
+          processRingingCandidates(candidates);
+        }
+      })
+      .catch(() => {
+        // Re-attach listener if fetch errored on fresh network transition
+        if (!disposed) attach();
+      });
+  };
+
   const handleOnline = () => {
-    if (!disposed && !activeUnsub) {
+    if (!disposed) {
+      retryDelayMs = 2000;
       attach();
     }
   };
+
+  const handleVisibility = () => {
+    if (!disposed && document.visibilityState === "visible") {
+      checkPendingCallsOnResume();
+    }
+  };
+
   if (typeof window !== "undefined") {
     window.addEventListener("online", handleOnline);
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", handleVisibility);
   }
 
   return () => {
@@ -348,6 +458,9 @@ export function subscribeToIncomingCalls(
     if (retryTimer) clearTimeout(retryTimer);
     if (typeof window !== "undefined") {
       window.removeEventListener("online", handleOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", handleVisibility);
     }
     activeUnsub?.();
     activeUnsub = null;
@@ -623,6 +736,21 @@ export class SurWebRtcCallSession {
       this.callbacks.onConnectionStateChange?.("failed");
       throw new Error("No internet connection. Please connect and try calling again.");
     }
+
+    // Best-effort cleanup of any lingering old outgoing calls from this caller so callee's queue stays fresh
+    void getDocs(
+      query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          if (d.id === this.callId) continue;
+          const prev = d.data() as Partial<CallSignalDoc>;
+          if (prev.status === "ringing" || now - (prev.updatedAt || 0) > STALE_CLEANUP_AGE_MS) {
+            void cleanupCallDocument(d.id);
+          }
+        }
+      })
+      .catch(() => {});
 
     const callRef = doc(firebaseDb, "calls", this.callId);
     await withNetworkTimeout(setDoc(callRef, callDoc), 15_000, "Call setup");

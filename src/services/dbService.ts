@@ -357,6 +357,7 @@ export interface RealtimeHandlers {
     online: boolean;
     lastSeenAt: number;
   }) => void;
+  onConversationAdded?: (peerId: string) => void;
   onReconnect?: () => void;
 }
 
@@ -722,6 +723,15 @@ class SurDatabaseService {
       } catch {
         // Non-fatal preference cleanup
       }
+      // Create shared 1-to-1 conversation doc so the other phone immediately discovers this connection
+      // via its live conversations listener (e.g. instant two-way connect on QR scan).
+      if (targetSnap.exists() && !contactUserId.startsWith("grp_")) {
+        await ensureConversationDoc(
+          getConversationId(uid, contactUserId),
+          uid,
+          contactUserId
+        ).catch(() => {});
+      }
       const target = targetSnap.exists()
         ? (targetSnap.data() as User)
         : demoTarget!;
@@ -741,6 +751,7 @@ class SurDatabaseService {
       return;
     }
     const uid = requireFirebaseUid();
+    knownConversationIds.delete(getConversationId(uid, targetUserId));
     try {
       await deleteDoc(doc(firebaseDb, "users", uid, "contacts", targetUserId));
     } catch {
@@ -2098,14 +2109,28 @@ class SurDatabaseService {
         ...firestoreFields,
       };
 
-      await withNetworkTimeout(
-        setDoc(
-          doc(firebaseDb, "conversations", convId, "messages", msgId),
-          docData
-        ),
-        15_000,
-        "Message delivery"
-      );
+      const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
+      try {
+        await withNetworkTimeout(setDoc(msgRef, docData), 15_000, "Message delivery");
+      } catch (writeErr) {
+        // If the conversation doc was deleted by the peer while cached locally in knownConversationIds,
+        // recreate the conversation doc once and retry sending the message.
+        const errCode =
+          typeof writeErr === "object" && writeErr !== null && "code" in writeErr
+            ? String((writeErr as { code?: unknown }).code || "")
+            : "";
+        if (errCode === "permission-denied") {
+          knownConversationIds.delete(convId);
+          await withNetworkTimeout(
+            ensureConversationDoc(convId, uid, receiverId),
+            12_000,
+            "Conversation sync"
+          );
+          await withNetworkTimeout(setDoc(msgRef, docData), 15_000, "Message delivery");
+        } else {
+          throw writeErr;
+        }
+      }
       messageConvIndex.set(msgId, convId);
 
       const messageObj: Message = {
@@ -2844,6 +2869,86 @@ class SurDatabaseService {
     };
   }
 
+  /**
+   * Real-time message listener for the currently open chat room so back-to-back messages
+   * arrive instantaneously without waiting for conversation summary coalescing.
+   */
+  subscribeToPeerMessages(
+    token: string,
+    peerId: string,
+    onMessages: (messages: Message[]) => void
+  ): () => void {
+    if (token.startsWith("local_tok_") || !peerId) {
+      return () => {};
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return () => {};
+    if (getDemoUserById(peerId)) return () => {};
+
+    const convId = getConversationId(uid, peerId);
+    let disposed = false;
+    let unsub: (() => void) | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const attach = () => {
+      if (disposed || !firebaseAuth.currentUser) return;
+      if (unsub) {
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+        unsub = null;
+      }
+
+      const q = query(
+        collection(firebaseDb, "conversations", convId, "messages"),
+        orderBy("createdAt", "desc"),
+        limit(100)
+      );
+
+      unsub = onSnapshot(
+        q,
+        async (snapshot) => {
+          if (disposed || !firebaseAuth.currentUser) return;
+          knownConversationIds.add(convId);
+          const records = snapshot.docs
+            .map((d) => d.data() as FirestoreMessageRecord)
+            .reverse();
+          const hydrated = await Promise.all(records.map((r) => hydrateMessage(r)));
+          if (!disposed) {
+            onMessages(hydrated);
+          }
+        },
+        () => {
+          // Conversation doc may not exist yet; retry gently once it is created
+          if (disposed || !firebaseAuth.currentUser) return;
+          if (retryTimer) clearTimeout(retryTimer);
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (!disposed && knownConversationIds.has(convId)) {
+              attach();
+            }
+          }, 4000);
+        }
+      );
+    };
+
+    attach();
+
+    return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (unsub) {
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }
+
   connectRealtime(token: string, handlers: RealtimeHandlers): () => void {
     if (token.startsWith("local_tok_")) {
       return () => {};
@@ -2852,6 +2957,7 @@ class SurDatabaseService {
     if (!uid) return () => {};
 
     const knownLastMessageByConv = new Map<string, string>();
+    const knownConvIds = new Set<string>();
     let initialLoad = true;
     let disconnected = false;
     let wasFromCache = false;
@@ -2871,6 +2977,26 @@ class SurDatabaseService {
         retryTimer = null;
       }
     };
+
+    const buildFallbackMessageFromSummary = (
+      conv: ConversationDoc,
+      lm: NonNullable<ConversationDoc["lastMessage"]>
+    ): Message => ({
+      id: lm.id,
+      conversationId: conv.id,
+      senderId: lm.senderId,
+      receiverId: lm.receiverId,
+      senderName: lm.senderName,
+      isGroup: lm.isGroup ?? conv.isGroup,
+      type: lm.type,
+      text: lm.text || "",
+      durationSec: lm.durationSec,
+      callType: lm.callType,
+      fileName: lm.fileName,
+      isPrivate: lm.isPrivate,
+      status: lm.status,
+      createdAt: lm.createdAt,
+    });
 
     const attach = () => {
       if (disconnected || !firebaseAuth.currentUser) return;
@@ -2899,6 +3025,8 @@ class SurDatabaseService {
           if (initialLoad) {
             for (const d of snapshot.docs) {
               const conv = d.data() as ConversationDoc;
+              knownConvIds.add(conv.id);
+              knownConversationIds.add(conv.id);
               if (conv.lastMessage?.id) {
                 knownLastMessageByConv.set(
                   conv.id,
@@ -2913,6 +3041,22 @@ class SurDatabaseService {
           for (const change of snapshot.docChanges()) {
             if (disconnected || !firebaseAuth.currentUser) return;
             const conv = change.doc.data() as ConversationDoc;
+            const convId: string = conv.id || change.doc.id;
+            knownConversationIds.add(convId);
+            const peerId: string = conv.isGroup
+              ? convId
+              : (Array.isArray(conv.participantIds)
+                  ? conv.participantIds.find((p: string) => p !== uid)
+                  : undefined) || convId;
+
+            const isNewlyDiscoveredConv = !knownConvIds.has(convId);
+            if (isNewlyDiscoveredConv) {
+              knownConvIds.add(convId);
+              if (peerId && peerId !== uid) {
+                handlers.onConversationAdded?.(peerId);
+              }
+            }
+
             const lm = conv.lastMessage;
             if (!lm) continue;
 
@@ -2923,6 +3067,7 @@ class SurDatabaseService {
 
             const prevId = prevKey?.split(":")[0];
             if (prevId !== lm.id) {
+              let delivered = false;
               try {
                 const msgSnap = await withNetworkTimeout(
                   getDoc(
@@ -2936,14 +3081,15 @@ class SurDatabaseService {
                     msgSnap.data() as FirestoreMessageRecord
                   );
                   handlers.onNewMessage?.(hydrated);
+                  delivered = true;
                 }
               } catch {
-                // Keep listener alive on slow/offline fetch; next reconnect reloads chat
+                // Fall back to conversation lastMessage summary below so incoming messages are never dropped
+              }
+              if (!delivered && !disconnected) {
+                handlers.onNewMessage?.(buildFallbackMessageFromSummary(conv, lm));
               }
             } else {
-              const peerId = conv.isGroup
-                ? conv.id
-                : conv.participantIds.find((p) => p !== uid) || conv.id;
               handlers.onStatusUpdate?.({
                 messageIds: [lm.id],
                 status: lm.status,
@@ -2982,8 +3128,17 @@ class SurDatabaseService {
       }
     };
 
+    const handleVisibility = () => {
+      if (!disconnected && document.visibilityState === "visible") {
+        handlers.onReconnect?.();
+      }
+    };
+
     if (typeof window !== "undefined") {
       window.addEventListener("online", handleOnline);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibility);
     }
     attach();
 
@@ -2992,6 +3147,9 @@ class SurDatabaseService {
       clearRetry();
       if (typeof window !== "undefined") {
         window.removeEventListener("online", handleOnline);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibility);
       }
       if (activeUnsub) {
         try {

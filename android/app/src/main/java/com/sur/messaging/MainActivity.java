@@ -23,6 +23,11 @@ public class MainActivity extends BridgeActivity {
         getWindow().setNavigationBarColor(SUR_BLUE);
         if (getBridge() != null && getBridge().getWebView() != null) {
             getBridge().getWebView().setBackgroundColor(SUR_BLUE);
+            try {
+                getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
+            } catch (Throwable ignored) {
+                // Keep default if WebView settings are restricted
+            }
         }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
