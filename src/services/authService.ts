@@ -137,6 +137,136 @@ function inferCountryCode(e164: string): string {
   return match?.dialCode || e164.slice(0, 4);
 }
 
+const ALLOWED_PROFILE_LANGUAGES = new Set<LanguageCode>([
+  "en",
+  "bn",
+  "ar",
+  "ur",
+  "hi",
+  "es",
+]);
+
+function normalizeProfileLanguage(lang?: string): LanguageCode {
+  if (lang && ALLOWED_PROFILE_LANGUAGES.has(lang as LanguageCode)) {
+    return lang as LanguageCode;
+  }
+  return "en";
+}
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function buildSanitizedProfileDoc(
+  uid: string,
+  base: Partial<User> | null | undefined,
+  overrides: {
+    name?: string;
+    phone?: string;
+    countryCode?: string;
+    avatar?: string;
+    status?: string;
+    preferredLanguage?: LanguageCode;
+    online?: boolean;
+    lastSeenAt: number;
+  },
+  fallbackNow: number
+) {
+  const rawName = (overrides.name ?? base?.name ?? "SUR User").trim();
+  const rawPhone = (overrides.phone ?? base?.phone ?? "").trim();
+  const rawCode = (
+    overrides.countryCode ??
+    base?.countryCode ??
+    (rawPhone ? inferCountryCode(rawPhone) : "+1")
+  ).trim();
+  const rawAvatar = overrides.avatar ?? base?.avatar ?? "";
+  const rawStatus = (
+    overrides.status ??
+    base?.status ??
+    "Available on SUR"
+  ).trim();
+  const rawLang = overrides.preferredLanguage ?? base?.preferredLanguage ?? "en";
+
+  return {
+    id: uid,
+    name: (rawName || "SUR User").slice(0, 60),
+    phone: (rawPhone.length >= 4 ? rawPhone : "+0000").slice(0, 20),
+    countryCode: (rawCode.length >= 2 ? rawCode : "+1").slice(0, 6),
+    avatar:
+      typeof rawAvatar === "string" && rawAvatar.length <= 160000
+        ? rawAvatar
+        : "",
+    status: (rawStatus || "Available on SUR").slice(0, 120),
+    preferredLanguage: normalizeProfileLanguage(rawLang),
+    online:
+      typeof overrides.online === "boolean"
+        ? overrides.online
+        : typeof base?.online === "boolean"
+        ? base.online
+        : true,
+    createdAt:
+      typeof base?.createdAt === "number" && Number.isFinite(base.createdAt)
+        ? base.createdAt
+        : fallbackNow,
+    lastSeenAt: overrides.lastSeenAt,
+  };
+}
+
+async function writePrivateSettingsSafe(
+  uid: string,
+  preferences: UserPreferences,
+  updatedAt: number,
+  options?: { merge?: boolean; twoStepPin?: string }
+): Promise<void> {
+  const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+  const cleanPayload: Record<string, unknown> = {
+    preferences: stripUndefinedDeep(preferences),
+    updatedAt,
+  };
+  if (typeof options?.twoStepPin === "string") {
+    cleanPayload.twoStepPin = options.twoStepPin.slice(0, 12);
+  }
+
+  if (options?.merge) {
+    try {
+      await setDoc(settingsRef, cleanPayload, { merge: true });
+      return;
+    } catch {
+      // Fallback: legacy private/settings doc may contain disallowed top-level keys -> sanitized overwrite
+      if (typeof options?.twoStepPin !== "string") {
+        try {
+          const existingSnap = await getDoc(settingsRef);
+          const existingPin = existingSnap.exists()
+            ? (existingSnap.data() as { twoStepPin?: unknown })?.twoStepPin
+            : undefined;
+          if (typeof existingPin === "string" && existingPin.length <= 12) {
+            cleanPayload.twoStepPin = existingPin;
+          }
+        } catch {
+          // Ignore read error during fallback
+        }
+      }
+      await setDoc(settingsRef, cleanPayload);
+      return;
+    }
+  }
+  await setDoc(settingsRef, cleanPayload);
+}
+
 interface SavedAccountMeta {
   id: string;
   name: string;
@@ -437,14 +567,9 @@ class SurAuthService implements AuthProvider {
             online: true,
             lastSeenAt: now,
           }).catch(() => {});
-          setDoc(
-            doc(firebaseDb, "users", firebaseUser.uid, "private", "settings"),
-            {
-              preferences: nextPrefs,
-              updatedAt: now,
-            },
-            { merge: true }
-          ).catch(() => {});
+          writePrivateSettingsSafe(firebaseUser.uid, nextPrefs, now, {
+            merge: true,
+          }).catch(() => {});
 
           const refreshed: User = {
             ...profile,
@@ -582,7 +707,6 @@ class SurAuthService implements AuthProvider {
     const uid = firebaseUser.uid;
     const now = Date.now();
     const userRef = doc(firebaseDb, "users", uid);
-    const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
 
     let existingUser: User | null = null;
     try {
@@ -602,13 +726,17 @@ class SurAuthService implements AuthProvider {
     setForcedLogoutReason(null);
 
     if (existingUser) {
-      const nextLang = params.preferredLanguage || existingUser.preferredLanguage;
+      const nextLang = normalizeProfileLanguage(
+        params.preferredLanguage || existingUser.preferredLanguage
+      );
       const singleClaim = claimSingleActiveSession(
         existingUser.preferences?.activeSessions,
         existingUser.preferences?.revokedSessionIds,
         sessionNonce,
         now
       );
+      const existingVerifiedAt =
+        existingUser.preferences?.authVerification?.phoneVerifiedAt;
       const mergedPrefs: UserPreferences = {
         ...DEFAULT_PREFERENCES,
         ...(existingUser.preferences || {}),
@@ -619,9 +747,12 @@ class SurAuthService implements AuthProvider {
         activeSessionStartedAt: singleClaim.activeSessionStartedAt,
         authVerification: {
           mode: "direct_phone",
-          otpVerified: existingUser.preferences?.authVerification?.otpVerified ?? false,
+          otpVerified:
+            existingUser.preferences?.authVerification?.otpVerified ?? false,
           verifiedPhone: e164,
-          phoneVerifiedAt: existingUser.preferences?.authVerification?.phoneVerifiedAt,
+          ...(typeof existingVerifiedAt === "number"
+            ? { phoneVerifiedAt: existingVerifiedAt }
+            : {}),
           verifiedDeviceId: deviceId,
           provider: "phone_direct",
         },
@@ -636,25 +767,49 @@ class SurAuthService implements AuthProvider {
       };
       try {
         await updateDoc(userRef, updatePayload);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
-      }
-      // Write session lock synchronously so any old phone receives instant displacement via onSnapshot
-      try {
-        await setDoc(
-          settingsRef,
-          {
-            preferences: mergedPrefs,
-            updatedAt: now,
-          },
-          { merge: true }
-        );
       } catch {
-        // Non-blocking fallback on transient network hiccup
+        // Legacy user docs can fail merge-update due to extra keys, oversized avatar, or old fields.
+        // Heal the profile document cleanly with strictly schema-valid keys while keeping id & createdAt.
+        const sanitizedDoc = buildSanitizedProfileDoc(
+          uid,
+          existingUser,
+          updatePayload,
+          now
+        );
+        try {
+          await setDoc(userRef, sanitizedDoc);
+        } catch (fallbackErr) {
+          console.warn(
+            "[SUR Auth] Legacy profile doc update skipped:",
+            fallbackErr instanceof Error
+              ? fallbackErr.message
+              : String(fallbackErr)
+          );
+        }
+      }
+      // Write session lock synchronously (undefined-stripped) so this device cleanly owns the session
+      try {
+        await writePrivateSettingsSafe(uid, mergedPrefs, now, { merge: true });
+      } catch (settingsErr) {
+        console.warn(
+          "[SUR Auth] Private settings sync warning:",
+          settingsErr instanceof Error
+            ? settingsErr.message
+            : String(settingsErr)
+        );
       }
       finalUser = {
         ...existingUser,
         ...updatePayload,
+        avatar:
+          typeof existingUser.avatar === "string" &&
+          existingUser.avatar.length <= 160000
+            ? existingUser.avatar
+            : "",
+        status:
+          (typeof existingUser.status === "string"
+            ? existingUser.status.trim().slice(0, 120)
+            : "") || "Available on SUR",
         preferences: mergedPrefs,
       };
     } else {
@@ -682,7 +837,7 @@ class SurAuthService implements AuthProvider {
         countryCode: cleanCode,
         avatar: "",
         status: "Available on SUR",
-        preferredLanguage: params.preferredLanguage || ("en" as LanguageCode),
+        preferredLanguage: normalizeProfileLanguage(params.preferredLanguage),
         online: true,
         createdAt: now,
         lastSeenAt: now,
@@ -693,10 +848,7 @@ class SurAuthService implements AuthProvider {
         handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
       }
       try {
-        await setDoc(settingsRef, {
-          preferences: initialPrefs,
-          updatedAt: now,
-        });
+        await writePrivateSettingsSafe(uid, initialPrefs, now);
       } catch (err) {
         handleFirestoreError(
           err,
@@ -853,25 +1005,37 @@ class SurAuthService implements AuthProvider {
         createdAt: user.createdAt,
         lastSeenAt: user.lastSeenAt,
       });
-      await setDoc(doc(firebaseDb, "users", uid, "private", "settings"), {
-        preferences: user.preferences,
-        updatedAt: now,
-      });
+      await writePrivateSettingsSafe(uid, user.preferences || DEFAULT_PREFERENCES, now);
     } else {
       await updateDoc(doc(firebaseDb, "users", uid), {
         name: user.name,
         phone: verifiedPhone,
         countryCode: user.countryCode,
-        preferredLanguage: user.preferredLanguage,
+        preferredLanguage: normalizeProfileLanguage(user.preferredLanguage),
         online: true,
         lastSeenAt: now,
-      }).catch(() => {});
-      await setDoc(
-        doc(firebaseDb, "users", uid, "private", "settings"),
-        {
-          preferences: user.preferences,
-          updatedAt: now,
-        },
+      }).catch(async () => {
+        await setDoc(
+          doc(firebaseDb, "users", uid),
+          buildSanitizedProfileDoc(
+            uid,
+            existing,
+            {
+              name: user.name,
+              phone: verifiedPhone,
+              countryCode: user.countryCode,
+              preferredLanguage: normalizeProfileLanguage(user.preferredLanguage),
+              online: true,
+              lastSeenAt: now,
+            },
+            now
+          )
+        ).catch(() => {});
+      });
+      await writePrivateSettingsSafe(
+        uid,
+        user.preferences || DEFAULT_PREFERENCES,
+        now,
         { merge: true }
       ).catch(() => {});
     }
@@ -912,17 +1076,15 @@ class SurAuthService implements AuthProvider {
             const filtered = (current.preferences.activeSessions || []).filter(
               (s) => s.id !== deviceId
             );
-            await setDoc(
-              doc(firebaseDb, "users", uid, "private", "settings"),
+            await writePrivateSettingsSafe(
+              uid,
               {
-                preferences: {
-                  ...current.preferences,
-                  activeSessions: filtered,
-                  activeSessionDeviceId: "",
-                  activeSessionNonce: "",
-                },
-                updatedAt: Date.now(),
+                ...current.preferences,
+                activeSessions: filtered,
+                activeSessionDeviceId: "",
+                activeSessionNonce: "",
               },
+              Date.now(),
               { merge: true }
             ).catch(() => {});
             await updateDoc(doc(firebaseDb, "users", uid), {
@@ -987,7 +1149,38 @@ class SurAuthService implements AuthProvider {
     try {
       await updateDoc(doc(firebaseDb, "users", uid), cleanUpdates);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      try {
+        const current = await fetchUserProfileWithSettings(uid);
+        const now = Date.now();
+        await setDoc(
+          doc(firebaseDb, "users", uid),
+          buildSanitizedProfileDoc(
+            uid,
+            current,
+            {
+              name:
+                typeof cleanUpdates.name === "string"
+                  ? cleanUpdates.name
+                  : undefined,
+              status:
+                typeof cleanUpdates.status === "string"
+                  ? cleanUpdates.status
+                  : undefined,
+              avatar:
+                typeof cleanUpdates.avatar === "string"
+                  ? cleanUpdates.avatar
+                  : undefined,
+              preferredLanguage: cleanUpdates.preferredLanguage as
+                | LanguageCode
+                | undefined,
+              lastSeenAt: now,
+            },
+            now
+          )
+        );
+      } catch {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      }
     }
 
     const updated = await fetchUserProfileWithSettings(uid);
@@ -1026,11 +1219,29 @@ class SurAuthService implements AuthProvider {
           "This phone number is already registered with another SUR account."
         );
       }
-      await updateDoc(doc(firebaseDb, "users", uid), {
-        countryCode: countryCode.trim(),
-        phone: e164,
-        lastSeenAt: Date.now(),
-      });
+      try {
+        await updateDoc(doc(firebaseDb, "users", uid), {
+          countryCode: countryCode.trim(),
+          phone: e164,
+          lastSeenAt: Date.now(),
+        });
+      } catch {
+        const current = await fetchUserProfileWithSettings(uid);
+        const now = Date.now();
+        await setDoc(
+          doc(firebaseDb, "users", uid),
+          buildSanitizedProfileDoc(
+            uid,
+            current,
+            {
+              countryCode: countryCode.trim(),
+              phone: e164,
+              lastSeenAt: now,
+            },
+            now
+          )
+        );
+      }
     } catch (err) {
       if (
         err instanceof Error &&
@@ -1066,14 +1277,9 @@ class SurAuthService implements AuthProvider {
     };
 
     try {
-      await setDoc(
-        doc(firebaseDb, "users", uid, "private", "settings"),
-        {
-          preferences: mergedPrefs,
-          updatedAt: Date.now(),
-        },
-        { merge: true }
-      );
+      await writePrivateSettingsSafe(uid, mergedPrefs, Date.now(), {
+        merge: true,
+      });
     } catch (err) {
       handleFirestoreError(
         err,
@@ -1158,20 +1364,20 @@ class SurAuthService implements AuthProvider {
       twoStepEnabled,
     };
 
-    const payload: Record<string, unknown> = {
-      preferences: nextPrefs,
-      updatedAt: Date.now(),
-    };
+    let nextPin: string | undefined;
     if (pin) {
-      payload.twoStepPin = pin.trim();
+      nextPin = pin.trim();
     } else if (twoStepEnabled && existingPin) {
-      payload.twoStepPin = existingPin;
+      nextPin = existingPin;
     } else if (!twoStepEnabled) {
-      payload.twoStepPin = "";
+      nextPin = "";
     }
 
     try {
-      await setDoc(settingsRef, payload, { merge: true });
+      await writePrivateSettingsSafe(uid, nextPrefs, Date.now(), {
+        merge: true,
+        twoStepPin: nextPin,
+      });
     } catch (err) {
       handleFirestoreError(
         err,
@@ -1306,6 +1512,9 @@ class SurAuthService implements AuthProvider {
         };
         const invalidReason = getSessionInvalidationReason(mergedPrefs);
         if (invalidReason) {
+          // Never falsely kick out a freshly logged-in user from stale local cache;
+          // genuine displacement from another phone always arrives from the server.
+          if (snap.metadata.fromCache) return;
           triggerRevokedOnce(invalidReason);
           return;
         }

@@ -1,4 +1,4 @@
-import { H as require_jsx_runtime, Ot as Phone, R as Avatar, S as dbService, Tt as Search, Yt as require_react, bt as Users, pt as TRANSLATIONS, vt as X, xt as UserPlus } from "./index-Pd2TSXZ5.js";
+import { H as require_jsx_runtime, Ot as Phone, R as Avatar, S as dbService, Tt as Search, Yt as require_react, bt as Users, pt as TRANSLATIONS, vt as X, xt as UserPlus } from "./index-BZlk75_x.js";
 // src/components/SearchContactsTab.tsx
 var import_react = require_react();
 var import_jsx_runtime = require_jsx_runtime();

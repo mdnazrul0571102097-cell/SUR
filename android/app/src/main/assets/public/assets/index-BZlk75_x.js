@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CNaQGlVf.js","assets/music-Dlh9cg9n.js","assets/share-2-C_lltixm.js","assets/mediaCompress-Ch_nRJx0.js","assets/volume-2-fM7NCCps.js","assets/ChatRoom-Dn0dfa3I.js","assets/wallpaperPresets-BB3Aiu0a.js","assets/shield-alert-C_IVgvdx.js","assets/sparkles-DZ9xvELa.js","assets/VoiceCallModal-BLu_63ov.js","assets/smartphone-B3wYa44s.js","assets/ProfileModal-XA3ZsWkw.js","assets/AppLockScreen-Bk_Toa2x.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-SXHKym0w.js","assets/music-BvetnAIa.js","assets/share-2-C_xgQ0pB.js","assets/mediaCompress-ClOKzXGu.js","assets/volume-2-BCPTNDSd.js","assets/ChatRoom-DmV1i0vO.js","assets/wallpaperPresets-BWn9kMCk.js","assets/shield-alert-Crz3yNWj.js","assets/sparkles-DjQL3IzM.js","assets/VoiceCallModal-RZegnIF6.js","assets/smartphone-jDRUs-21.js","assets/ProfileModal-DF0X2BD_.js","assets/AppLockScreen-CrCajETA.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -61957,6 +61957,68 @@ var DEFAULT_PREFERENCES = {
 function inferCountryCode(e164) {
 	return [...COUNTRY_CODES].sort((a, b) => b.dialCode.length - a.dialCode.length).find((c) => e164.startsWith(c.dialCode))?.dialCode || e164.slice(0, 4);
 }
+var ALLOWED_PROFILE_LANGUAGES = /* @__PURE__ */ new Set([
+	"en",
+	"bn",
+	"ar",
+	"ur",
+	"hi",
+	"es"
+]);
+function normalizeProfileLanguage(lang) {
+	if (lang && ALLOWED_PROFILE_LANGUAGES.has(lang)) return lang;
+	return "en";
+}
+function stripUndefinedDeep(value) {
+	if (Array.isArray(value)) return value.filter((item) => item !== void 0).map((item) => stripUndefinedDeep(item));
+	if (value !== null && typeof value === "object") {
+		const out = {};
+		for (const [k, v] of Object.entries(value)) if (v !== void 0) out[k] = stripUndefinedDeep(v);
+		return out;
+	}
+	return value;
+}
+function buildSanitizedProfileDoc(uid, base, overrides, fallbackNow) {
+	const rawName = (overrides.name ?? base?.name ?? "SUR User").trim();
+	const rawPhone = (overrides.phone ?? base?.phone ?? "").trim();
+	const rawCode = (overrides.countryCode ?? base?.countryCode ?? (rawPhone ? inferCountryCode(rawPhone) : "+1")).trim();
+	const rawAvatar = overrides.avatar ?? base?.avatar ?? "";
+	const rawStatus = (overrides.status ?? base?.status ?? "Available on SUR").trim();
+	const rawLang = overrides.preferredLanguage ?? base?.preferredLanguage ?? "en";
+	return {
+		id: uid,
+		name: (rawName || "SUR User").slice(0, 60),
+		phone: (rawPhone.length >= 4 ? rawPhone : "+0000").slice(0, 20),
+		countryCode: (rawCode.length >= 2 ? rawCode : "+1").slice(0, 6),
+		avatar: typeof rawAvatar === "string" && rawAvatar.length <= 16e4 ? rawAvatar : "",
+		status: (rawStatus || "Available on SUR").slice(0, 120),
+		preferredLanguage: normalizeProfileLanguage(rawLang),
+		online: typeof overrides.online === "boolean" ? overrides.online : typeof base?.online === "boolean" ? base.online : true,
+		createdAt: typeof base?.createdAt === "number" && Number.isFinite(base.createdAt) ? base.createdAt : fallbackNow,
+		lastSeenAt: overrides.lastSeenAt
+	};
+}
+async function writePrivateSettingsSafe(uid, preferences, updatedAt, options) {
+	const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+	const cleanPayload = {
+		preferences: stripUndefinedDeep(preferences),
+		updatedAt
+	};
+	if (typeof options?.twoStepPin === "string") cleanPayload.twoStepPin = options.twoStepPin.slice(0, 12);
+	if (options?.merge) try {
+		await setDoc(settingsRef, cleanPayload, { merge: true });
+		return;
+	} catch {
+		if (typeof options?.twoStepPin !== "string") try {
+			const existingSnap = await getDoc(settingsRef);
+			const existingPin = existingSnap.exists() ? existingSnap.data()?.twoStepPin : void 0;
+			if (typeof existingPin === "string" && existingPin.length <= 12) cleanPayload.twoStepPin = existingPin;
+		} catch {}
+		await setDoc(settingsRef, cleanPayload);
+		return;
+	}
+	await setDoc(settingsRef, cleanPayload);
+}
 function getStoredToken() {
 	try {
 		return typeof localStorage !== "undefined" ? localStorage.getItem(TOKEN_STORAGE_KEY) : null;
@@ -62138,10 +62200,7 @@ var SurAuthService = class {
 						online: true,
 						lastSeenAt: now
 					}).catch(() => {});
-					setDoc(doc(firebaseDb, "users", firebaseUser.uid, "private", "settings"), {
-						preferences: nextPrefs,
-						updatedAt: now
-					}, { merge: true }).catch(() => {});
+					writePrivateSettingsSafe(firebaseUser.uid, nextPrefs, now, { merge: true }).catch(() => {});
 					const refreshed = {
 						...profile,
 						online: true,
@@ -62229,7 +62288,6 @@ var SurAuthService = class {
 		const uid = firebaseUser.uid;
 		const now = Date.now();
 		const userRef = doc(firebaseDb, "users", uid);
-		const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
 		let existingUser = null;
 		try {
 			existingUser = await fetchUserProfileWithSettings(uid);
@@ -62244,8 +62302,9 @@ var SurAuthService = class {
 		setLocalSessionNonce(sessionNonce);
 		setForcedLogoutReason(null);
 		if (existingUser) {
-			const nextLang = params.preferredLanguage || existingUser.preferredLanguage;
+			const nextLang = normalizeProfileLanguage(params.preferredLanguage || existingUser.preferredLanguage);
 			const singleClaim = claimSingleActiveSession(existingUser.preferences?.activeSessions, existingUser.preferences?.revokedSessionIds, sessionNonce, now);
+			const existingVerifiedAt = existingUser.preferences?.authVerification?.phoneVerifiedAt;
 			const mergedPrefs = {
 				...DEFAULT_PREFERENCES,
 				...existingUser.preferences || {},
@@ -62258,7 +62317,7 @@ var SurAuthService = class {
 					mode: "direct_phone",
 					otpVerified: existingUser.preferences?.authVerification?.otpVerified ?? false,
 					verifiedPhone: e164,
-					phoneVerifiedAt: existingUser.preferences?.authVerification?.phoneVerifiedAt,
+					...typeof existingVerifiedAt === "number" ? { phoneVerifiedAt: existingVerifiedAt } : {},
 					verifiedDeviceId: deviceId,
 					provider: "phone_direct"
 				}
@@ -62273,18 +62332,24 @@ var SurAuthService = class {
 			};
 			try {
 				await updateDoc(userRef, updatePayload);
-			} catch (err) {
-				handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+			} catch {
+				const sanitizedDoc = buildSanitizedProfileDoc(uid, existingUser, updatePayload, now);
+				try {
+					await setDoc(userRef, sanitizedDoc);
+				} catch (fallbackErr) {
+					console.warn("[SUR Auth] Legacy profile doc update skipped:", fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr));
+				}
 			}
 			try {
-				await setDoc(settingsRef, {
-					preferences: mergedPrefs,
-					updatedAt: now
-				}, { merge: true });
-			} catch {}
+				await writePrivateSettingsSafe(uid, mergedPrefs, now, { merge: true });
+			} catch (settingsErr) {
+				console.warn("[SUR Auth] Private settings sync warning:", settingsErr instanceof Error ? settingsErr.message : String(settingsErr));
+			}
 			finalUser = {
 				...existingUser,
 				...updatePayload,
+				avatar: typeof existingUser.avatar === "string" && existingUser.avatar.length <= 16e4 ? existingUser.avatar : "",
+				status: (typeof existingUser.status === "string" ? existingUser.status.trim().slice(0, 120) : "") || "Available on SUR",
 				preferences: mergedPrefs
 			};
 		} else {
@@ -62312,7 +62377,7 @@ var SurAuthService = class {
 				countryCode: cleanCode,
 				avatar: "",
 				status: "Available on SUR",
-				preferredLanguage: params.preferredLanguage || "en",
+				preferredLanguage: normalizeProfileLanguage(params.preferredLanguage),
 				online: true,
 				createdAt: now,
 				lastSeenAt: now
@@ -62323,10 +62388,7 @@ var SurAuthService = class {
 				handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
 			}
 			try {
-				await setDoc(settingsRef, {
-					preferences: initialPrefs,
-					updatedAt: now
-				});
+				await writePrivateSettingsSafe(uid, initialPrefs, now);
 			} catch (err) {
 				handleFirestoreError(err, OperationType.WRITE, `users/${uid}/private/settings`);
 			}
@@ -62441,23 +62503,26 @@ var SurAuthService = class {
 				createdAt: user.createdAt,
 				lastSeenAt: user.lastSeenAt
 			});
-			await setDoc(doc(firebaseDb, "users", uid, "private", "settings"), {
-				preferences: user.preferences,
-				updatedAt: now
-			});
+			await writePrivateSettingsSafe(uid, user.preferences || DEFAULT_PREFERENCES, now);
 		} else {
 			await updateDoc(doc(firebaseDb, "users", uid), {
 				name: user.name,
 				phone: verifiedPhone,
 				countryCode: user.countryCode,
-				preferredLanguage: user.preferredLanguage,
+				preferredLanguage: normalizeProfileLanguage(user.preferredLanguage),
 				online: true,
 				lastSeenAt: now
-			}).catch(() => {});
-			await setDoc(doc(firebaseDb, "users", uid, "private", "settings"), {
-				preferences: user.preferences,
-				updatedAt: now
-			}, { merge: true }).catch(() => {});
+			}).catch(async () => {
+				await setDoc(doc(firebaseDb, "users", uid), buildSanitizedProfileDoc(uid, existing, {
+					name: user.name,
+					phone: verifiedPhone,
+					countryCode: user.countryCode,
+					preferredLanguage: normalizeProfileLanguage(user.preferredLanguage),
+					online: true,
+					lastSeenAt: now
+				}, now)).catch(() => {});
+			});
+			await writePrivateSettingsSafe(uid, user.preferences || DEFAULT_PREFERENCES, now, { merge: true }).catch(() => {});
 		}
 		const token = await cred.user.getIdToken().catch(() => uid);
 		setStoredToken(token);
@@ -62488,15 +62553,12 @@ var SurAuthService = class {
 				const deviceId = getDeviceSessionId();
 				if ((!current.preferences.activeSessionDeviceId || current.preferences.activeSessionDeviceId === deviceId) && (!current.preferences.activeSessionNonce || !localNonceBeforeSignOut || current.preferences.activeSessionNonce === localNonceBeforeSignOut)) {
 					const filtered = (current.preferences.activeSessions || []).filter((s) => s.id !== deviceId);
-					await setDoc(doc(firebaseDb, "users", uid, "private", "settings"), {
-						preferences: {
-							...current.preferences,
-							activeSessions: filtered,
-							activeSessionDeviceId: "",
-							activeSessionNonce: ""
-						},
-						updatedAt: Date.now()
-					}, { merge: true }).catch(() => {});
+					await writePrivateSettingsSafe(uid, {
+						...current.preferences,
+						activeSessions: filtered,
+						activeSessionDeviceId: "",
+						activeSessionNonce: ""
+					}, Date.now(), { merge: true }).catch(() => {});
 					await updateDoc(doc(firebaseDb, "users", uid), {
 						online: false,
 						lastSeenAt: Date.now()
@@ -62524,7 +62586,19 @@ var SurAuthService = class {
 		try {
 			await updateDoc(doc(firebaseDb, "users", uid), cleanUpdates);
 		} catch (err) {
-			handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+			try {
+				const current = await fetchUserProfileWithSettings(uid);
+				const now = Date.now();
+				await setDoc(doc(firebaseDb, "users", uid), buildSanitizedProfileDoc(uid, current, {
+					name: typeof cleanUpdates.name === "string" ? cleanUpdates.name : void 0,
+					status: typeof cleanUpdates.status === "string" ? cleanUpdates.status : void 0,
+					avatar: typeof cleanUpdates.avatar === "string" ? cleanUpdates.avatar : void 0,
+					preferredLanguage: cleanUpdates.preferredLanguage,
+					lastSeenAt: now
+				}, now));
+			} catch {
+				handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+			}
 		}
 		const updated = await fetchUserProfileWithSettings(uid);
 		if (!updated) throw new Error("Failed to reload updated profile.");
@@ -62540,11 +62614,21 @@ var SurAuthService = class {
 		if (!isValidE164(e164)) throw new Error("Please enter a valid phone number.");
 		try {
 			if ((await getDocs(query(collection(firebaseDb, "users"), where("phone", "==", e164), limit(2)))).docs.find((d) => d.id !== uid)) throw new Error("This phone number is already registered with another SUR account.");
-			await updateDoc(doc(firebaseDb, "users", uid), {
-				countryCode: countryCode.trim(),
-				phone: e164,
-				lastSeenAt: Date.now()
-			});
+			try {
+				await updateDoc(doc(firebaseDb, "users", uid), {
+					countryCode: countryCode.trim(),
+					phone: e164,
+					lastSeenAt: Date.now()
+				});
+			} catch {
+				const current = await fetchUserProfileWithSettings(uid);
+				const now = Date.now();
+				await setDoc(doc(firebaseDb, "users", uid), buildSanitizedProfileDoc(uid, current, {
+					countryCode: countryCode.trim(),
+					phone: e164,
+					lastSeenAt: now
+				}, now));
+			}
 		} catch (err) {
 			if (err instanceof Error && err.message.includes("already registered")) throw err;
 			handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
@@ -62566,10 +62650,7 @@ var SurAuthService = class {
 			...updates
 		};
 		try {
-			await setDoc(doc(firebaseDb, "users", uid, "private", "settings"), {
-				preferences: mergedPrefs,
-				updatedAt: Date.now()
-			}, { merge: true });
+			await writePrivateSettingsSafe(uid, mergedPrefs, Date.now(), { merge: true });
 		} catch (err) {
 			handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/private/settings`);
 		}
@@ -62615,18 +62696,19 @@ var SurAuthService = class {
 			if (pin && !/^\d{4,6}$/.test(pin.trim())) throw new Error("PIN must be 4 to 6 digits.");
 			if (!pin && !existingPin) throw new Error("Please enter a 4 to 6 digit PIN.");
 		}
-		const payload = {
-			preferences: {
-				...currentPrefs,
-				twoStepEnabled
-			},
-			updatedAt: Date.now()
+		const nextPrefs = {
+			...currentPrefs,
+			twoStepEnabled
 		};
-		if (pin) payload.twoStepPin = pin.trim();
-		else if (twoStepEnabled && existingPin) payload.twoStepPin = existingPin;
-		else if (!twoStepEnabled) payload.twoStepPin = "";
+		let nextPin;
+		if (pin) nextPin = pin.trim();
+		else if (twoStepEnabled && existingPin) nextPin = existingPin;
+		else if (!twoStepEnabled) nextPin = "";
 		try {
-			await setDoc(settingsRef, payload, { merge: true });
+			await writePrivateSettingsSafe(uid, nextPrefs, Date.now(), {
+				merge: true,
+				twoStepPin: nextPin
+			});
 		} catch (err) {
 			handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/private/settings`);
 		}
@@ -62715,6 +62797,7 @@ var SurAuthService = class {
 			};
 			const invalidReason = getSessionInvalidationReason(mergedPrefs);
 			if (invalidReason) {
+				if (snap.metadata.fromCache) return;
 				triggerRevokedOnce(invalidReason);
 				return;
 			}
@@ -83012,12 +83095,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CNaQGlVf.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-TRx74R56.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-Dn0dfa3I.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-BLu_63ov.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-XA3ZsWkw.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-Bk_Toa2x.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-SXHKym0w.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-xqV6kbQG.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-DmV1i0vO.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-RZegnIF6.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-DF0X2BD_.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CrCajETA.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
