@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { ChevronDown, ArrowRight, Globe, ShieldCheck, AlertCircle, KeyRound } from "lucide-react";
-import { COUNTRY_CODES, formatPhoneE164, isValidE164 } from "../utils/phone";
+import {
+  COUNTRY_CODES,
+  formatCountryPhoneError,
+  validatePhoneForCountry,
+} from "../utils/phone";
 import {
   LANGUAGE_LABELS,
   SUPPORTED_LANGUAGES,
@@ -43,8 +47,13 @@ export function AuthScreen({
 
   useBackHandler(pickerOpen, () => setPickerOpen(false), 60);
 
-  const { e164, hadLeadingZero } = formatPhoneE164(country.dialCode, rawPhone);
-  const phoneReady = isValidE164(e164);
+  const phoneValidation = validatePhoneForCountry(
+    country.dialCode,
+    rawPhone,
+    country.iso
+  );
+  const { e164, hadLeadingZero } = phoneValidation;
+  const phoneReady = phoneValidation.valid;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +64,7 @@ export function AuthScreen({
       return;
     }
     if (!phoneReady) {
-      setError(t.errors.invalidPhone);
+      setError(formatCountryPhoneError(phoneValidation, language));
       return;
     }
     setLoading(true);
@@ -83,6 +92,7 @@ export function AuthScreen({
       const session = await authService.signInWithPhone({
         name: name.trim(),
         countryCode: country.dialCode,
+        countryIso: country.iso,
         rawPhone,
         preferredLanguage: language,
       });

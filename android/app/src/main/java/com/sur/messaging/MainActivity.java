@@ -52,6 +52,18 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        SurBackPlugin.setAppForegroundState(true);
+    }
+
+    @Override
+    protected void onPause() {
+        SurBackPlugin.setAppForegroundState(false);
+        super.onPause();
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -60,6 +72,66 @@ public class MainActivity extends BridgeActivity {
 
     private void handleNotificationIntent(Intent intent) {
         if (intent == null) return;
+
+        final String callAction = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_ACTION);
+        final String callId = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_ID);
+        if (callAction != null && !callAction.trim().isEmpty() && callId != null && !callId.trim().isEmpty()) {
+            final String cleanAction = callAction.trim();
+            final String cleanCallId = callId.trim();
+            final String callerId = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALLER_ID);
+            final String callerName = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALLER_NAME);
+            final String callerPhone = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALLER_PHONE);
+            final String callType = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_TYPE);
+
+            intent.removeExtra(SurCallNotificationHelper.EXTRA_CALL_ACTION);
+            intent.removeExtra(SurCallNotificationHelper.EXTRA_CALL_ID);
+            intent.removeExtra(SurCallNotificationHelper.EXTRA_CALLER_ID);
+            intent.removeExtra(SurCallNotificationHelper.EXTRA_CALLER_NAME);
+            intent.removeExtra(SurCallNotificationHelper.EXTRA_CALLER_PHONE);
+            intent.removeExtra(SurCallNotificationHelper.EXTRA_CALL_TYPE);
+
+            SurCallNotificationHelper.dismissIncomingCall(this, cleanCallId, true);
+
+            if ("accept".equals(cleanAction) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                try {
+                    setShowWhenLocked(true);
+                    setTurnScreenOn(true);
+                } catch (Throwable ignored) {
+                }
+            }
+
+            try {
+                com.getcapacitor.JSObject pending = new com.getcapacitor.JSObject();
+                pending.put("action", cleanAction);
+                pending.put("callId", cleanCallId);
+                pending.put("callerId", callerId != null ? callerId : "");
+                pending.put("callerName", callerName != null ? callerName : "SUR User");
+                pending.put("callerPhone", callerPhone != null ? callerPhone : "");
+                pending.put("callType", "video".equals(callType) ? "video" : "audio");
+                SurBackPlugin.storePendingCallAction(pending);
+            } catch (Throwable ignored) {
+            }
+
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                final String detailJson =
+                    "{"
+                        + "action:" + JSONObject.quote(cleanAction)
+                        + ",callId:" + JSONObject.quote(cleanCallId)
+                        + ",callerId:" + JSONObject.quote(callerId != null ? callerId : "")
+                        + ",callerName:" + JSONObject.quote(callerName != null ? callerName : "SUR User")
+                        + ",callerPhone:" + JSONObject.quote(callerPhone != null ? callerPhone : "")
+                        + ",callType:" + JSONObject.quote("video".equals(callType) ? "video" : "audio")
+                        + "}";
+                getBridge().getWebView().post(() ->
+                    getBridge().getWebView().evaluateJavascript(
+                        "window.__surPendingCallAction=" + detailJson + ";" +
+                        "window.dispatchEvent(new CustomEvent('surIncomingCallAction',{detail:" + detailJson + "}));",
+                        null
+                    )
+                );
+            }
+        }
+
         final String peerId = intent.getStringExtra("surNotificationPeerId");
         if (peerId == null || peerId.trim().isEmpty()) return;
         intent.removeExtra("surNotificationPeerId");

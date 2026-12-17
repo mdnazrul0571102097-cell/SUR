@@ -7,7 +7,6 @@ import { WebSocketServer, WebSocket } from "ws";
 import { createServer as createViteServer } from "vite";
 import {
   store,
-  normalizePhoneE164,
   type LanguageCode,
   type MessageRecord,
   type MessageType,
@@ -21,6 +20,10 @@ import {
   synthesizeSpeechWithGemini,
   askSurAiWithGemini,
 } from "./server/geminiTranslate.ts";
+import {
+  formatCountryPhoneError,
+  validatePhoneForCountry,
+} from "./src/utils/phone.ts";
 
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_COOKIE_NAME = "sur_session";
@@ -301,7 +304,7 @@ async function startServer() {
   });
 
   app.post("/api/auth/signin", (req: Request, res: Response) => {
-    const { name, countryCode, rawPhone, preferredLanguage } = req.body ?? {};
+    const { name, countryCode, countryIso, rawPhone, preferredLanguage } = req.body ?? {};
     if (typeof name !== "string" || name.trim().length < 1 || name.trim().length > 60) {
       res.status(400).json({ error: "Please enter a valid display name." });
       return;
@@ -310,18 +313,23 @@ async function startServer() {
       res.status(400).json({ error: "Please select a valid country code." });
       return;
     }
-    if (typeof rawPhone !== "string" || rawPhone.replace(/\D/g, "").replace(/^0+/, "").length < 5) {
+    if (typeof rawPhone !== "string" || !rawPhone.trim()) {
       res.status(400).json({ error: "Please enter a valid phone number." });
       return;
     }
 
-    const e164Phone = normalizePhoneE164(countryCode.trim(), rawPhone);
-    if (!/^\+[1-9]\d{5,14}$/.test(e164Phone)) {
-      res.status(400).json({ error: "Phone number could not be formatted to international E.164 format." });
+    const lang: LanguageCode = isValidLanguage(preferredLanguage) ? preferredLanguage : "en";
+    const phoneCheck = validatePhoneForCountry(
+      countryCode.trim(),
+      rawPhone,
+      typeof countryIso === "string" ? countryIso : undefined
+    );
+    if (!phoneCheck.valid) {
+      res.status(400).json({ error: formatCountryPhoneError(phoneCheck, lang) });
       return;
     }
+    const e164Phone = phoneCheck.e164;
 
-    const lang: LanguageCode = isValidLanguage(preferredLanguage) ? preferredLanguage : "en";
     const { user, isNew } = store.signInOrRegister({
       name: name.trim(),
       countryCode: countryCode.trim(),
@@ -347,7 +355,7 @@ async function startServer() {
   });
 
   app.post("/api/auth/add-account", requireAuth, (req: AuthedRequest, res: Response) => {
-    const { name, countryCode, rawPhone, preferredLanguage } = req.body ?? {};
+    const { name, countryCode, countryIso, rawPhone, preferredLanguage } = req.body ?? {};
     if (typeof name !== "string" || name.trim().length < 1 || name.trim().length > 60) {
       res.status(400).json({ error: "Please enter a valid display name." });
       return;
@@ -356,18 +364,23 @@ async function startServer() {
       res.status(400).json({ error: "Please select a valid country code." });
       return;
     }
-    if (typeof rawPhone !== "string" || rawPhone.replace(/\D/g, "").replace(/^0+/, "").length < 5) {
+    if (typeof rawPhone !== "string" || !rawPhone.trim()) {
       res.status(400).json({ error: "Please enter a valid phone number." });
       return;
     }
 
-    const e164Phone = normalizePhoneE164(countryCode.trim(), rawPhone);
-    if (!/^\+[1-9]\d{5,14}$/.test(e164Phone)) {
-      res.status(400).json({ error: "Phone number could not be formatted to E.164 format." });
+    const lang: LanguageCode = isValidLanguage(preferredLanguage) ? preferredLanguage : "en";
+    const phoneCheck = validatePhoneForCountry(
+      countryCode.trim(),
+      rawPhone,
+      typeof countryIso === "string" ? countryIso : undefined
+    );
+    if (!phoneCheck.valid) {
+      res.status(400).json({ error: formatCountryPhoneError(phoneCheck, lang) });
       return;
     }
+    const e164Phone = phoneCheck.e164;
 
-    const lang: LanguageCode = isValidLanguage(preferredLanguage) ? preferredLanguage : "en";
     const { user, isNew } = store.signInOrRegister({
       name: name.trim(),
       countryCode: countryCode.trim(),
@@ -473,20 +486,25 @@ async function startServer() {
   });
 
   app.patch("/api/me/phone", requireAuth, (req: AuthedRequest, res: Response) => {
-    const { countryCode, rawPhone } = req.body ?? {};
+    const { countryCode, countryIso, rawPhone } = req.body ?? {};
     if (typeof countryCode !== "string" || !/^\+\d{1,4}$/.test(countryCode.trim())) {
       res.status(400).json({ error: "Please select a valid country code." });
       return;
     }
-    if (typeof rawPhone !== "string" || rawPhone.replace(/\D/g, "").replace(/^0+/, "").length < 5) {
+    if (typeof rawPhone !== "string" || !rawPhone.trim()) {
       res.status(400).json({ error: "Please enter a valid phone number." });
       return;
     }
-    const e164Phone = normalizePhoneE164(countryCode.trim(), rawPhone);
-    if (!/^\+[1-9]\d{5,14}$/.test(e164Phone)) {
-      res.status(400).json({ error: "Phone number could not be formatted to E.164 format." });
+    const phoneCheck = validatePhoneForCountry(
+      countryCode.trim(),
+      rawPhone,
+      typeof countryIso === "string" ? countryIso : undefined
+    );
+    if (!phoneCheck.valid) {
+      res.status(400).json({ error: formatCountryPhoneError(phoneCheck, "en") });
       return;
     }
+    const e164Phone = phoneCheck.e164;
     const result = store.updateUserPhone(req.userId!, countryCode.trim(), e164Phone);
     if (result.error || !result.user) {
       res.status(409).json({ error: result.error || "Could not update phone number." });

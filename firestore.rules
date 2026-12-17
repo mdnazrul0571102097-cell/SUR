@@ -40,7 +40,7 @@ service cloud.firestore {
         && isValidLanguage(data.preferredLanguage)
         && data.createdAt is number
         && data.lastSeenAt is number
-        && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 160000))
+        && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 780000))
         && (!('status' in data) || (data.status is string && data.status.size() <= 120))
         && (!('online' in data) || data.online is bool);
     }
@@ -227,8 +227,8 @@ service cloud.firestore {
       allow create: if isOwner(userId) && isValidId(userId) && isValidUserProfile(incoming(), userId);
       allow update: if isOwner(userId) && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().createdAt == existing().createdAt
-        && incoming().id == existing().id;
+        && (!('createdAt' in existing()) || !(existing().createdAt is number) || incoming().createdAt == existing().createdAt)
+        && (!('id' in existing()) || incoming().id == existing().id);
       allow delete: if false;
 
       match /private/{docId} {

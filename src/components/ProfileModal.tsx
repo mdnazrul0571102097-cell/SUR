@@ -57,7 +57,11 @@ import {
 } from "../i18n/translations";
 import { authService } from "../services/authService";
 import { BLOCKED_USERS_CHANGED_EVENT, dbService } from "../services/dbService";
-import { COUNTRY_CODES, formatPhoneE164, isValidE164 } from "../utils/phone";
+import {
+  COUNTRY_CODES,
+  formatCountryPhoneError,
+  validatePhoneForCountry,
+} from "../utils/phone";
 import { useBackHandler } from "../utils/backNavigation";
 import {
   MESSAGE_TONE_IDS,
@@ -796,19 +800,29 @@ export function ProfileModal({
     }
   };
 
-  const { e164, hadLeadingZero } = formatPhoneE164(country.dialCode, rawPhoneDraft);
-  const numberReady = isValidE164(e164);
+  const numberValidation = validatePhoneForCountry(
+    country.dialCode,
+    rawPhoneDraft,
+    country.iso
+  );
+  const { e164, hadLeadingZero } = numberValidation;
+  const numberReady = numberValidation.valid;
 
   const handleSaveNumber = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     if (!numberReady) {
-      setError(t.errors.invalidPhone);
+      setError(formatCountryPhoneError(numberValidation, language));
       return;
     }
     setSaving(true);
     try {
-      const updated = await authService.updatePhone(token, country.dialCode, rawPhoneDraft);
+      const updated = await authService.updatePhone(
+        token,
+        country.dialCode,
+        rawPhoneDraft,
+        country.iso
+      );
       onUserUpdated(updated);
       setSubPage("profile_edit");
     } catch (err: unknown) {
@@ -1348,7 +1362,7 @@ export function ProfileModal({
           {error && <p className="text-xs text-rose-600 font-medium">{error}</p>}
           <button
             type="submit"
-            disabled={saving || !numberReady}
+            disabled={saving}
             className="w-full min-h-[46px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-60 text-white text-sm font-semibold"
           >
             {saving ? t.settings.saving : t.settings.saveChanges}
@@ -3884,9 +3898,13 @@ export function ProfileModal({
                     setError(t.errors.invalidName);
                     return;
                   }
-                  const formatted = formatPhoneE164(addAccCountry.dialCode, addAccPhone);
-                  if (!isValidE164(formatted.e164)) {
-                    setError(t.errors.invalidPhone);
+                  const phoneCheck = validatePhoneForCountry(
+                    addAccCountry.dialCode,
+                    addAccPhone,
+                    addAccCountry.iso
+                  );
+                  if (!phoneCheck.valid) {
+                    setError(formatCountryPhoneError(phoneCheck, language));
                     return;
                   }
                   setSaving(true);
@@ -3894,6 +3912,7 @@ export function ProfileModal({
                     const res = await authService.addLinkedAccount(token, {
                       name: addAccName.trim(),
                       countryCode: addAccCountry.dialCode,
+                      countryIso: addAccCountry.iso,
                       rawPhone: addAccPhone,
                       preferredLanguage: language,
                     });

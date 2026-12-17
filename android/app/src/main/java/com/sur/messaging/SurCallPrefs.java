@@ -1,0 +1,174 @@
+package com.sur.messaging;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+
+final class SurCallPrefs {
+    private static final String PREFS_NAME = "sur_call_watch_prefs_v1";
+
+    private static final String KEY_UID = "uid";
+    private static final String KEY_ID_TOKEN = "id_token";
+    private static final String KEY_REFRESH_TOKEN = "refresh_token";
+    private static final String KEY_API_KEY = "api_key";
+    private static final String KEY_PROJECT_ID = "project_id";
+    private static final String KEY_CALL_SOUND = "call_sound";
+    private static final String KEY_VIBRATE = "vibrate";
+    private static final String KEY_WHO_CAN_CALL = "who_can_call";
+    private static final String KEY_HIDDEN_IDS = "hidden_ids";
+    private static final String KEY_CONTACT_IDS = "contact_ids";
+    private static final String KEY_TOKEN_UPDATED_AT = "token_updated_at";
+    private static final String KEY_ACTIVE_INCOMING_CALL_ID = "active_incoming_call_id";
+    private static final String KEY_HANDLED_CALL_IDS = "handled_call_ids";
+
+    private SurCallPrefs() {}
+
+    private static SharedPreferences prefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    static void saveCredentials(
+        Context ctx,
+        String uid,
+        String idToken,
+        String refreshToken,
+        String apiKey,
+        String projectId,
+        boolean callSoundEnabled,
+        boolean vibrationEnabled,
+        String whoCanCallMe,
+        String hiddenIdsCsv,
+        String contactIdsCsv
+    ) {
+        if (ctx == null) return;
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        ed.putString(KEY_UID, uid != null ? uid : "");
+        if (idToken != null && !idToken.isEmpty()) {
+            ed.putString(KEY_ID_TOKEN, idToken);
+            ed.putLong(KEY_TOKEN_UPDATED_AT, System.currentTimeMillis());
+        }
+        if (refreshToken != null && !refreshToken.isEmpty()) {
+            ed.putString(KEY_REFRESH_TOKEN, refreshToken);
+        }
+        if (apiKey != null && !apiKey.isEmpty()) {
+            ed.putString(KEY_API_KEY, apiKey);
+        }
+        if (projectId != null && !projectId.isEmpty()) {
+            ed.putString(KEY_PROJECT_ID, projectId);
+        }
+        ed.putBoolean(KEY_CALL_SOUND, callSoundEnabled);
+        ed.putBoolean(KEY_VIBRATE, vibrationEnabled);
+        ed.putString(KEY_WHO_CAN_CALL, whoCanCallMe != null ? whoCanCallMe : "everyone");
+        ed.putString(KEY_HIDDEN_IDS, hiddenIdsCsv != null ? hiddenIdsCsv : "");
+        ed.putString(KEY_CONTACT_IDS, contactIdsCsv != null ? contactIdsCsv : "");
+        ed.apply();
+    }
+
+    static void updateTokens(Context ctx, String idToken, String refreshToken) {
+        if (ctx == null) return;
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        if (idToken != null && !idToken.isEmpty()) {
+            ed.putString(KEY_ID_TOKEN, idToken);
+            ed.putLong(KEY_TOKEN_UPDATED_AT, System.currentTimeMillis());
+        }
+        if (refreshToken != null && !refreshToken.isEmpty()) {
+            ed.putString(KEY_REFRESH_TOKEN, refreshToken);
+        }
+        ed.apply();
+    }
+
+    static void clearCredentials(Context ctx) {
+        if (ctx == null) return;
+        prefs(ctx).edit().clear().apply();
+    }
+
+    static String getUid(Context ctx) {
+        return prefs(ctx).getString(KEY_UID, "");
+    }
+
+    static String getIdToken(Context ctx) {
+        return prefs(ctx).getString(KEY_ID_TOKEN, "");
+    }
+
+    static String getRefreshToken(Context ctx) {
+        return prefs(ctx).getString(KEY_REFRESH_TOKEN, "");
+    }
+
+    static String getApiKey(Context ctx) {
+        return prefs(ctx).getString(KEY_API_KEY, "");
+    }
+
+    static String getProjectId(Context ctx) {
+        return prefs(ctx).getString(KEY_PROJECT_ID, "sur-292c2");
+    }
+
+    static long getTokenUpdatedAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_TOKEN_UPDATED_AT, 0L);
+    }
+
+    static boolean isCallSoundEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_CALL_SOUND, true);
+    }
+
+    static boolean isVibrationEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_VIBRATE, true);
+    }
+
+    static String getWhoCanCallMe(Context ctx) {
+        return prefs(ctx).getString(KEY_WHO_CAN_CALL, "everyone");
+    }
+
+    static boolean isHiddenCaller(Context ctx, String callerId) {
+        if (callerId == null || callerId.isEmpty()) return false;
+        return parseCsvSet(prefs(ctx).getString(KEY_HIDDEN_IDS, "")).contains(callerId);
+    }
+
+    static boolean isKnownContact(Context ctx, String callerId) {
+        if (callerId == null || callerId.isEmpty()) return false;
+        return parseCsvSet(prefs(ctx).getString(KEY_CONTACT_IDS, "")).contains(callerId);
+    }
+
+    static void setActiveIncomingCallId(Context ctx, String callId) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putString(KEY_ACTIVE_INCOMING_CALL_ID, callId != null ? callId : "").apply();
+    }
+
+    static String getActiveIncomingCallId(Context ctx) {
+        return prefs(ctx).getString(KEY_ACTIVE_INCOMING_CALL_ID, "");
+    }
+
+    static synchronized boolean isCallHandled(Context ctx, String callId) {
+        if (ctx == null || callId == null || callId.isEmpty()) return false;
+        return parseCsvSet(prefs(ctx).getString(KEY_HANDLED_CALL_IDS, "")).contains(callId);
+    }
+
+    static synchronized void markCallHandled(Context ctx, String callId) {
+        if (ctx == null || callId == null || callId.isEmpty()) return;
+        String current = prefs(ctx).getString(KEY_HANDLED_CALL_IDS, "");
+        String[] parts = current.isEmpty() ? new String[0] : current.split(",");
+        StringBuilder sb = new StringBuilder();
+        int start = Math.max(0, parts.length - 30);
+        for (int i = start; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (!p.isEmpty() && !p.equals(callId)) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(p);
+            }
+        }
+        if (sb.length() > 0) sb.append(',');
+        sb.append(callId);
+        prefs(ctx).edit().putString(KEY_HANDLED_CALL_IDS, sb.toString()).apply();
+    }
+
+    private static Set<String> parseCsvSet(String csv) {
+        Set<String> set = new HashSet<>();
+        if (csv == null || csv.trim().isEmpty()) return set;
+        for (String item : Arrays.asList(csv.split(","))) {
+            String trimmed = item.trim();
+            if (!trimmed.isEmpty()) set.add(trimmed);
+        }
+        return set;
+    }
+}

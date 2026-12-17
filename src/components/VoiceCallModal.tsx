@@ -25,13 +25,16 @@ import {
   CALL_RING_TIMEOUT_SEC,
   startCallRingback,
   startOutgoingDialTone,
+  stopAllAppSounds,
 } from "../utils/sound";
 import {
   buildAdaptiveVideoConstraints,
   buildCallAudioConstraints,
+  enforceCallAudioTrackProcessing,
   isWeakNetworkConnection,
   subscribeNetworkQuality,
 } from "../utils/audioClarity";
+import { dismissIncomingCallOverlayNotification } from "../utils/notifications";
 import { firebaseAuth } from "../services/firebaseClient";
 import {
   SurWebRtcCallSession,
@@ -56,6 +59,8 @@ interface VoiceCallModalProps {
   callId?: string;
   callType?: "audio" | "video";
   direction?: CallDirection;
+  autoAccept?: boolean;
+  appLocked?: boolean;
   language: LanguageCode;
   lowDataMode: boolean;
   callSoundEnabled?: boolean;
@@ -126,17 +131,17 @@ function getSurBackNativePlugin(): {
   }
 }
 
-function notifyNativeCallActive(active: boolean, isVideo = false): void {
+async function notifyNativeCallActive(active: boolean, isVideo = false): Promise<void> {
   try {
-    void getSurBackNativePlugin()?.setCallActive?.({ active, isVideo });
+    await getSurBackNativePlugin()?.setCallActive?.({ active, isVideo });
   } catch {
     // Ignore outside Android Capacitor
   }
 }
 
-function notifyNativeAudioOutput(mode: AudioOutputMode): void {
+async function notifyNativeAudioOutput(mode: AudioOutputMode): Promise<void> {
   try {
-    void getSurBackNativePlugin()?.setAudioOutputMode?.({ mode });
+    await getSurBackNativePlugin()?.setAudioOutputMode?.({ mode });
   } catch {
     // Ignore outside Android Capacitor
   }
@@ -165,6 +170,8 @@ export function VoiceCallModal({
   callId,
   callType = "audio",
   direction = "outgoing",
+  autoAccept = false,
+  appLocked = false,
   language,
   lowDataMode,
   callSoundEnabled = true,
@@ -244,6 +251,11 @@ export function VoiceCallModal({
   onCallIdReadyRef.current = onCallIdReady;
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
+  const audioOutputRef = useRef(audioOutput);
+  audioOutputRef.current = audioOutput;
+  const autoAcceptRef = useRef(autoAccept);
+  autoAcceptRef.current = autoAccept;
+  const autoAcceptedForCallRef = useRef<string | null>(null);
 
   const isVideo = callType === "video";
   const isDemoOrGroupPeer = Boolean(
@@ -302,7 +314,8 @@ export function VoiceCallModal({
       }
       if (stream) {
         audioEl.muted = false;
-        audioEl.volume = 1;
+        // Slight speaker headroom prevents hardware AEC saturation & shrill feedback when two phones are nearby
+        audioEl.volume = audioOutputRef.current === "speaker" ? 0.76 : 0.94;
         audioEl.play().catch(() => {});
       }
     }
@@ -547,6 +560,7 @@ export function VoiceCallModal({
       }
 
       if (rawStream) {
+        enforceCallAudioTrackProcessing(rawStream);
         // Use Android/Chromium native hardware-processed MediaStream directly for WebRTC calls.
         // Avoids extra Web Audio AudioContext + MediaStreamDestination DSP pipelines that crash
         // Android WebView audio renderers during MODE_IN_COMMUNICATION audio calls.
@@ -639,12 +653,9 @@ export function VoiceCallModal({
     setRtcState("idle");
     setPermissionNotice("");
     setAudioOutput(initialAudioMode);
-    // For outgoing video calls on Android, activate call mode right away;
-    // for incoming calls, keep normal loudspeaker/ring mode until user taps Accept so ringtone plays loudly!
-    if (callType === "video" && initialPhase === "outgoing") {
-      notifyNativeCallActive(true, true);
-    }
-
+    // For outgoing calls on Android, engage MODE_IN_COMMUNICATION BEFORE getUserMedia
+    // so Android hardware AEC & Noise Suppression bind cleanly to the call audio pipeline.
+    // For incoming calls, keep normal ring mode until the user taps Accept so ringtone plays loudly!
     const isRealFirebasePeer =
       !DEMO_AUTO_ANSWER_IDS.has(peer.id) &&
       !(typeof peer.id === "string" && peer.id.startsWith("grp_")) &&
@@ -677,6 +688,7 @@ export function VoiceCallModal({
           onRemoteStream: handleIncomingRemoteStream,
           onRemoteEnded: () => {
             if (cancelled || !mountedRef.current) return;
+            dismissIncomingCallOverlayNotification(callId);
             void rtcSessionRef.current?.close();
             rtcSessionRef.current = null;
             stopAllMediaResources();
@@ -697,11 +709,20 @@ export function VoiceCallModal({
     }
 
     const initializeCall = async () => {
+      // Engage Android MODE_IN_COMMUNICATION + AudioFocus + route BEFORE getUserMedia for outgoing calls
+      if (initialPhase !== "incoming") {
+        stopAllAppSounds();
+        await notifyNativeCallActive(true, callType === "video");
+        await notifyNativeAudioOutput(initialAudioMode);
+        if (cancelled || !mountedRef.current) return;
+      }
+
       // Camera ON immediately for Incoming Video Call (self-preview before Accept)
       // and Outgoing Video Call (self-preview while ringing).
-      // Incoming Audio Call acquires microphone right when user taps Accept.
+      // Incoming Audio Call (or autoAccept launch from notification) acquires mic+cam directly inside handleAcceptCall.
       const shouldAcquireNow =
-        callType === "video" || initialPhase !== "incoming";
+        !(initialPhase === "incoming" && autoAcceptRef.current) &&
+        (callType === "video" || initialPhase !== "incoming");
       let acquiredStream: MediaStream | null = null;
       if (shouldAcquireNow && (initialPhase !== "incoming" || phaseRef.current === "incoming")) {
         acquiredStream = await acquireMedia({
@@ -712,12 +733,6 @@ export function VoiceCallModal({
       }
 
       if (cancelled || !mountedRef.current) return;
-      // Only switch Android to MODE_IN_COMMUNICATION / earpiece for outgoing calls;
-      // incoming calls stay in loud loudspeaker ring mode until the user taps Accept.
-      if (initialPhase !== "incoming") {
-        notifyNativeCallActive(true, callType === "video");
-        notifyNativeAudioOutput(initialAudioMode);
-      }
       if (!isRealFirebasePeer) return;
 
       if (initialPhase === "outgoing") {
@@ -731,10 +746,12 @@ export function VoiceCallModal({
             onRemoteStream: handleIncomingRemoteStream,
             onRemoteAccepted: () => {
               if (cancelled || !mountedRef.current) return;
+              stopAllAppSounds();
               setPhase("active");
             },
             onRemoteEnded: (status) => {
               if (cancelled || !mountedRef.current) return;
+              dismissIncomingCallOverlayNotification(rtcSession.callId);
               void rtcSessionRef.current?.close();
               rtcSessionRef.current = null;
               stopAllMediaResources();
@@ -828,11 +845,14 @@ export function VoiceCallModal({
     });
   }, [cameraOff]);
 
-  // Sync Android native audio routing whenever speaker / earpiece / bluetooth mode changes
+  // Sync Android native audio routing & speaker volume headroom whenever speaker/earpiece/bluetooth changes
   // (never route incoming ringing calls to quiet earpiece before the user taps Accept)
   useEffect(() => {
     if (!peer || phase === "incoming") return;
-    notifyNativeAudioOutput(audioOutput);
+    void notifyNativeAudioOutput(audioOutput);
+    if (audioSinkElRef.current) {
+      audioSinkElRef.current.volume = audioOutput === "speaker" ? 0.76 : 0.94;
+    }
   }, [peer, phase, audioOutput]);
 
   // Ringing timer & 30-second unanswered timeout
@@ -888,17 +908,18 @@ export function VoiceCallModal({
   useEffect(() => {
     if (!peer || phase === "active" || ringElapsed < CALL_RING_TIMEOUT_SEC) return;
     const callerTimedOut = phase === "outgoing";
+    dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
     if (rtcSessionRef.current) {
       void rtcSessionRef.current.close(callerTimedOut ? "missed" : "ended");
       rtcSessionRef.current = null;
     }
     stopAllMediaResources();
     onCloseRef.current(callerTimedOut);
-  }, [peer, phase, ringElapsed, stopAllMediaResources]);
+  }, [peer, phase, ringElapsed, callId, stopAllMediaResources]);
 
   // Auto-minimize into floating PiP when user presses Home / switches away from app
   useEffect(() => {
-    if (!peer || phase === "incoming") return;
+    if (!peer || phase === "incoming" || appLocked) return;
     const handleVisibility = () => {
       if (document.hidden) {
         setMinimized(true);
@@ -974,6 +995,8 @@ export function VoiceCallModal({
         : phase === "outgoing"
           ? "missed"
           : "ended";
+    dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
+    stopAllAppSounds();
     if (rtcSessionRef.current) {
       void rtcSessionRef.current.close(terminalStatus);
       rtcSessionRef.current = null;
@@ -981,12 +1004,20 @@ export function VoiceCallModal({
     broadcastSignal("call:end");
     stopAllMediaResources();
     onClose(wasMissed);
-  }, [broadcastSignal, onClose, phase, stopAllMediaResources]);
+  }, [broadcastSignal, callId, onClose, phase, stopAllMediaResources]);
 
   const handleAcceptCall = useCallback(async () => {
     setQuickReplyOpen(false);
     setPhase("active");
     broadcastSignal("call:accept");
+    dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
+
+    // Stop ringtone synchronously & switch Android into MODE_IN_COMMUNICATION BEFORE opening mic
+    // so hardware AcousticEchoCanceler (AEC) + Noise Suppression bind cleanly from the first frame!
+    stopAllAppSounds();
+    await notifyNativeCallActive(true, isVideo);
+    await notifyNativeAudioOutput(audioOutput);
+    if (!mountedRef.current) return;
 
     // Ensure microphone (+ camera for video calls) is live upon accepting
     let stream = localStreamRef.current;
@@ -997,11 +1028,9 @@ export function VoiceCallModal({
         facing: facingMode,
         wantAudio: true,
       });
+    } else if (stream) {
+      enforceCallAudioTrackProcessing(stream);
     }
-
-    // Now that call is accepted, switch Android into communication audio mode & selected earpiece/speaker output
-    notifyNativeCallActive(true, isVideo);
-    notifyNativeAudioOutput(audioOutput);
 
     if (rtcSessionRef.current) {
       try {
@@ -1014,7 +1043,28 @@ export function VoiceCallModal({
         }
       }
     }
-  }, [acquireMedia, audioOutput, broadcastSignal, facingMode, isVideo]);
+  }, [acquireMedia, audioOutput, broadcastSignal, callId, facingMode, isVideo]);
+
+  // Auto-accept immediately when launched from native Android Full-Screen / Heads-Up Answer button
+  useEffect(() => {
+    if (!peer || !autoAccept || phase !== "incoming") return;
+    const key = callId || peer.id;
+    if (autoAcceptedForCallRef.current === key) return;
+    autoAcceptedForCallRef.current = key;
+    void handleAcceptCall();
+  }, [peer, autoAccept, phase, callId, handleAcceptCall]);
+
+  useEffect(() => {
+    const onAutoAccept = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ callId?: string }>).detail;
+      if (detail?.callId && callId && detail.callId !== callId) return;
+      if (phaseRef.current === "incoming") {
+        void handleAcceptCall();
+      }
+    };
+    window.addEventListener("sur:auto-accept-call", onAutoAccept);
+    return () => window.removeEventListener("sur:auto-accept-call", onAutoAccept);
+  }, [callId, handleAcceptCall]);
 
   const handleFlipCamera = useCallback(async () => {
     if (!isVideo) return;
@@ -1047,7 +1097,7 @@ export function VoiceCallModal({
   const handleSelectAudioOutput = useCallback(
     (mode: AudioOutputMode, deviceId?: string) => {
       setAudioOutput(mode);
-      notifyNativeAudioOutput(mode);
+      void notifyNativeAudioOutput(mode);
       if (deviceId) {
         setSelectedSinkId(deviceId);
         void applySinkId(deviceId);
@@ -1102,7 +1152,7 @@ export function VoiceCallModal({
         setAudioSheetOpen(false);
         return;
       }
-      if (phase === "active") {
+      if (phase === "active" && !appLocked) {
         setMinimized(true);
         return;
       }
@@ -1176,7 +1226,7 @@ export function VoiceCallModal({
   // =========================================================================
   // 1. MINIMIZED FLOATING PICTURE-IN-PICTURE (PiP) WINDOW (Audio & Video)
   // =========================================================================
-  if (minimized) {
+  if (minimized && !appLocked) {
     return (
       <>
         <audio ref={audioSinkElRef} autoPlay playsInline className="hidden" />
@@ -1352,19 +1402,27 @@ export function VoiceCallModal({
   // =========================================================================
   if (!isVideo) {
     return (
-      <div className="fixed inset-0 z-50 bg-[linear-gradient(180deg,#1580EA_0%,#167BE0_48%,#1166C2_100%)] text-white flex flex-col justify-between px-6 py-8 pt-safe pb-safe overflow-hidden select-none">
+      <div
+        className={`fixed inset-0 ${
+          appLocked ? "z-[120]" : "z-50"
+        } bg-[linear-gradient(180deg,#1580EA_0%,#167BE0_48%,#1166C2_100%)] text-white flex flex-col justify-between px-6 py-8 pt-safe pb-safe overflow-hidden select-none`}
+      >
         <audio ref={audioSinkElRef} autoPlay playsInline className="hidden" />
 
         {/* Top Bar: Minimize + Signal Status + Bluetooth Output */}
         <div className="relative z-10 w-full max-w-md mx-auto flex items-center justify-between pt-2">
-          <button
-            type="button"
-            onClick={() => setMinimized(true)}
-            aria-label={t.callModal.minimize}
-            className="w-11 h-11 rounded-full bg-white/12 hover:bg-white/22 flex items-center justify-center transition-colors active:scale-95"
-          >
-            <Minimize2 className="w-5 h-5 text-white" />
-          </button>
+          {!appLocked ? (
+            <button
+              type="button"
+              onClick={() => setMinimized(true)}
+              aria-label={t.callModal.minimize}
+              className="w-11 h-11 rounded-full bg-white/12 hover:bg-white/22 flex items-center justify-center transition-colors active:scale-95"
+            >
+              <Minimize2 className="w-5 h-5 text-white" />
+            </button>
+          ) : (
+            <div className="w-11 h-11" />
+          )}
 
           <div className="flex items-center gap-2 text-sm font-medium text-white/95">
             <Radio
@@ -1618,14 +1676,16 @@ export function VoiceCallModal({
                     {reply}
                   </button>
                 ))}
-                <button
-                  type="button"
-                  onClick={handleOpenChatFromIncoming}
-                  className="w-full text-start px-4 py-3 rounded-2xl bg-blue-50 text-[#167BE0] text-sm font-semibold flex items-center gap-2"
-                >
-                  <MessageCircle className="w-4 h-4" />
-                  <span>{t.callModal.writeCustomMessage}</span>
-                </button>
+                {!appLocked && (
+                  <button
+                    type="button"
+                    onClick={handleOpenChatFromIncoming}
+                    className="w-full text-start px-4 py-3 rounded-2xl bg-blue-50 text-[#167BE0] text-sm font-semibold flex items-center gap-2"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>{t.callModal.writeCustomMessage}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1728,7 +1788,11 @@ export function VoiceCallModal({
     phase === "incoming" || phase === "outgoing" || swappedVideo;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950 text-white flex flex-col justify-between overflow-hidden select-none">
+    <div
+      className={`fixed inset-0 ${
+        appLocked ? "z-[120]" : "z-50"
+      } bg-slate-950 text-white flex flex-col justify-between overflow-hidden select-none`}
+    >
       <audio ref={audioSinkElRef} autoPlay playsInline className="hidden" />
 
       {/* MAIN FULL-SCREEN VIDEO CANVAS */}
@@ -1877,14 +1941,16 @@ export function VoiceCallModal({
           /* Outgoing & Active Video Call Top Header: Minimize + Peer & MM:SS Timer + Flip Camera & Bluetooth */
           <div className="w-full max-w-3xl mx-auto flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <button
-                type="button"
-                onClick={() => setMinimized(true)}
-                aria-label={t.callModal.minimize}
-                className="w-11 h-11 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-sm flex items-center justify-center text-white shrink-0 active:scale-95 transition-all"
-              >
-                <Minimize2 className="w-5 h-5" />
-              </button>
+              {!appLocked && (
+                <button
+                  type="button"
+                  onClick={() => setMinimized(true)}
+                  aria-label={t.callModal.minimize}
+                  className="w-11 h-11 rounded-full bg-black/35 hover:bg-black/55 backdrop-blur-sm flex items-center justify-center text-white shrink-0 active:scale-95 transition-all"
+                >
+                  <Minimize2 className="w-5 h-5" />
+                </button>
+              )}
 
               <div className="min-w-0">
                 <h2 className="font-display font-bold text-lg text-white truncate leading-tight">
@@ -2230,14 +2296,16 @@ export function VoiceCallModal({
                   {reply}
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={handleOpenChatFromIncoming}
-                className="w-full text-start px-4 py-3 rounded-2xl bg-blue-50 text-[#167BE0] text-sm font-semibold flex items-center gap-2"
-              >
-                <MessageCircle className="w-4 h-4" />
-                <span>{t.callModal.writeCustomMessage}</span>
-              </button>
+              {!appLocked && (
+                <button
+                  type="button"
+                  onClick={handleOpenChatFromIncoming}
+                  className="w-full text-start px-4 py-3 rounded-2xl bg-blue-50 text-[#167BE0] text-sm font-semibold flex items-center gap-2"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  <span>{t.callModal.writeCustomMessage}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

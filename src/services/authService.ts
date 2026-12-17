@@ -6,6 +6,7 @@ import {
   signInWithEmailAndPassword,
   signInWithPhoneNumber,
   signOut as firebaseSignOut,
+  updateProfile as firebaseUpdateProfile,
   type ConfirmationResult,
   type User as FirebaseUser,
 } from "firebase/auth";
@@ -29,14 +30,14 @@ import type {
 } from "../types/chat";
 import {
   COUNTRY_CODES,
-  formatPhoneE164,
+  formatCountryPhoneError,
   isValidE164,
+  validatePhoneForCountry,
 } from "../utils/phone";
 import {
   claimSingleActiveSession,
   generateLoginSessionNonce,
   getDeviceSessionId,
-  getLegacyDeviceSessionId,
   getLocalSessionNonce,
   getSessionInvalidationReason,
   initDeviceSessionIdentity,
@@ -50,6 +51,7 @@ import {
   firebaseAuth,
   firebaseDb,
   handleFirestoreError,
+  isTransientNetworkError,
   OperationType,
   testFirestoreConnection,
 } from "./firebaseClient";
@@ -174,9 +176,100 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
+function isGenericDisplayName(name?: unknown): boolean {
+  if (typeof name !== "string") return true;
+  const trimmed = name.trim();
+  return !trimmed || /^sur\s*user$/i.test(trimmed);
+}
+
+function pickBestDisplayName(...candidates: unknown[]): string {
+  for (const cand of candidates) {
+    if (typeof cand === "string" && cand.trim() && !isGenericDisplayName(cand)) {
+      return cand.trim().slice(0, 60);
+    }
+  }
+  for (const cand of candidates) {
+    if (typeof cand === "string" && cand.trim()) {
+      return cand.trim().slice(0, 60);
+    }
+  }
+  return "SUR User";
+}
+
+function formatUserFriendlyWriteError(err: unknown, fallback: string): string {
+  const rawMsg = err instanceof Error ? err.message : String(err || "");
+  if (rawMsg.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawMsg) as { error?: string };
+      if (parsed?.error) return formatUserFriendlyWriteError(new Error(parsed.error), fallback);
+    } catch {
+      // Ignore JSON parse error
+    }
+  }
+  const lower = rawMsg.toLowerCase();
+  if (
+    lower.includes("missing or insufficient permissions") ||
+    lower.includes("permission-denied")
+  ) {
+    return "Unable to save changes due to Firestore permission rules. Please check your login session or try again.";
+  }
+  if (isTransientNetworkError(err)) {
+    return "Network connection is weak or offline. Please check your internet and try again.";
+  }
+  return rawMsg.trim() || fallback;
+}
+
+async function compactInlineAvatarDataUrl(
+  dataUrl: string,
+  maxLength = 150000
+): Promise<string> {
+  if (!dataUrl.startsWith("data:") || dataUrl.length <= maxLength) {
+    return dataUrl;
+  }
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const attempts: Array<{ size: number; quality: number }> = [
+          { size: 280, quality: 0.72 },
+          { size: 220, quality: 0.65 },
+          { size: 160, quality: 0.58 },
+        ];
+        for (const { size, quality } of attempts) {
+          const canvas = document.createElement("canvas");
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) break;
+          const minSide = Math.min(img.width, img.height);
+          const sx = Math.max(0, (img.width - minSide) / 2);
+          const sy =
+            img.height > img.width
+              ? Math.max(0, (img.height - minSide) * 0.3)
+              : Math.max(0, (img.height - minSide) / 2);
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          const out = canvas.toDataURL("image/jpeg", quality);
+          if (out.length <= maxLength) {
+            resolve(out);
+            return;
+          }
+        }
+      } catch {
+        // Fallback to input dataUrl
+      }
+      resolve(dataUrl);
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 function buildSanitizedProfileDoc(
   uid: string,
-  base: Partial<User> | null | undefined,
+  base: Partial<User> | Record<string, unknown> | null | undefined,
   overrides: {
     name?: string;
     phone?: string;
@@ -189,20 +282,34 @@ function buildSanitizedProfileDoc(
   },
   fallbackNow: number
 ) {
-  const rawName = (overrides.name ?? base?.name ?? "SUR User").trim();
-  const rawPhone = (overrides.phone ?? base?.phone ?? "").trim();
+  const b = (base || {}) as Record<string, unknown>;
+  const rawName = pickBestDisplayName(overrides.name, b.name);
+  const rawPhone = (
+    (typeof overrides.phone === "string" && overrides.phone.trim()) ||
+    (typeof b.phone === "string" && b.phone.trim()) ||
+    ""
+  ).trim();
   const rawCode = (
-    overrides.countryCode ??
-    base?.countryCode ??
+    (typeof overrides.countryCode === "string" && overrides.countryCode.trim()) ||
+    (typeof b.countryCode === "string" && b.countryCode.trim()) ||
     (rawPhone ? inferCountryCode(rawPhone) : "+1")
   ).trim();
-  const rawAvatar = overrides.avatar ?? base?.avatar ?? "";
+  const rawAvatar =
+    overrides.avatar !== undefined
+      ? overrides.avatar
+      : typeof b.avatar === "string"
+        ? b.avatar
+        : "";
   const rawStatus = (
     overrides.status ??
-    base?.status ??
+    (typeof b.status === "string" ? b.status : undefined) ??
     "Available on SUR"
   ).trim();
-  const rawLang = overrides.preferredLanguage ?? base?.preferredLanguage ?? "en";
+  const rawLang =
+    overrides.preferredLanguage ??
+    (typeof b.preferredLanguage === "string"
+      ? (b.preferredLanguage as LanguageCode)
+      : "en");
 
   return {
     id: uid,
@@ -210,7 +317,7 @@ function buildSanitizedProfileDoc(
     phone: (rawPhone.length >= 4 ? rawPhone : "+0000").slice(0, 20),
     countryCode: (rawCode.length >= 2 ? rawCode : "+1").slice(0, 6),
     avatar:
-      typeof rawAvatar === "string" && rawAvatar.length <= 160000
+      typeof rawAvatar === "string" && rawAvatar.length <= 780000
         ? rawAvatar
         : "",
     status: (rawStatus || "Available on SUR").slice(0, 120),
@@ -218,12 +325,12 @@ function buildSanitizedProfileDoc(
     online:
       typeof overrides.online === "boolean"
         ? overrides.online
-        : typeof base?.online === "boolean"
-        ? base.online
-        : true,
+        : typeof b.online === "boolean"
+          ? b.online
+          : true,
     createdAt:
-      typeof base?.createdAt === "number" && Number.isFinite(base.createdAt)
-        ? base.createdAt
+      typeof b.createdAt === "number" && Number.isFinite(b.createdAt)
+        ? b.createdAt
         : fallbackNow,
     lastSeenAt: overrides.lastSeenAt,
   };
@@ -411,35 +518,48 @@ function sanitizeAuthUser(
   const fbUser =
     firebaseAuth.currentUser?.uid === uid ? firebaseAuth.currentUser : null;
   const cached = cachedFallback?.id === uid ? cachedFallback : null;
+  const savedAcct = loadDeviceAccounts().find((a) => a.id === uid) || null;
   const resolvedPhone =
     (typeof data.phone === "string" && data.phone.trim()) ||
     (typeof fbUser?.phoneNumber === "string" && fbUser.phoneNumber.trim()) ||
     recoverPhoneFromInternalEmail(fbUser?.email) ||
     (typeof cached?.phone === "string" && cached.phone.trim()) ||
+    (typeof savedAcct?.phone === "string" && savedAcct.phone.trim()) ||
     "";
   const resolvedCountryCode =
     (typeof data.countryCode === "string" && data.countryCode.trim()) ||
     (resolvedPhone ? inferCountryCode(resolvedPhone) : "") ||
     (typeof cached?.countryCode === "string" && cached.countryCode.trim()) ||
+    (typeof savedAcct?.countryCode === "string" && savedAcct.countryCode.trim()) ||
     "";
-  const resolvedName =
-    (typeof data.name === "string" && data.name.trim()) ||
-    (typeof cached?.name === "string" && cached.name.trim()) ||
-    (typeof fbUser?.displayName === "string" && fbUser.displayName.trim()) ||
-    resolvedPhone ||
-    "SUR User";
+  const resolvedName = pickBestDisplayName(
+    data.name,
+    cached?.name,
+    savedAcct?.name,
+    fbUser?.displayName,
+    resolvedPhone,
+    "SUR User"
+  );
   const now = Date.now();
   return {
     id: uid,
     name: resolvedName,
     phone: resolvedPhone,
     countryCode: resolvedCountryCode,
-    avatar: typeof data.avatar === "string" ? data.avatar : "",
+    avatar:
+      (typeof data.avatar === "string" && data.avatar) ||
+      (typeof cached?.avatar === "string" && cached.avatar) ||
+      (typeof savedAcct?.avatar === "string" && savedAcct.avatar) ||
+      "",
     status:
       (typeof data.status === "string" && data.status.trim()) ||
+      (typeof cached?.status === "string" && cached.status.trim()) ||
+      (typeof savedAcct?.status === "string" && savedAcct.status.trim()) ||
       "Available on SUR",
     preferredLanguage: normalizeProfileLanguage(
-      data.preferredLanguage || cached?.preferredLanguage
+      data.preferredLanguage ||
+        cached?.preferredLanguage ||
+        savedAcct?.preferredLanguage
     ),
     online: typeof data.online === "boolean" ? data.online : true,
     createdAt:
@@ -448,7 +568,10 @@ function sanitizeAuthUser(
         : typeof cached?.createdAt === "number" &&
             Number.isFinite(cached.createdAt)
           ? cached.createdAt
-          : now,
+          : typeof savedAcct?.createdAt === "number" &&
+              Number.isFinite(savedAcct.createdAt)
+            ? savedAcct.createdAt
+            : now,
     lastSeenAt:
       typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt)
         ? data.lastSeenAt
@@ -465,7 +588,7 @@ async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
   ]);
 
   if (userRes.status === "rejected") {
-    if (isNetworkFailure(userRes.reason)) {
+    if (isNetworkFailure(userRes.reason) || isTransientNetworkError(userRes.reason)) {
       const cached = getCachedUser();
       if (cached && cached.id === uid) {
         return sanitizeAuthUser(
@@ -474,6 +597,10 @@ async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
           { ...DEFAULT_PREFERENCES, ...(cached.preferences || {}) },
           cached
         );
+      }
+      const saved = loadDeviceAccounts().find((a) => a.id === uid);
+      if (saved) {
+        return sanitizeAuthUser(uid, saved, { ...DEFAULT_PREFERENCES }, null);
       }
       return null;
     }
@@ -498,9 +625,46 @@ async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
   return sanitizeAuthUser(uid, base, prefs, getCachedUser());
 }
 
+async function findExistingProfileByPhone(
+  e164: string,
+  excludeUid?: string
+): Promise<User | null> {
+  if (!e164) return null;
+  try {
+    const q = query(
+      collection(firebaseDb, "users"),
+      where("phone", "==", e164),
+      limit(5)
+    );
+    const snap = await getDocs(q);
+    for (const d of snap.docs) {
+      if (excludeUid && d.id === excludeUid) continue;
+      const sanitized = sanitizeAuthUser(
+        d.id,
+        d.data() as Partial<User>,
+        { ...DEFAULT_PREFERENCES },
+        getCachedUser()
+      );
+      if (sanitized.phone === e164) {
+        return sanitized;
+      }
+    }
+  } catch {
+    // Ignore permission/offline error on secondary phone lookup
+  }
+  const cached = getCachedUser();
+  if (cached && cached.phone === e164) return cached;
+  const saved = loadDeviceAccounts().find((a) => a.phone === e164);
+  if (saved) {
+    return sanitizeAuthUser(saved.id, saved, { ...DEFAULT_PREFERENCES }, null);
+  }
+  return null;
+}
+
 export interface SignInParams {
   name: string;
   countryCode: string;
+  countryIso?: string;
   rawPhone: string;
   preferredLanguage: LanguageCode;
 }
@@ -533,7 +697,8 @@ export interface AuthProvider {
   updatePhone(
     token: string,
     countryCode: string,
-    rawPhone: string
+    rawPhone: string,
+    countryIso?: string
   ): Promise<User>;
 }
 
@@ -575,7 +740,83 @@ class SurAuthService implements AuthProvider {
     try {
       const firebaseUser = await waitForFirebaseAuthReady();
       if (firebaseUser) {
-        const profile = await fetchUserProfileWithSettings(firebaseUser.uid);
+        let profile = await fetchUserProfileWithSettings(firebaseUser.uid);
+
+        // If Firebase Auth is still signed in after an app update/cache reset and Firestore profile wasn't returned yet,
+        // recover from cached user / device account / phone lookup rather than silently logging out or creating a duplicate user.
+        if (!profile) {
+          const cached = getCachedUser();
+          const savedAcct = loadDeviceAccounts().find(
+            (a) => a.id === firebaseUser.uid
+          );
+          const recoveredPhone =
+            (typeof firebaseUser.phoneNumber === "string" &&
+              firebaseUser.phoneNumber.trim()) ||
+            recoverPhoneFromInternalEmail(firebaseUser.email) ||
+            cached?.phone ||
+            savedAcct?.phone ||
+            "";
+          const phoneMatch = recoveredPhone
+            ? await findExistingProfileByPhone(recoveredPhone, firebaseUser.uid)
+            : null;
+          const matchingCached =
+            cached?.id === firebaseUser.uid ? cached : null;
+          const fallbackName = pickBestDisplayName(
+            firebaseUser.displayName,
+            matchingCached?.name,
+            savedAcct?.name,
+            recoveredPhone
+          );
+          const fallbackLang =
+            matchingCached?.preferredLanguage ||
+            savedAcct?.preferredLanguage ||
+            "en";
+          const fallbackBase: Partial<User> | null =
+            matchingCached ||
+            savedAcct ||
+            phoneMatch ||
+            (recoveredPhone
+              ? {
+                  id: firebaseUser.uid,
+                  name: fallbackName,
+                  phone: recoveredPhone,
+                  countryCode: inferCountryCode(recoveredPhone),
+                  preferredLanguage: fallbackLang,
+                }
+              : null);
+
+          if (fallbackBase) {
+            const mergedFallbackPrefs: UserPreferences = {
+              ...DEFAULT_PREFERENCES,
+              ...(cached?.id === firebaseUser.uid ? cached.preferences || {} : {}),
+            };
+            profile = sanitizeAuthUser(
+              firebaseUser.uid,
+              fallbackBase,
+              mergedFallbackPrefs,
+              cached
+            );
+            const sanitizedSeed = buildSanitizedProfileDoc(
+              firebaseUser.uid,
+              profile,
+              {
+                name: profile.name,
+                phone: profile.phone,
+                countryCode: profile.countryCode,
+                avatar: profile.avatar,
+                status: profile.status,
+                preferredLanguage: profile.preferredLanguage,
+                online: true,
+                lastSeenAt: Date.now(),
+              },
+              profile.createdAt || Date.now()
+            );
+            setDoc(doc(firebaseDb, "users", firebaseUser.uid), sanitizedSeed).catch(
+              () => {}
+            );
+          }
+        }
+
         if (profile) {
           const now = Date.now();
           const invalidReason = getSessionInvalidationReason(profile.preferences);
@@ -592,7 +833,8 @@ class SurAuthService implements AuthProvider {
           // Seamlessly preserve or migrate single-device session lock for the active owner
           const existingRemoteNonce = profile.preferences?.activeSessionNonce;
           const localNonce = getLocalSessionNonce();
-          let resolvedNonce = localNonce || existingRemoteNonce || generateLoginSessionNonce();
+          const resolvedNonce =
+            localNonce || existingRemoteNonce || generateLoginSessionNonce();
           if (!localNonce) {
             setLocalSessionNonce(resolvedNonce);
           }
@@ -614,7 +856,8 @@ class SurAuthService implements AuthProvider {
                     resolvedNonce
                   ),
                   revokedSessionIds: profile.preferences?.revokedSessionIds || [],
-                  activeSessionDeviceId: profile.preferences?.activeSessionDeviceId || deviceId,
+                  activeSessionDeviceId:
+                    profile.preferences?.activeSessionDeviceId || deviceId,
                   activeSessionNonce: existingRemoteNonce,
                   activeSessionStartedAt:
                     profile.preferences?.activeSessionStartedAt || now,
@@ -681,18 +924,31 @@ class SurAuthService implements AuthProvider {
     if (!/^\+\d{1,4}$/.test(cleanCode)) {
       throw new Error("Please select a valid country code.");
     }
-    const { e164 } = formatPhoneE164(cleanCode, params.rawPhone);
-    if (!isValidE164(e164)) {
-      throw new Error("Please enter a valid phone number.");
+    const phoneCheck = validatePhoneForCountry(
+      cleanCode,
+      params.rawPhone,
+      params.countryIso
+    );
+    if (!phoneCheck.valid) {
+      throw new Error(
+        formatCountryPhoneError(phoneCheck, params.preferredLanguage || "en")
+      );
     }
+    const { e164 } = phoneCheck;
 
     const email = phoneToInternalEmail(e164);
     const secret = phoneToInternalSecret(e164);
 
     // Cleanly close any prior different-phone session on this phone (1 phone = 1 active SUR account)
-    const previousUid = firebaseAuth.currentUser?.uid;
-    const previousEmail = firebaseAuth.currentUser?.email;
-    if (previousUid && previousEmail && previousEmail.toLowerCase() !== email.toLowerCase()) {
+    const previousUser = firebaseAuth.currentUser;
+    const previousUid = previousUser?.uid;
+    const previousEmail = previousUser?.email;
+    const alreadySignedInSamePhone = Boolean(
+      previousUser &&
+        previousEmail &&
+        previousEmail.toLowerCase() === email.toLowerCase()
+    );
+    if (previousUid && previousEmail && !alreadySignedInSamePhone) {
       updateDoc(doc(firebaseDb, "users", previousUid), {
         online: false,
         lastSeenAt: Date.now(),
@@ -705,54 +961,90 @@ class SurAuthService implements AuthProvider {
 
     let firebaseUser: FirebaseUser;
     try {
-      try {
-        const cred = await signInWithEmailAndPassword(
-          firebaseAuth,
-          email,
-          secret
-        );
-        firebaseUser = cred.user;
-      } catch (signInErr: unknown) {
-        const code = (signInErr as { code?: string })?.code || "";
-        if (
-          code === "auth/user-not-found" ||
-          code === "auth/invalid-credential" ||
-          code === "auth/wrong-password"
-        ) {
-          try {
-            const created = await createUserWithEmailAndPassword(
-              firebaseAuth,
-              email,
-              secret
-            );
-            firebaseUser = created.user;
-          } catch (createErr: unknown) {
-            const createCode = (createErr as { code?: string })?.code || "";
+      if (alreadySignedInSamePhone && previousUser) {
+        firebaseUser = previousUser;
+      } else {
+        try {
+          const cred = await signInWithEmailAndPassword(
+            firebaseAuth,
+            email,
+            secret
+          );
+          firebaseUser = cred.user;
+        } catch (signInErr: unknown) {
+          const code = (signInErr as { code?: string })?.code || "";
+          if (
+            code === "auth/user-not-found" ||
+            code === "auth/invalid-credential" ||
+            code === "auth/wrong-password"
+          ) {
+            try {
+              const created = await createUserWithEmailAndPassword(
+                firebaseAuth,
+                email,
+                secret
+              );
+              firebaseUser = created.user;
+            } catch (createErr: unknown) {
+              const createCode = (createErr as { code?: string })?.code || "";
+              if (
+                createCode === "auth/operation-not-allowed" ||
+                createCode === "auth/admin-restricted-operation"
+              ) {
+                const cachedSame = getCachedUser();
+                if (
+                  previousUser &&
+                  previousUser.isAnonymous &&
+                  cachedSame?.id === previousUser.uid &&
+                  cachedSame.phone === e164
+                ) {
+                  firebaseUser = previousUser;
+                } else {
+                  const anon = await signInAnonymously(firebaseAuth);
+                  firebaseUser = anon.user;
+                }
+              } else {
+                throw createErr;
+              }
+            }
+          } else if (
+            code === "auth/operation-not-allowed" ||
+            code === "auth/admin-restricted-operation"
+          ) {
+            const cachedSame = getCachedUser();
             if (
-              createCode === "auth/operation-not-allowed" ||
-              createCode === "auth/admin-restricted-operation"
+              previousUser &&
+              previousUser.isAnonymous &&
+              cachedSame?.id === previousUser.uid &&
+              cachedSame.phone === e164
             ) {
+              firebaseUser = previousUser;
+            } else {
               const anon = await signInAnonymously(firebaseAuth);
               firebaseUser = anon.user;
-            } else {
-              throw createErr;
             }
+          } else {
+            throw signInErr;
           }
-        } else if (
-          code === "auth/operation-not-allowed" ||
-          code === "auth/admin-restricted-operation"
-        ) {
-          const anon = await signInAnonymously(firebaseAuth);
-          firebaseUser = anon.user;
-        } else {
-          throw signInErr;
         }
       }
     } catch (err: unknown) {
-      if (isNetworkFailure(err)) {
-        const offlineSession = localStore.signInWithPhone(params);
-        setStoredToken(offlineSession.token);
-        return offlineSession;
+      if (isNetworkFailure(err) || isTransientNetworkError(err)) {
+        const cached = getCachedUser();
+        if (
+          firebaseAuth.currentUser &&
+          cached &&
+          cached.id === firebaseAuth.currentUser.uid &&
+          cached.phone === e164
+        ) {
+          const token = await firebaseAuth.currentUser
+            .getIdToken()
+            .catch(() => firebaseAuth.currentUser!.uid);
+          return { user: cached, token, isNew: false };
+        }
+        throw new Error(
+          "No internet connection. Please connect to the internet to sign in to your SUR account."
+        );
       }
       const code = (err as { code?: string })?.code || "";
       if (code === "auth/configuration-not-found") {
@@ -778,8 +1070,37 @@ class SurAuthService implements AuthProvider {
     let existingUser: User | null = null;
     try {
       existingUser = await fetchUserProfileWithSettings(uid);
-    } catch {
-      existingUser = null;
+    } catch (fetchErr: unknown) {
+      if (isNetworkFailure(fetchErr) || isTransientNetworkError(fetchErr)) {
+        const cached = getCachedUser();
+        const savedAcct = loadDeviceAccounts().find(
+          (a) => a.id === uid || a.phone === e164
+        );
+        if (cached && (cached.id === uid || cached.phone === e164)) {
+          existingUser = {
+            ...cached,
+            id: uid,
+          };
+        } else if (savedAcct) {
+          existingUser = sanitizeAuthUser(
+            uid,
+            savedAcct,
+            { ...DEFAULT_PREFERENCES },
+            null
+          );
+        } else {
+          throw new Error(
+            "Unable to load your profile due to a weak or offline network. Please try again."
+          );
+        }
+      } else {
+        existingUser = null;
+      }
+    }
+
+    let recoveredPriorPhoneProfile: User | null = null;
+    if (!existingUser) {
+      recoveredPriorPhoneProfile = await findExistingProfileByPhone(e164, uid);
     }
 
     let isNew = false;
@@ -787,10 +1108,18 @@ class SurAuthService implements AuthProvider {
 
     await initDeviceSessionIdentity().catch(() => {});
     const deviceId = getDeviceSessionId();
-    // Mint a fresh per-login session nonce & atomically claim exclusive single-device ownership
     const sessionNonce = generateLoginSessionNonce();
     setLocalSessionNonce(sessionNonce);
     setForcedLogoutReason(null);
+
+    const existingSource = existingUser || recoveredPriorPhoneProfile;
+    const resolvedLoginName = !isGenericDisplayName(cleanName)
+      ? cleanName.slice(0, 60)
+      : pickBestDisplayName(
+          existingSource?.name,
+          firebaseUser.displayName,
+          cleanName
+        );
 
     if (existingUser) {
       const nextLang = normalizeProfileLanguage(
@@ -825,7 +1154,7 @@ class SurAuthService implements AuthProvider {
         },
       };
       const updatePayload = {
-        name: cleanName.slice(0, 60),
+        name: resolvedLoginName,
         phone: e164,
         countryCode: cleanCode,
         preferredLanguage: nextLang,
@@ -835,13 +1164,15 @@ class SurAuthService implements AuthProvider {
       try {
         await updateDoc(userRef, updatePayload);
       } catch {
-        // Legacy user docs can fail merge-update due to extra keys, oversized avatar, or old fields.
-        // Heal the profile document cleanly with strictly schema-valid keys while keeping id & createdAt.
+        const rawSnap = await getDoc(userRef).catch(() => null);
+        const rawDocData = rawSnap?.exists()
+          ? (rawSnap.data() as Record<string, unknown>)
+          : existingUser;
         const sanitizedDoc = buildSanitizedProfileDoc(
           uid,
-          existingUser,
+          rawDocData,
           updatePayload,
-          now
+          existingUser.createdAt || now
         );
         try {
           await setDoc(userRef, sanitizedDoc);
@@ -854,7 +1185,6 @@ class SurAuthService implements AuthProvider {
           );
         }
       }
-      // Write session lock synchronously (undefined-stripped) so this device cleanly owns the session
       try {
         await writePrivateSettingsSafe(uid, mergedPrefs, now, { merge: true });
       } catch (settingsErr) {
@@ -871,7 +1201,7 @@ class SurAuthService implements AuthProvider {
         id: uid,
         avatar:
           typeof existingUser.avatar === "string" &&
-          existingUser.avatar.length <= 160000
+          existingUser.avatar.length <= 780000
             ? existingUser.avatar
             : "",
         status:
@@ -881,10 +1211,11 @@ class SurAuthService implements AuthProvider {
         preferences: mergedPrefs,
       };
     } else {
-      isNew = true;
+      isNew = !recoveredPriorPhoneProfile;
       const singleClaim = claimSingleActiveSession([], [], sessionNonce, now);
       const initialPrefs: UserPreferences = {
         ...DEFAULT_PREFERENCES,
+        ...(recoveredPriorPhoneProfile?.preferences || {}),
         activeSessions: singleClaim.activeSessions,
         revokedSessionIds: singleClaim.revokedSessionIds,
         activeSessionDeviceId: singleClaim.activeSessionDeviceId,
@@ -900,14 +1231,27 @@ class SurAuthService implements AuthProvider {
       };
       const profileDoc = {
         id: uid,
-        name: cleanName.slice(0, 60),
+        name: resolvedLoginName,
         phone: e164,
         countryCode: cleanCode,
-        avatar: "",
-        status: "Available on SUR",
-        preferredLanguage: normalizeProfileLanguage(params.preferredLanguage),
+        avatar:
+          typeof recoveredPriorPhoneProfile?.avatar === "string" &&
+          recoveredPriorPhoneProfile.avatar.length <= 780000
+            ? recoveredPriorPhoneProfile.avatar
+            : "",
+        status:
+          (typeof recoveredPriorPhoneProfile?.status === "string"
+            ? recoveredPriorPhoneProfile.status.trim().slice(0, 120)
+            : "") || "Available on SUR",
+        preferredLanguage: normalizeProfileLanguage(
+          params.preferredLanguage || recoveredPriorPhoneProfile?.preferredLanguage
+        ),
         online: true,
-        createdAt: now,
+        createdAt:
+          typeof recoveredPriorPhoneProfile?.createdAt === "number" &&
+          recoveredPriorPhoneProfile.createdAt > 0
+            ? recoveredPriorPhoneProfile.createdAt
+            : now,
         lastSeenAt: now,
       };
       try {
@@ -928,6 +1272,16 @@ class SurAuthService implements AuthProvider {
         ...profileDoc,
         preferences: initialPrefs,
       };
+    }
+
+    if (
+      finalUser.name &&
+      !isGenericDisplayName(finalUser.name) &&
+      firebaseUser.displayName !== finalUser.name
+    ) {
+      firebaseUpdateProfile(firebaseUser, { displayName: finalUser.name }).catch(
+        () => {}
+      );
     }
 
     const token = await firebaseUser.getIdToken().catch(() => uid);
@@ -1177,11 +1531,14 @@ class SurAuthService implements AuthProvider {
     if (token.startsWith("local_tok_")) {
       return localStore.updateProfile(token, updates);
     }
-    const uid = firebaseAuth.currentUser?.uid;
+    const readyUser =
+      firebaseAuth.currentUser || (await waitForFirebaseAuthReady());
+    const uid = readyUser?.uid;
     if (!uid) throw new Error("Authentication required.");
 
+    const now = Date.now();
     const cleanUpdates: Record<string, unknown> = {
-      lastSeenAt: Date.now(),
+      lastSeenAt: now,
     };
     if (typeof updates.name === "string" && updates.name.trim()) {
       cleanUpdates.name = updates.name.trim().slice(0, 60);
@@ -1191,7 +1548,9 @@ class SurAuthService implements AuthProvider {
         updates.status.trim().slice(0, 120) || "Available on SUR";
     }
     if (updates.preferredLanguage) {
-      cleanUpdates.preferredLanguage = updates.preferredLanguage;
+      cleanUpdates.preferredLanguage = normalizeProfileLanguage(
+        updates.preferredLanguage
+      );
     }
     if (typeof updates.avatar === "string") {
       if (updates.avatar.startsWith("data:")) {
@@ -1200,58 +1559,175 @@ class SurAuthService implements AuthProvider {
         const ext = detectedMime.includes("png")
           ? "png"
           : detectedMime.includes("webp")
-          ? "webp"
-          : "jpg";
-        const storagePath = `avatars/${uid}/avatar_${Date.now()}.${ext}`;
-        const downloadUrl = await uploadBase64ToStorage(
+            ? "webp"
+            : "jpg";
+        const storagePath = `avatars/${uid}/avatar_${now}.${ext}`;
+        let resolvedAvatar = await uploadBase64ToStorage(
           storagePath,
           updates.avatar,
           detectedMime
         );
-        cleanUpdates.avatar = downloadUrl;
+        if (resolvedAvatar.startsWith("data:") && resolvedAvatar.length > 150000) {
+          resolvedAvatar = await compactInlineAvatarDataUrl(
+            resolvedAvatar,
+            150000
+          );
+        }
+        cleanUpdates.avatar = resolvedAvatar;
       } else {
-        cleanUpdates.avatar = updates.avatar.slice(0, 160000);
+        cleanUpdates.avatar = updates.avatar.slice(0, 780000);
       }
     }
 
+    const userRef = doc(firebaseDb, "users", uid);
     try {
-      await updateDoc(doc(firebaseDb, "users", uid), cleanUpdates);
+      await updateDoc(userRef, cleanUpdates);
     } catch (err) {
+      const rawSnap = await getDoc(userRef).catch(() => null);
+      const rawData = rawSnap?.exists()
+        ? (rawSnap.data() as Record<string, unknown>)
+        : null;
+      const cached = getCachedUser();
+      const savedAcct = loadDeviceAccounts().find((a) => a.id === uid) || null;
+      const fbUser = readyUser;
+
+      const recoveredPhone =
+        (typeof rawData?.phone === "string" && rawData.phone.trim()) ||
+        (cached?.id === uid && cached.phone) ||
+        savedAcct?.phone ||
+        fbUser?.phoneNumber ||
+        recoverPhoneFromInternalEmail(fbUser?.email) ||
+        "";
+      const recoveredCountryCode =
+        (typeof rawData?.countryCode === "string" &&
+          rawData.countryCode.trim().length >= 2 &&
+          rawData.countryCode.trim()) ||
+        (cached?.id === uid && cached.countryCode) ||
+        savedAcct?.countryCode ||
+        (recoveredPhone ? inferCountryCode(recoveredPhone) : "+1");
+
+      const baseForHeal: Record<string, unknown> = {
+        ...(rawData || {}),
+        name: pickBestDisplayName(
+          rawData?.name,
+          cached?.id === uid ? cached.name : undefined,
+          savedAcct?.name,
+          fbUser?.displayName,
+          recoveredPhone
+        ),
+        phone: recoveredPhone,
+        countryCode: recoveredCountryCode,
+        avatar:
+          typeof rawData?.avatar === "string"
+            ? rawData.avatar
+            : cached?.id === uid
+              ? cached.avatar
+              : savedAcct?.avatar || "",
+        status:
+          (typeof rawData?.status === "string" && rawData.status.trim()) ||
+          (cached?.id === uid ? cached.status : undefined) ||
+          savedAcct?.status ||
+          "Available on SUR",
+        preferredLanguage:
+          (typeof rawData?.preferredLanguage === "string" &&
+            rawData.preferredLanguage) ||
+          (cached?.id === uid ? cached.preferredLanguage : undefined) ||
+          savedAcct?.preferredLanguage ||
+          "en",
+        createdAt:
+          typeof rawData?.createdAt === "number" &&
+          Number.isFinite(rawData.createdAt)
+            ? rawData.createdAt
+            : cached?.id === uid &&
+                typeof cached.createdAt === "number" &&
+                Number.isFinite(cached.createdAt)
+              ? cached.createdAt
+              : savedAcct?.createdAt || now,
+      };
+
+      const sanitizedDoc = buildSanitizedProfileDoc(
+        uid,
+        baseForHeal,
+        {
+          name:
+            typeof cleanUpdates.name === "string"
+              ? cleanUpdates.name
+              : undefined,
+          status:
+            typeof cleanUpdates.status === "string"
+              ? cleanUpdates.status
+              : undefined,
+          avatar:
+            typeof cleanUpdates.avatar === "string"
+              ? cleanUpdates.avatar
+              : undefined,
+          preferredLanguage: cleanUpdates.preferredLanguage as
+            | LanguageCode
+            | undefined,
+          lastSeenAt: now,
+        },
+        now
+      );
+
       try {
-        const current = await fetchUserProfileWithSettings(uid);
-        const now = Date.now();
-        await setDoc(
-          doc(firebaseDb, "users", uid),
-          buildSanitizedProfileDoc(
-            uid,
-            current,
-            {
-              name:
-                typeof cleanUpdates.name === "string"
-                  ? cleanUpdates.name
-                  : undefined,
-              status:
-                typeof cleanUpdates.status === "string"
-                  ? cleanUpdates.status
-                  : undefined,
-              avatar:
-                typeof cleanUpdates.avatar === "string"
-                  ? cleanUpdates.avatar
-                  : undefined,
-              preferredLanguage: cleanUpdates.preferredLanguage as
-                | LanguageCode
-                | undefined,
-              lastSeenAt: now,
-            },
-            now
+        await setDoc(userRef, sanitizedDoc);
+      } catch (fallbackErr) {
+        console.error(
+          "Firestore profile update error:",
+          err,
+          "fallback:",
+          fallbackErr
+        );
+        throw new Error(
+          formatUserFriendlyWriteError(
+            fallbackErr,
+            formatUserFriendlyWriteError(err, "Failed to update profile.")
           )
         );
-      } catch {
-        handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
       }
     }
 
-    const updated = await fetchUserProfileWithSettings(uid);
+    if (
+      typeof cleanUpdates.name === "string" &&
+      !isGenericDisplayName(cleanUpdates.name) &&
+      readyUser &&
+      readyUser.displayName !== cleanUpdates.name
+    ) {
+      firebaseUpdateProfile(readyUser, { displayName: cleanUpdates.name }).catch(
+        () => {}
+      );
+    }
+
+    let updated: User | null = null;
+    try {
+      updated = await fetchUserProfileWithSettings(uid);
+    } catch {
+      updated = null;
+    }
+    if (!updated) {
+      const prev = getCachedUser();
+      if (prev && prev.id === uid) {
+        updated = {
+          ...prev,
+          ...(typeof cleanUpdates.name === "string"
+            ? { name: cleanUpdates.name }
+            : {}),
+          ...(typeof cleanUpdates.status === "string"
+            ? { status: cleanUpdates.status }
+            : {}),
+          ...(typeof cleanUpdates.avatar === "string"
+            ? { avatar: cleanUpdates.avatar }
+            : {}),
+          ...(cleanUpdates.preferredLanguage
+            ? {
+                preferredLanguage:
+                  cleanUpdates.preferredLanguage as LanguageCode,
+              }
+            : {}),
+          lastSeenAt: now,
+        };
+      }
+    }
     if (!updated) throw new Error("Failed to reload updated profile.");
     setCachedUser(updated);
     saveDeviceAccount(updated);
@@ -1261,18 +1737,32 @@ class SurAuthService implements AuthProvider {
   async updatePhone(
     token: string,
     countryCode: string,
-    rawPhone: string
+    rawPhone: string,
+    countryIso?: string
   ): Promise<User> {
     if (token.startsWith("local_tok_")) {
-      return localStore.updatePhone(token, countryCode, rawPhone);
+      return localStore.updatePhone(token, countryCode, rawPhone, countryIso);
     }
-    const uid = firebaseAuth.currentUser?.uid;
+    const readyUser =
+      firebaseAuth.currentUser || (await waitForFirebaseAuthReady());
+    const uid = readyUser?.uid;
     if (!uid) throw new Error("Authentication required.");
 
-    const { e164 } = formatPhoneE164(countryCode.trim(), rawPhone);
-    if (!isValidE164(e164)) {
-      throw new Error("Please enter a valid phone number.");
+    const cachedPrev = getCachedUser();
+    const phoneCheck = validatePhoneForCountry(
+      countryCode.trim(),
+      rawPhone,
+      countryIso
+    );
+    if (!phoneCheck.valid) {
+      throw new Error(
+        formatCountryPhoneError(
+          phoneCheck,
+          cachedPrev?.preferredLanguage || "en"
+        )
+      );
     }
+    const { e164 } = phoneCheck;
 
     try {
       const existingQ = query(
@@ -1300,7 +1790,7 @@ class SurAuthService implements AuthProvider {
           doc(firebaseDb, "users", uid),
           buildSanitizedProfileDoc(
             uid,
-            current,
+            current || cachedPrev,
             {
               countryCode: countryCode.trim(),
               phone: e164,
@@ -1317,7 +1807,10 @@ class SurAuthService implements AuthProvider {
       ) {
         throw err;
       }
-      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      console.error("Firestore phone update error:", err);
+      throw new Error(
+        formatUserFriendlyWriteError(err, "Failed to update phone number.")
+      );
     }
 
     const updated = await fetchUserProfileWithSettings(uid);
@@ -1334,7 +1827,9 @@ class SurAuthService implements AuthProvider {
     if (token.startsWith("local_tok_")) {
       return localStore.updatePreferences(token, updates);
     }
-    const uid = firebaseAuth.currentUser?.uid;
+    const readyUser =
+      firebaseAuth.currentUser || (await waitForFirebaseAuthReady());
+    const uid = readyUser?.uid;
     if (!uid) throw new Error("Authentication required.");
 
     const current = await fetchUserProfileWithSettings(uid);

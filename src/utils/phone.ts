@@ -41,14 +41,81 @@ export const COUNTRY_CODES: CountryOption[] = [
   { iso: "MA", name: "Morocco", nativeName: "المغرب", dialCode: "+212", flag: "🇲🇦", example: "612345678" },
 ];
 
+export interface CountryPhoneRule {
+  iso: string;
+  dialCode: string;
+  pattern: RegExp;
+  minDigits: number;
+  maxDigits: number;
+}
+
+export const COUNTRY_PHONE_RULES: Record<string, CountryPhoneRule> = {
+  BD: { iso: "BD", dialCode: "+880", pattern: /^1[3-9]\d{8}$/, minDigits: 10, maxDigits: 10 },
+  SA: { iso: "SA", dialCode: "+966", pattern: /^5\d{8}$/, minDigits: 9, maxDigits: 9 },
+  AE: { iso: "AE", dialCode: "+971", pattern: /^5\d{8}$/, minDigits: 9, maxDigits: 9 },
+  IN: { iso: "IN", dialCode: "+91", pattern: /^[6-9]\d{9}$/, minDigits: 10, maxDigits: 10 },
+  PK: { iso: "PK", dialCode: "+92", pattern: /^3\d{9}$/, minDigits: 10, maxDigits: 10 },
+  MY: { iso: "MY", dialCode: "+60", pattern: /^1\d{8,9}$/, minDigits: 9, maxDigits: 10 },
+  SG: { iso: "SG", dialCode: "+65", pattern: /^[89]\d{7}$/, minDigits: 8, maxDigits: 8 },
+  QA: { iso: "QA", dialCode: "+974", pattern: /^[3567]\d{7}$/, minDigits: 8, maxDigits: 8 },
+  KW: { iso: "KW", dialCode: "+965", pattern: /^[4569]\d{7}$/, minDigits: 8, maxDigits: 8 },
+  OM: { iso: "OM", dialCode: "+968", pattern: /^[79]\d{7}$/, minDigits: 8, maxDigits: 8 },
+  BH: { iso: "BH", dialCode: "+973", pattern: /^[36]\d{7}$/, minDigits: 8, maxDigits: 8 },
+  US: { iso: "US", dialCode: "+1", pattern: /^[2-9]\d{2}[2-9]\d{6}$/, minDigits: 10, maxDigits: 10 },
+  GB: { iso: "GB", dialCode: "+44", pattern: /^7\d{9}$/, minDigits: 10, maxDigits: 10 },
+  CA: { iso: "CA", dialCode: "+1", pattern: /^[2-9]\d{2}[2-9]\d{6}$/, minDigits: 10, maxDigits: 10 },
+  EG: { iso: "EG", dialCode: "+20", pattern: /^1[0125]\d{8}$/, minDigits: 10, maxDigits: 10 },
+  TR: { iso: "TR", dialCode: "+90", pattern: /^5\d{9}$/, minDigits: 10, maxDigits: 10 },
+  ID: { iso: "ID", dialCode: "+62", pattern: /^8\d{8,11}$/, minDigits: 9, maxDigits: 12 },
+  DE: { iso: "DE", dialCode: "+49", pattern: /^1[567]\d{8,9}$/, minDigits: 10, maxDigits: 11 },
+  FR: { iso: "FR", dialCode: "+33", pattern: /^[67]\d{8}$/, minDigits: 9, maxDigits: 9 },
+  IT: { iso: "IT", dialCode: "+39", pattern: /^3\d{8,9}$/, minDigits: 9, maxDigits: 10 },
+  ES: { iso: "ES", dialCode: "+34", pattern: /^[67]\d{8}$/, minDigits: 9, maxDigits: 9 },
+  AU: { iso: "AU", dialCode: "+61", pattern: /^4\d{8}$/, minDigits: 9, maxDigits: 9 },
+  JP: { iso: "JP", dialCode: "+81", pattern: /^[789]0\d{8}$/, minDigits: 10, maxDigits: 10 },
+  KR: { iso: "KR", dialCode: "+82", pattern: /^1[016789]\d{7,8}$/, minDigits: 9, maxDigits: 10 },
+  CN: { iso: "CN", dialCode: "+86", pattern: /^1[3-9]\d{9}$/, minDigits: 11, maxDigits: 11 },
+  NP: { iso: "NP", dialCode: "+977", pattern: /^9[678]\d{8}$/, minDigits: 10, maxDigits: 10 },
+  LK: { iso: "LK", dialCode: "+94", pattern: /^7\d{8}$/, minDigits: 9, maxDigits: 9 },
+  MV: { iso: "MV", dialCode: "+960", pattern: /^[79]\d{6}$/, minDigits: 7, maxDigits: 7 },
+  TH: { iso: "TH", dialCode: "+66", pattern: /^[689]\d{8}$/, minDigits: 9, maxDigits: 9 },
+  VN: { iso: "VN", dialCode: "+84", pattern: /^[35789]\d{8}$/, minDigits: 9, maxDigits: 9 },
+  PH: { iso: "PH", dialCode: "+63", pattern: /^9\d{9}$/, minDigits: 10, maxDigits: 10 },
+  BR: { iso: "BR", dialCode: "+55", pattern: /^[1-9]{2}(?:9\d{8}|[6-9]\d{7})$/, minDigits: 10, maxDigits: 11 },
+  NG: { iso: "NG", dialCode: "+234", pattern: /^[789][01]\d{8}$/, minDigits: 10, maxDigits: 10 },
+  ZA: { iso: "ZA", dialCode: "+27", pattern: /^[678]\d{8}$/, minDigits: 9, maxDigits: 9 },
+  JO: { iso: "JO", dialCode: "+962", pattern: /^7[789]\d{7}$/, minDigits: 9, maxDigits: 9 },
+  IQ: { iso: "IQ", dialCode: "+964", pattern: /^7[3-9]\d{8}$/, minDigits: 10, maxDigits: 10 },
+  LB: { iso: "LB", dialCode: "+961", pattern: /^(?:3\d{6}|(?:7[01689]|81)\d{6})$/, minDigits: 7, maxDigits: 8 },
+  MA: { iso: "MA", dialCode: "+212", pattern: /^[567]\d{8}$/, minDigits: 9, maxDigits: 9 },
+};
+
+export function findCountryOption(
+  dialCode: string,
+  countryIso?: string
+): CountryOption | undefined {
+  if (countryIso) {
+    const byIso = COUNTRY_CODES.find(
+      (c) => c.iso.toUpperCase() === countryIso.trim().toUpperCase()
+    );
+    if (byIso) return byIso;
+  }
+  const cleanCode = "+" + dialCode.replace(/\D/g, "");
+  return COUNTRY_CODES.find((c) => c.dialCode === cleanCode);
+}
+
 export function formatPhoneE164(
   dialCode: string,
   rawInput: string
 ): { e164: string; localCleaned: string; hadLeadingZero: boolean } {
-  const digits = rawInput.replace(/\D/g, "");
+  const cleanCode = "+" + dialCode.replace(/\D/g, "");
+  const compact = rawInput.trim().replace(/[\s\-()]/g, "");
+  const strippedInput = compact.startsWith(cleanCode)
+    ? compact.slice(cleanCode.length)
+    : rawInput;
+  const digits = strippedInput.replace(/\D/g, "");
   const hadLeadingZero = digits.startsWith("0");
   const localCleaned = digits.replace(/^0+/, "");
-  const cleanCode = "+" + dialCode.replace(/\D/g, "");
   return {
     e164: `${cleanCode}${localCleaned}`,
     localCleaned,
@@ -58,4 +125,113 @@ export function formatPhoneE164(
 
 export function isValidE164(e164: string): boolean {
   return /^\+[1-9]\d{5,14}$/.test(e164);
+}
+
+export interface CountryPhoneValidationResult {
+  valid: boolean;
+  e164: string;
+  localCleaned: string;
+  hadLeadingZero: boolean;
+  country?: CountryOption;
+  reason?: "invalid_country" | "mismatch_country_prefix" | "invalid_format";
+}
+
+export function validatePhoneForCountry(
+  dialCode: string,
+  rawInput: string,
+  countryIso?: string
+): CountryPhoneValidationResult {
+  const cleanCode = "+" + dialCode.replace(/\D/g, "");
+  const compact = rawInput.trim().replace(/[\s\-()]/g, "");
+  const country = findCountryOption(cleanCode, countryIso);
+
+  if (!/^\+\d{1,4}$/.test(cleanCode) || !country) {
+    const formatted = formatPhoneE164(dialCode, rawInput);
+    return {
+      valid: false,
+      ...formatted,
+      country,
+      reason: "invalid_country",
+    };
+  }
+
+  // Reject numbers explicitly prefixed with a different country's +code (e.g. +966... inside +880)
+  if (compact.startsWith("+") && !compact.startsWith(cleanCode)) {
+    const formatted = formatPhoneE164(cleanCode, rawInput);
+    return {
+      valid: false,
+      ...formatted,
+      country,
+      reason: "mismatch_country_prefix",
+    };
+  }
+
+  const formatted = formatPhoneE164(cleanCode, rawInput);
+  if (!isValidE164(formatted.e164)) {
+    return {
+      valid: false,
+      ...formatted,
+      country,
+      reason: "invalid_format",
+    };
+  }
+
+  const rule = COUNTRY_PHONE_RULES[country.iso];
+  if (rule) {
+    const matchesRule =
+      formatted.localCleaned.length >= rule.minDigits &&
+      formatted.localCleaned.length <= rule.maxDigits &&
+      rule.pattern.test(formatted.localCleaned);
+    if (!matchesRule) {
+      return {
+        valid: false,
+        ...formatted,
+        country,
+        reason: "invalid_format",
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    ...formatted,
+    country,
+  };
+}
+
+export function isValidPhoneForCountry(
+  dialCode: string,
+  rawInput: string,
+  countryIso?: string
+): boolean {
+  return validatePhoneForCountry(dialCode, rawInput, countryIso).valid;
+}
+
+export function formatCountryPhoneError(
+  result: CountryPhoneValidationResult,
+  language = "en"
+): string {
+  const c = result.country;
+  if (!c) {
+    return language === "bn"
+      ? "অনুগ্রহ করে সঠিক কান্ট্রি কোড নির্বাচন করুন।"
+      : "Please select a valid country code.";
+  }
+  const example = c.example;
+  if (language === "bn") {
+    return `অনুগ্রহ করে ${c.nativeName} (${c.dialCode})-এর সঠিক মোবাইল নাম্বার দিন (যেমন: ${example})।`;
+  }
+  if (language === "ar") {
+    return `يرجى إدخال رقم هاتف صحيح لدولة ${c.nativeName} (${c.dialCode}) مثل: ${example}.`;
+  }
+  if (language === "ur") {
+    return `براہ کرم ${c.name} (${c.dialCode}) کا درست موبائل نمبر درج کریں (مثال: ${example})۔`;
+  }
+  if (language === "hi") {
+    return `कृपया ${c.name} (${c.dialCode}) का मान्य मोबाइल नंबर दर्ज करें (उदाहरण: ${example})।`;
+  }
+  if (language === "es") {
+    return `Por favor escribe un número móvil válido de ${c.name} (${c.dialCode}), ej.: ${example}.`;
+  }
+  return `Please enter a valid ${c.name} (${c.dialCode}) mobile number (e.g. ${example}).`;
 }

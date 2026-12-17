@@ -108,19 +108,68 @@ export function buildCleanAudioConstraints(weakNet: boolean): MediaTrackConstrai
  * AEC, Noise Suppression, and AGC run smoothly without WebView AudioTrack crashes.
  */
 export function buildCallAudioConstraints(): MediaTrackConstraints {
-  const base: MediaTrackConstraints & Record<string, unknown> = {
+  const base: MediaTrackConstraints = {
     echoCancellation: true,
     noiseSuppression: true,
     autoGainControl: true,
     channelCount: { ideal: 1 },
-    googEchoCancellation: true,
-    googAutoGainControl: true,
-    googNoiseSuppression: true,
-    googNoiseSuppression2: true,
-    googHighpassFilter: true,
-    googTypingNoiseDetection: true,
+    // Chromium/WebView hardware AEC3 + Noise Suppression + Highpass Filter flags in `advanced`
+    // so standards-only engines never reject top-level constraints while Android WebView engages full DSP.
+    advanced: [
+      {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        googEchoCancellation: true,
+        googEchoCancellation2: true,
+        googDAEchoCancellation: true,
+        googNoiseSuppression: true,
+        googNoiseSuppression2: true,
+        googHighpassFilter: true,
+        googTypingNoiseDetection: true,
+        googAutoGainControl: true,
+        googAutoGainControl2: true,
+      } as unknown as MediaTrackConstraints,
+    ],
   };
   return base;
+}
+
+/**
+ * Ensures acquired WebRTC microphone tracks lock onto speech mode and hardware AEC/NS/AGC.
+ */
+export function enforceCallAudioTrackProcessing(stream: MediaStream | null): void {
+  if (!stream) return;
+  for (const track of stream.getAudioTracks()) {
+    try {
+      if ("contentHint" in track) {
+        track.contentHint = "speech";
+      }
+    } catch {
+      // Ignore read-only contentHint in older WebViews
+    }
+    try {
+      const settings =
+        typeof track.getSettings === "function" ? track.getSettings() : undefined;
+      if (
+        typeof track.applyConstraints === "function" &&
+        (!settings ||
+          settings.echoCancellation === false ||
+          settings.noiseSuppression === false)
+      ) {
+        void track
+          .applyConstraints({
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: { ideal: 1 },
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Ignore track constraint re-apply failures
+    }
+  }
 }
 
 /**

@@ -12,6 +12,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -22,6 +23,7 @@ import android.view.WindowManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
+import org.json.JSONObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -46,12 +48,48 @@ public class SurBackPlugin extends Plugin {
     private static final String MSG_CHANNEL_QUIET = "sur_messages_quiet_v1";
     private static volatile boolean callActive = false;
     private static volatile boolean videoCallActive = false;
+    private static volatile boolean appForeground = true;
+    private static volatile JSObject pendingCallAction = null;
+    private static volatile SurBackPlugin activePluginInstance = null;
     private Ringtone activeRingtone = null;
+    private AudioFocusRequest callAudioFocusRequest = null;
+    private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {};
 
     @Override
     public void load() {
         super.load();
+        activePluginInstance = this;
         ensureMessageNotificationChannels(getContext());
+        SurCallNotificationHelper.ensureCallNotificationChannels(getContext());
+    }
+
+    static void setAppForegroundState(boolean foreground) {
+        appForeground = foreground;
+    }
+
+    static boolean isAppCurrentlyForeground() {
+        return appForeground;
+    }
+
+    static void storePendingCallAction(JSObject actionObj) {
+        pendingCallAction = actionObj;
+    }
+
+    static void dispatchDeclineToWebView(String callId) {
+        SurBackPlugin instance = activePluginInstance;
+        if (instance == null || callId == null || callId.isEmpty()) return;
+        try {
+            if (instance.getBridge() != null && instance.getBridge().getWebView() != null) {
+                final String safeCallId = JSONObject.quote(callId);
+                instance.getBridge().getWebView().post(() ->
+                    instance.getBridge().getWebView().evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('surIncomingCallAction',{detail:{action:'decline',callId:" + safeCallId + "}}));",
+                        null
+                    )
+                );
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private static Uri getSurNotificationSoundUri(Context ctx) {
@@ -175,7 +213,26 @@ public class SurBackPlugin extends Plugin {
                         }
                     }
                 } else {
-                    // Earpiece or wired headset: clear speaker/BT override cleanly
+                    // Earpiece or wired headset: explicitly route to wired/USB headset if plugged in,
+                    // otherwise TYPE_BUILTIN_EARPIECE so Android 12+ hardware AEC & communication routing lock cleanly.
+                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    for (AudioDeviceInfo dev : devices) {
+                        int type = dev.getType();
+                        if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                            || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                            am.setCommunicationDevice(dev);
+                            am.setSpeakerphoneOn(false);
+                            return;
+                        }
+                    }
+                    for (AudioDeviceInfo dev : devices) {
+                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                            am.setCommunicationDevice(dev);
+                            am.setSpeakerphoneOn(false);
+                            return;
+                        }
+                    }
                     am.clearCommunicationDevice();
                     am.setSpeakerphoneOn(false);
                 }
@@ -270,11 +327,55 @@ public class SurBackPlugin extends Plugin {
         call.resolve();
     }
 
+    private void requestCallAudioFocus(AudioManager am) {
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (callAudioFocusRequest == null) {
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build();
+                    callAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                        .setAudioAttributes(attrs)
+                        .setAcceptsDelayedFocusGain(false)
+                        .setWillPauseWhenDucked(false)
+                        .setOnAudioFocusChangeListener(legacyFocusListener)
+                        .build();
+                }
+                am.requestAudioFocus(callAudioFocusRequest);
+            } else {
+                am.requestAudioFocus(
+                    legacyFocusListener,
+                    AudioManager.STREAM_VOICE_CALL,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                );
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void abandonCallAudioFocus(AudioManager am) {
+        if (am == null) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (callAudioFocusRequest != null) {
+                    am.abandonAudioFocusRequest(callAudioFocusRequest);
+                    callAudioFocusRequest = null;
+                }
+            } else {
+                am.abandonAudioFocus(legacyFocusListener);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @PluginMethod
     public void setCallActive(PluginCall call) {
         final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
         final boolean isVideo = Boolean.TRUE.equals(call.getBoolean("isVideo", false));
         stopNativeRingtoneInternal();
+        SurCallNotificationHelper.stopNativeRingtoneAndVibration();
         callActive = active;
         videoCallActive = active && isVideo;
 
@@ -297,7 +398,10 @@ public class SurBackPlugin extends Plugin {
                 AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 if (am != null) {
                     if (active) {
+                        am.setMicrophoneMute(false);
+                        requestCallAudioFocus(am);
                         am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                        applyCommunicationRoute(ctx, am, isVideo ? "speaker" : "earpiece");
                     } else {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             try {
@@ -316,6 +420,7 @@ public class SurBackPlugin extends Plugin {
                         } catch (Throwable ignored) {
                         }
                         am.setMode(AudioManager.MODE_NORMAL);
+                        abandonCallAudioFocus(am);
                     }
                 }
             }
@@ -502,6 +607,111 @@ public class SurBackPlugin extends Plugin {
             } catch (Throwable ignored) {
             }
         }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void showIncomingCallNotification(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        String callId = call.getString("callId", "");
+        String callerId = call.getString("callerId", "");
+        String callerName = call.getString("callerName", "SUR User");
+        String callerPhone = call.getString("callerPhone", "");
+        String callType = call.getString("callType", "audio");
+        boolean sound = Boolean.TRUE.equals(call.getBoolean("sound", true));
+        boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", true));
+
+        SurCallNotificationHelper.showIncomingCallNotification(
+            ctx,
+            callId,
+            callerId,
+            callerName,
+            callerPhone,
+            callType,
+            sound,
+            vibrate
+        );
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void dismissIncomingCallNotification(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            String callId = call.getString("callId", "");
+            SurCallNotificationHelper.dismissIncomingCall(ctx, callId, false);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void syncCallWatchCredentials(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            String uid = call.getString("uid", "");
+            String idToken = call.getString("idToken", "");
+            String refreshToken = call.getString("refreshToken", "");
+            String apiKey = call.getString("apiKey", "");
+            String projectId = call.getString("projectId", "sur-292c2");
+            boolean callSoundEnabled = Boolean.TRUE.equals(call.getBoolean("callSoundEnabled", true));
+            boolean vibrationEnabled = Boolean.TRUE.equals(call.getBoolean("vibrationEnabled", true));
+            String whoCanCallMe = call.getString("whoCanCallMe", "everyone");
+            String hiddenIdsCsv = call.getString("hiddenIdsCsv", "");
+            String contactIdsCsv = call.getString("contactIdsCsv", "");
+
+            SurCallPrefs.saveCredentials(
+                ctx,
+                uid,
+                idToken,
+                refreshToken,
+                apiKey,
+                projectId,
+                callSoundEnabled,
+                vibrationEnabled,
+                whoCanCallMe,
+                hiddenIdsCsv,
+                contactIdsCsv
+            );
+            if (uid != null && !uid.trim().isEmpty()) {
+                SurCallWatchService.ensureRunning(ctx);
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearCallWatchCredentials(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            SurCallNotificationHelper.dismissIncomingCall(ctx, "", false);
+            SurCallPrefs.clearCredentials(ctx);
+            SurCallWatchService.stopWatching(ctx);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void consumePendingCallAction(PluginCall call) {
+        JSObject pending = pendingCallAction;
+        pendingCallAction = null;
+        if (pending == null) {
+            JSObject empty = new JSObject();
+            empty.put("hasAction", false);
+            call.resolve(empty);
+            return;
+        }
+        pending.put("hasAction", true);
+        call.resolve(pending);
+    }
+
+    @PluginMethod
+    public void setAppForeground(PluginCall call) {
+        boolean foreground = Boolean.TRUE.equals(call.getBoolean("foreground", true));
+        appForeground = foreground;
         call.resolve();
     }
 

@@ -145,6 +145,51 @@ function isCallDocActiveStatus(status: CallSignalStatus): boolean {
 }
 
 /**
+ * Tunes Opus SDP fmtp for mono speech clarity and Discontinuous Transmission (usedtx=1)
+ * so silent rooms don't recirculate comfort noise or acoustic feedback between nearby phones.
+ */
+function optimizeCallSdpForSpeech(sdp: string): string {
+  if (!sdp) return sdp;
+  try {
+    const lines = sdp.split("\r\n");
+    let opusPayload: string | null = null;
+    for (const line of lines) {
+      const m = /^a=rtpmap:(\d+)\s+opus\/48000/i.exec(line);
+      if (m) {
+        opusPayload = m[1];
+        break;
+      }
+    }
+    if (!opusPayload) return sdp;
+
+    const fmtpPrefix = `a=fmtp:${opusPayload} `;
+    let foundFmtp = false;
+    const nextLines = lines.map((line) => {
+      if (!line.startsWith(fmtpPrefix)) return line;
+      foundFmtp = true;
+      let params = line.slice(fmtpPrefix.length).trim();
+      const ensureParam = (key: string, val: string) => {
+        const re = new RegExp(`(^|;)\\s*${key}=[^;]*`, "i");
+        if (re.test(params)) {
+          params = params.replace(re, `$1${key}=${val}`);
+        } else {
+          params = params ? `${params};${key}=${val}` : `${key}=${val}`;
+        }
+      };
+      ensureParam("useinbandfec", "1");
+      ensureParam("usedtx", "1");
+      ensureParam("stereo", "0");
+      ensureParam("sprop-stereo", "0");
+      return `${fmtpPrefix}${params}`;
+    });
+    if (!foundFmtp) return sdp;
+    return nextLines.join("\r\n");
+  } catch {
+    return sdp;
+  }
+}
+
+/**
  * Apply low-network adaptive bitrate limits to WebRTC senders so voice stays crystal-clear
  * even on slow 2G/3G/4G connections.
  */
@@ -519,6 +564,15 @@ export class SurWebRtcCallSession {
 
     // Attach all local audio/video tracks to the peer connection
     localStream.getTracks().forEach((track) => {
+      if (track.kind === "audio") {
+        try {
+          if ("contentHint" in track) {
+            track.contentHint = "speech";
+          }
+        } catch {
+          // Ignore unsupported contentHint
+        }
+      }
       pc.addTrack(track, localStream);
     });
 
@@ -707,11 +761,22 @@ export class SurWebRtcCallSession {
     const pc = this.ensurePeerConnection(params.localStream);
     this.callbacks.onConnectionStateChange?.("connecting");
 
-    const offer = await pc.createOffer({
+    const rawOffer = await pc.createOffer({
       offerToReceiveAudio: true,
       offerToReceiveVideo: this.callType === "video",
     });
-    await pc.setLocalDescription(offer);
+    const tunedOfferSdp = optimizeCallSdpForSpeech(rawOffer.sdp || "");
+    let appliedOffer: RTCSessionDescriptionInit = {
+      type: "offer",
+      sdp: tunedOfferSdp,
+    };
+    try {
+      await pc.setLocalDescription(appliedOffer);
+    } catch {
+      appliedOffer = rawOffer;
+      await pc.setLocalDescription(rawOffer);
+    }
+    const offer = appliedOffer;
 
     const now = Date.now();
     const callDoc: CallSignalDoc = {
@@ -866,8 +931,19 @@ export class SurWebRtcCallSession {
     );
     this.remoteDescriptionApplied = true;
 
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
+    const rawAnswer = await pc.createAnswer();
+    const tunedAnswerSdp = optimizeCallSdpForSpeech(rawAnswer.sdp || "");
+    let appliedAnswer: RTCSessionDescriptionInit = {
+      type: "answer",
+      sdp: tunedAnswerSdp,
+    };
+    try {
+      await pc.setLocalDescription(appliedAnswer);
+    } catch {
+      appliedAnswer = rawAnswer;
+      await pc.setLocalDescription(rawAnswer);
+    }
+    const answer = appliedAnswer;
 
     await updateDoc(callRef, {
       status: "accepted",

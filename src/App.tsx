@@ -10,7 +10,11 @@ import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { onAuthStateChanged } from "firebase/auth";
 import { authService, DEFAULT_PREFERENCES } from "./services/authService";
 import { dbService } from "./services/dbService";
-import { firebaseAuth, isUserEffectivelyOnline } from "./services/firebaseClient";
+import {
+  firebaseAuth,
+  firebaseConfig,
+  isUserEffectivelyOnline,
+} from "./services/firebaseClient";
 import {
   endCallSignal,
   subscribeToIncomingCalls,
@@ -33,12 +37,19 @@ import { cleanupSessionResourcesOnLogout } from "./utils/sessionCleanup";
 import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import { isQuietHoursActive } from "./utils/quietHours";
 import {
+  clearNativeCallWatchCredentials,
   clearNativeMessageNotifications,
+  consumePendingNativeCallAction,
+  dismissIncomingCallOverlayNotification,
   dispatchBackgroundMessageNotification,
   formatIncomingMessagePreview,
   hasNativeMessageNotification,
   isAppBackgrounded,
+  notifyNativeAppForeground,
   requestAppNotificationPermissions,
+  showIncomingCallOverlayNotification,
+  syncNativeCallWatchCredentials,
+  type PendingNativeCallAction,
 } from "./utils/notifications";
 import {
   clearLocalAppLock,
@@ -204,6 +215,7 @@ export default function App() {
     callType: "audio" | "video";
     direction?: "outgoing" | "incoming";
     callId?: string;
+    autoAccept?: boolean;
   } | null>(null);
   const [showExitToast, setShowExitToast] = useState(false);
   const [isAppLocked, setIsAppLocked] = useState(() => {
@@ -418,8 +430,13 @@ export default function App() {
               "en";
             setSessionNotice(TRANSLATIONS[langCode].signedOutElsewhereNotice);
           }
-          // If cached session existed but Firebase confirmed sign-out/displacement, clean up & return to AuthScreen
-          if (hadCached) {
+          // If cached session existed and Firebase confirmed sign-out/displacement, clean up & return to AuthScreen
+          if (
+            hadCached &&
+            (forcedReason ||
+              !initialCachedSession ||
+              firebaseAuth.currentUser?.uid !== initialCachedSession.user.id)
+          ) {
             cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
             pendingQueueRef.current = [];
             setCallState(null);
@@ -490,11 +507,13 @@ export default function App() {
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === "hidden") {
+      const visible = document.visibilityState === "visible";
+      notifyNativeAppForeground(visible);
+      if (!visible) {
         hiddenAtRef.current = Date.now();
         setHiddenFolderOpen(false);
         setHiddenBarRevealed(false);
-      } else if (document.visibilityState === "visible") {
+      } else {
         const hiddenAt = hiddenAtRef.current;
         hiddenAtRef.current = null;
         if (hiddenAt !== null && Date.now() - hiddenAt >= 1000 && checkShouldLock()) {
@@ -503,6 +522,7 @@ export default function App() {
       }
     };
 
+    notifyNativeAppForeground(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", handleVisibility);
 
     let capHandle: { remove?: () => void } | null = null;
@@ -523,6 +543,7 @@ export default function App() {
       )?.Capacitor?.Plugins?.App;
       if (capApp?.addListener) {
         capHandle = capApp.addListener("appStateChange", ({ isActive }) => {
+          notifyNativeAppForeground(isActive);
           if (!isActive) {
             hiddenAtRef.current = Date.now();
             setHiddenFolderOpen(false);
@@ -1095,11 +1116,7 @@ export default function App() {
           return;
         }
 
-        // Respect App Lock, hidden chats, and Who Can Call Me privacy settings
-        if (isAppLockedRef.current) {
-          void endCallSignal(incoming.callId, "rejected");
-          return;
-        }
+        // Respect hidden chats and Who Can Call Me privacy settings (allow incoming calls over App Lock)
         const prefs = prefsRef.current;
         const hiddenIds = new Set(prefs?.hiddenConversationIds || []);
         if (hiddenIds.has(incoming.caller.id)) {
@@ -1154,6 +1171,29 @@ export default function App() {
         };
         callStateRef.current = nextCallState;
         setCallState(nextCallState);
+
+        // If app is in background or phone screen is locked, raise a floating / full-screen incoming call alert
+        if (isAppBackgrounded() || isAppLockedRef.current) {
+          const quiet = isQuietHoursActive(prefs);
+          const soundEnabled = (prefs?.callSoundEnabled ?? true) && !quiet;
+          const vibrationEnabled = (prefs?.vibrationEnabled ?? true) && !quiet;
+          const tCall = TRANSLATIONS[languageRef.current].callModal;
+          showIncomingCallOverlayNotification({
+            callId: incoming.callId,
+            callerId: incoming.caller.id,
+            callerName: incoming.caller.name || "SUR User",
+            callerPhone: incoming.caller.phone || "",
+            callType: incoming.callType,
+            title: incoming.caller.name || "SUR",
+            body:
+              incoming.callType === "video"
+                ? tCall.incomingVideoCall
+                : tCall.incomingCall,
+            iconUrl: incoming.caller.avatar || SUR_ICON_SRC,
+            soundEnabled,
+            vibrationEnabled,
+          });
+        }
       },
       (callerId) => contactsRef.current.find((c) => c.user.id === callerId)?.user
     );
@@ -1162,6 +1202,146 @@ export default function App() {
       unsubscribeCalls();
     };
   }, [sessionUserId, sessionToken, firebaseReady, loadContacts]);
+
+  // Sync Firebase credentials & privacy filters to native Android call watcher so incoming calls appear even when app is closed
+  useEffect(() => {
+    if (
+      !sessionUserId ||
+      !sessionToken ||
+      !firebaseReady ||
+      sessionToken.startsWith("local_tok_")
+    ) {
+      return;
+    }
+    const fbUser = firebaseAuth.currentUser;
+    if (!fbUser) return;
+
+    let cancelled = false;
+    const syncCreds = async () => {
+      try {
+        const idToken = await fbUser.getIdToken();
+        if (cancelled) return;
+        const prefs = session?.user.preferences;
+        await syncNativeCallWatchCredentials({
+          uid: fbUser.uid,
+          idToken,
+          refreshToken: fbUser.refreshToken || "",
+          apiKey: firebaseConfig.apiKey,
+          projectId: firebaseConfig.projectId,
+          callSoundEnabled: prefs?.callSoundEnabled ?? true,
+          vibrationEnabled: prefs?.vibrationEnabled ?? true,
+          whoCanCallMe: prefs?.whoCanCallMe || "everyone",
+          hiddenIdsCsv: (prefs?.hiddenConversationIds || []).join(","),
+          contactIdsCsv: contacts
+            .filter((c) => !c.isGroup && c.user.id)
+            .map((c) => c.user.id)
+            .join(","),
+        });
+      } catch {
+        // Ignore credential sync errors offline
+      }
+    };
+
+    void syncCreds();
+    const timer = setInterval(() => {
+      void syncCreds();
+    }, 30 * 60_000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [
+    sessionUserId,
+    sessionToken,
+    firebaseReady,
+    session?.user.preferences,
+    contacts,
+  ]);
+
+  // Handle Answer / Decline actions triggered from Android Full-Screen IncomingCallActivity or floating heads-up banner
+  useEffect(() => {
+    if (!sessionUserId || !firebaseReady) return;
+
+    const applyNativeCallAction = (payload: PendingNativeCallAction | null | undefined) => {
+      if (!payload || !payload.callId) return;
+      dismissIncomingCallOverlayNotification(payload.callId);
+
+      if (payload.action === "decline") {
+        void endCallSignal(payload.callId, "rejected");
+        if (
+          callStateRef.current?.callId === payload.callId ||
+          activeCallIdRef.current === payload.callId
+        ) {
+          activeCallIdRef.current = null;
+          callStateRef.current = null;
+          setCallState(null);
+        }
+        return;
+      }
+
+      const shouldAutoAccept = payload.action === "accept";
+      if (callStateRef.current?.callId === payload.callId) {
+        if (shouldAutoAccept) {
+          setCallState((prev) => (prev ? { ...prev, autoAccept: true } : prev));
+          window.dispatchEvent(
+            new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } })
+          );
+        }
+        return;
+      }
+
+      const matchedContact = payload.callerId
+        ? contactsRef.current.find((c) => c.user.id === payload.callerId)?.user
+        : undefined;
+      const callerUser: User = matchedContact || {
+        id: payload.callerId || `caller_${payload.callId}`,
+        name: payload.callerName || "SUR User",
+        phone: payload.callerPhone || "",
+        countryCode: "",
+        avatar: "",
+        status: "Available on SUR",
+        preferredLanguage: "en",
+        online: true,
+        createdAt: Date.now(),
+        lastSeenAt: Date.now(),
+      };
+
+      activeCallIdRef.current = payload.callId;
+      const nextState = {
+        peer: callerUser,
+        callType: payload.callType === "video" ? ("video" as const) : ("audio" as const),
+        direction: "incoming" as const,
+        callId: payload.callId,
+        autoAccept: shouldAutoAccept,
+      };
+      callStateRef.current = nextState;
+      setCallState(nextState);
+    };
+
+    const win = window as unknown as { __surPendingCallAction?: PendingNativeCallAction };
+    if (win.__surPendingCallAction) {
+      const cached = win.__surPendingCallAction;
+      win.__surPendingCallAction = undefined;
+      applyNativeCallAction(cached);
+    }
+
+    void consumePendingNativeCallAction().then((pending) => {
+      if (pending) applyNativeCallAction(pending);
+    });
+
+    const handleCallActionEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<PendingNativeCallAction>).detail;
+      if (win.__surPendingCallAction) {
+        win.__surPendingCallAction = undefined;
+      }
+      applyNativeCallAction(detail);
+    };
+    window.addEventListener("surIncomingCallAction", handleCallActionEvent);
+    return () => {
+      window.removeEventListener("surIncomingCallAction", handleCallActionEvent);
+    };
+  }, [sessionUserId, firebaseReady]);
 
   // Real-time Active Devices & Remote Logout enforcement (immediately drops revoked devices to Login screen)
   useEffect(() => {
@@ -1201,6 +1381,8 @@ export default function App() {
             void endCallSignal(activeId, "ended", true);
             activeCallIdRef.current = null;
           }
+          clearNativeCallWatchCredentials();
+          dismissIncomingCallOverlayNotification();
           cleanupSessionResourcesOnLogout({
             broadcastCallEnd: Boolean(callStateRef.current),
             clearLocalNonce: true,
@@ -1838,6 +2020,8 @@ export default function App() {
             callId={callState.callId}
             callType={callState.callType}
             direction={callState.direction ?? "outgoing"}
+            autoAccept={callState.autoAccept}
+            appLocked={isAppLocked}
             language={language}
             lowDataMode={lowDataMode}
             callSoundEnabled={
@@ -1877,6 +2061,7 @@ export default function App() {
             }}
             onClose={async (endedAsMissed) => {
               const currentCall = callState;
+              dismissIncomingCallOverlayNotification(currentCall?.callId);
               activeCallIdRef.current = null;
               callStateRef.current = null;
               setCallState(null);
@@ -1959,6 +2144,8 @@ export default function App() {
               await dbService
                 .enforcePrivacyChatRetention(session.token, session.user.preferences)
                 .catch(() => {});
+              clearNativeCallWatchCredentials();
+              dismissIncomingCallOverlayNotification();
               cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
               await authService.signOut(session.token);
               pendingQueueRef.current = [];
@@ -2010,6 +2197,8 @@ export default function App() {
               await dbService
                 .enforcePrivacyChatRetention(session.token, session.user.preferences)
                 .catch(() => {});
+              clearNativeCallWatchCredentials();
+              dismissIncomingCallOverlayNotification();
               cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
               await authService.signOut(session.token);
               pendingQueueRef.current = [];

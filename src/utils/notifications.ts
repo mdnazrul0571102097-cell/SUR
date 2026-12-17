@@ -3,6 +3,15 @@ import type { Message } from "../types/chat";
 
 type Translation = (typeof TRANSLATIONS)["en"];
 
+export interface PendingNativeCallAction {
+  action: "accept" | "decline" | "incoming";
+  callId: string;
+  callerId?: string;
+  callerName?: string;
+  callerPhone?: string;
+  callType?: "audio" | "video";
+}
+
 interface SurBackNotificationsPlugin {
   requestNotificationPermission?: () => Promise<{ granted?: boolean }>;
   showMessageNotification?: (opts: {
@@ -13,6 +22,39 @@ interface SurBackNotificationsPlugin {
     vibrate: boolean;
   }) => Promise<void>;
   clearMessageNotifications?: (opts?: { peerId?: string }) => Promise<void>;
+  showIncomingCallNotification?: (opts: {
+    callId: string;
+    callerId: string;
+    callerName: string;
+    callerPhone?: string;
+    callType: "audio" | "video";
+    sound: boolean;
+    vibrate: boolean;
+  }) => Promise<void>;
+  dismissIncomingCallNotification?: (opts?: { callId?: string }) => Promise<void>;
+  syncCallWatchCredentials?: (opts: {
+    uid: string;
+    idToken: string;
+    refreshToken: string;
+    apiKey: string;
+    projectId: string;
+    callSoundEnabled: boolean;
+    vibrationEnabled: boolean;
+    whoCanCallMe: string;
+    hiddenIdsCsv: string;
+    contactIdsCsv: string;
+  }) => Promise<void>;
+  clearCallWatchCredentials?: () => Promise<void>;
+  consumePendingCallAction?: () => Promise<{
+    hasAction?: boolean;
+    action?: string;
+    callId?: string;
+    callerId?: string;
+    callerName?: string;
+    callerPhone?: string;
+    callType?: string;
+  }>;
+  setAppForeground?: (opts: { foreground: boolean }) => Promise<void>;
 }
 
 function getSurBackPlugin(): SurBackNotificationsPlugin | null {
@@ -171,4 +213,158 @@ export function clearNativeMessageNotifications(peerId?: string): void {
       .clearMessageNotifications(peerId ? { peerId } : undefined)
       .catch(() => {});
   }
+}
+
+export function hasNativeIncomingCallNotification(): boolean {
+  return Boolean(getSurBackPlugin()?.showIncomingCallNotification);
+}
+
+const activeBrowserCallNotifications = new Map<string, Notification>();
+
+export function showIncomingCallOverlayNotification(params: {
+  callId: string;
+  callerId: string;
+  callerName: string;
+  callerPhone?: string;
+  callType: "audio" | "video";
+  title: string;
+  body: string;
+  iconUrl?: string;
+  soundEnabled: boolean;
+  vibrationEnabled: boolean;
+  onFocusCall?: () => void;
+}): void {
+  const nativePlugin = getSurBackPlugin();
+  if (nativePlugin?.showIncomingCallNotification) {
+    nativePlugin
+      .showIncomingCallNotification({
+        callId: params.callId,
+        callerId: params.callerId,
+        callerName: params.callerName || "SUR User",
+        callerPhone: params.callerPhone || "",
+        callType: params.callType,
+        sound: params.soundEnabled,
+        vibrate: params.vibrationEnabled,
+      })
+      .catch(() => {});
+    return;
+  }
+
+  if (
+    typeof window !== "undefined" &&
+    "Notification" in window &&
+    Notification.permission === "granted"
+  ) {
+    try {
+      const existing = activeBrowserCallNotifications.get(params.callId);
+      existing?.close();
+      const notif = new Notification(params.title || params.callerName || "SUR", {
+        body: params.body,
+        icon: params.iconUrl,
+        badge: params.iconUrl,
+        tag: `sur_call_${params.callId}`,
+        requireInteraction: true,
+        silent: true,
+      });
+      activeBrowserCallNotifications.set(params.callId, notif);
+      notif.onclose = () => {
+        activeBrowserCallNotifications.delete(params.callId);
+      };
+      notif.onclick = () => {
+        try {
+          window.focus();
+          params.onFocusCall?.();
+          notif.close();
+        } catch {
+          // Ignore focus errors
+        }
+      };
+    } catch {
+      // Ignore browser notification failure
+    }
+  }
+}
+
+export function dismissIncomingCallOverlayNotification(callId?: string): void {
+  if (callId) {
+    const notif = activeBrowserCallNotifications.get(callId);
+    if (notif) {
+      try {
+        notif.close();
+      } catch {
+        // Ignore
+      }
+      activeBrowserCallNotifications.delete(callId);
+    }
+  } else {
+    for (const notif of activeBrowserCallNotifications.values()) {
+      try {
+        notif.close();
+      } catch {
+        // Ignore
+      }
+    }
+    activeBrowserCallNotifications.clear();
+  }
+
+  const nativePlugin = getSurBackPlugin();
+  if (nativePlugin?.dismissIncomingCallNotification) {
+    nativePlugin
+      .dismissIncomingCallNotification(callId ? { callId } : undefined)
+      .catch(() => {});
+  }
+}
+
+export async function syncNativeCallWatchCredentials(opts: {
+  uid: string;
+  idToken: string;
+  refreshToken: string;
+  apiKey: string;
+  projectId: string;
+  callSoundEnabled: boolean;
+  vibrationEnabled: boolean;
+  whoCanCallMe: string;
+  hiddenIdsCsv: string;
+  contactIdsCsv: string;
+}): Promise<void> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.syncCallWatchCredentials) return;
+  try {
+    await nativePlugin.syncCallWatchCredentials(opts);
+  } catch {
+    // Ignore native credential sync errors
+  }
+}
+
+export function clearNativeCallWatchCredentials(): void {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.clearCallWatchCredentials) return;
+  nativePlugin.clearCallWatchCredentials().catch(() => {});
+}
+
+export async function consumePendingNativeCallAction(): Promise<PendingNativeCallAction | null> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.consumePendingCallAction) return null;
+  try {
+    const res = await nativePlugin.consumePendingCallAction();
+    if (!res?.hasAction || !res.callId || !res.action) return null;
+    const action =
+      res.action === "accept" || res.action === "decline" ? res.action : "incoming";
+    return {
+      action,
+      callId: res.callId,
+      callerId: res.callerId,
+      callerName: res.callerName,
+      callerPhone: res.callerPhone,
+      callType: res.callType === "video" ? "video" : "audio",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function notifyNativeAppForeground(foreground: boolean): void {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.setAppForeground) return;
+  nativePlugin.setAppForeground({ foreground }).catch(() => {});
 }

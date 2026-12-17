@@ -23,7 +23,10 @@ import {
   removeGroupPhoto,
   saveGroupPhoto,
 } from "../utils/groupPhotoStore";
-import { formatPhoneE164, isValidE164 } from "../utils/phone";
+import {
+  formatCountryPhoneError,
+  validatePhoneForCountry,
+} from "../utils/phone";
 import {
   claimSingleActiveSession,
   generateLoginSessionNonce,
@@ -397,20 +400,36 @@ class LocalSurStore {
     if (!/^\+\d{1,4}$/.test(cleanCode)) {
       throw new Error("Please select a valid country code.");
     }
-    const { e164 } = formatPhoneE164(cleanCode, params.rawPhone);
-    if (!isValidE164(e164)) {
-      throw new Error("Please enter a valid phone number.");
+    const phoneCheck = validatePhoneForCountry(
+      cleanCode,
+      params.rawPhone,
+      params.countryIso
+    );
+    if (!phoneCheck.valid) {
+      throw new Error(
+        formatCountryPhoneError(phoneCheck, params.preferredLanguage || "en")
+      );
     }
+    const { e164 } = phoneCheck;
 
     const data = this.load();
     const now = Date.now();
-    const existingId = data.phoneIndex[e164];
+    const indexedId = data.phoneIndex[e164];
+    const matchedUser =
+      (indexedId && data.users[indexedId]) ||
+      Object.values(data.users).find((u) => u.phone === e164);
     let user: LocalUser;
     let isNew = false;
 
-    if (existingId && data.users[existingId]) {
-      user = data.users[existingId];
-      user.name = cleanName || user.name;
+    if (matchedUser) {
+      user = matchedUser;
+      data.phoneIndex[e164] = matchedUser.id;
+      const isGenericName = /^sur\s*user$/i.test(cleanName);
+      user.name =
+        !isGenericName && cleanName
+          ? cleanName.slice(0, 60)
+          : user.name || cleanName;
+      user.countryCode = cleanCode || user.countryCode;
       user.preferredLanguage = params.preferredLanguage || user.preferredLanguage;
       user.lastSeenAt = now;
     } else {
@@ -624,13 +643,25 @@ class LocalSurStore {
     return toPublicUser(user);
   }
 
-  updatePhone(token: string, countryCode: string, rawPhone: string): User {
+  updatePhone(
+    token: string,
+    countryCode: string,
+    rawPhone: string,
+    countryIso?: string
+  ): User {
     const data = this.load();
     const user = this.requireUser(data, token);
-    const { e164 } = formatPhoneE164(countryCode.trim(), rawPhone);
-    if (!isValidE164(e164)) {
-      throw new Error("Please enter a valid phone number.");
+    const phoneCheck = validatePhoneForCountry(
+      countryCode.trim(),
+      rawPhone,
+      countryIso
+    );
+    if (!phoneCheck.valid) {
+      throw new Error(
+        formatCountryPhoneError(phoneCheck, user.preferredLanguage || "en")
+      );
     }
+    const { e164 } = phoneCheck;
     const takenBy = data.phoneIndex[e164];
     if (takenBy && takenBy !== user.id) {
       throw new Error("This phone number is already registered with another SUR account.");
