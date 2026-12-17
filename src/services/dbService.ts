@@ -268,6 +268,10 @@ async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
     audioMimeType: rec.audioMimeType,
     durationSec: rec.durationSec,
     mediaMimeType: rec.mediaMimeType,
+    mediaUrl:
+      rec.mediaUrl && !isExpired && !rec.viewOnce && !rec.viewOnceViewed
+        ? rec.mediaUrl
+        : undefined,
     mediaQuality: rec.mediaQuality,
     viewOnce: Boolean(rec.viewOnce),
     viewOnceViewed: Boolean(rec.viewOnceViewed),
@@ -2457,7 +2461,11 @@ class SurDatabaseService {
       return {
         firestoreFields: fields,
         returnExtras:
-          payload.type === "file" ? { mediaBase64: payload.mediaBase64 } : {},
+          payload.type === "file"
+            ? { mediaBase64: payload.mediaBase64, mediaUrl }
+            : !isViewOnce
+              ? { mediaUrl }
+              : {},
       };
     });
   }

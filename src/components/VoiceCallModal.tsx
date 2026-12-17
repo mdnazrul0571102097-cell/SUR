@@ -887,12 +887,13 @@ export function VoiceCallModal({
   // Auto-end unanswered call after 30 seconds
   useEffect(() => {
     if (!peer || phase === "active" || ringElapsed < CALL_RING_TIMEOUT_SEC) return;
+    const callerTimedOut = phase === "outgoing";
     if (rtcSessionRef.current) {
-      void rtcSessionRef.current.close("missed");
+      void rtcSessionRef.current.close(callerTimedOut ? "missed" : "ended");
       rtcSessionRef.current = null;
     }
     stopAllMediaResources();
-    onCloseRef.current(true);
+    onCloseRef.current(callerTimedOut);
   }, [peer, phase, ringElapsed, stopAllMediaResources]);
 
   // Auto-minimize into floating PiP when user presses Home / switches away from app

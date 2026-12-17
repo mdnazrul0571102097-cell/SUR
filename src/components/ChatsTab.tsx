@@ -12,9 +12,9 @@ import {
   Mic,
   Phone,
   PhoneMissed,
+  PhoneOutgoing,
   Pin,
   Plus,
-  ShieldCheck,
   Trash2,
   UserCheck,
   Users,
@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { Avatar } from "./Avatar";
+import { HideChatModal } from "./HideChatModal";
 import { HiddenLockModal } from "./HiddenLockModal";
 import { getLocaleForLanguage, TRANSLATIONS } from "../i18n/translations";
 import { authService } from "../services/authService";
@@ -48,7 +49,7 @@ interface ChatsTabProps {
   onDeleteChat: (peerId: string, isGroup?: boolean) => Promise<void> | void;
 }
 
-const LONG_PRESS_DURATION_MS = 2000;
+const LONG_PRESS_DURATION_MS = 1000;
 
 function formatChatDayOrTime(ts: number, locale: string): string {
   const date = new Date(ts);
@@ -102,7 +103,7 @@ export const ChatsTab = memo(function ChatsTab({
 
   const listScrollRef = useRef<HTMLDivElement | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const holdStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const holdStartPosRef = useRef<{ id: string; x: number; y: number; startedAt: number } | null>(null);
   const suppressClickPeerRef = useRef<string | null>(null);
   const pullTouchStartYRef = useRef<number | null>(null);
   const pullMouseStartYRef = useRef<number | null>(null);
@@ -118,14 +119,26 @@ export const ChatsTab = memo(function ChatsTab({
   };
 
   useEffect(() => {
+    const cancelOnGlobalEnd = () => {
+      if (holdTimerRef.current) {
+        clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      holdStartPosRef.current = null;
+    };
+    window.addEventListener("pointerup", cancelOnGlobalEnd);
+    window.addEventListener("touchend", cancelOnGlobalEnd, { passive: true });
+    window.addEventListener("blur", cancelOnGlobalEnd);
     return () => {
-      clearHoldTimer();
+      cancelOnGlobalEnd();
+      window.removeEventListener("pointerup", cancelOnGlobalEnd);
+      window.removeEventListener("touchend", cancelOnGlobalEnd);
+      window.removeEventListener("blur", cancelOnGlobalEnd);
       if (wheelResetTimerRef.current) clearTimeout(wheelResetTimerRef.current);
     };
   }, []);
 
   useBackHandler(Boolean(contextTarget), () => setContextTarget(null), 45);
-  useBackHandler(Boolean(hideGuideTarget), () => setHideGuideTarget(null), 50);
   useBackHandler(Boolean(deleteConfirmTarget), () => setDeleteConfirmTarget(null), 50);
 
   const startLongPress = (
@@ -138,8 +151,23 @@ export const ChatsTab = memo(function ChatsTab({
     if ((targetEl as HTMLElement | null)?.closest("[data-call-btn='true']")) {
       return;
     }
+    const existing = holdStartPosRef.current;
+    if (
+      holdTimerRef.current &&
+      existing &&
+      existing.id === item.user.id &&
+      Date.now() - existing.startedAt < 180
+    ) {
+      return;
+    }
     clearHoldTimer();
-    holdStartPosRef.current = { x: clientX, y: clientY };
+    suppressClickPeerRef.current = null;
+    holdStartPosRef.current = {
+      id: item.user.id,
+      x: clientX,
+      y: clientY,
+      startedAt: Date.now(),
+    };
     holdTimerRef.current = setTimeout(() => {
       holdTimerRef.current = null;
       holdStartPosRef.current = null;
@@ -158,7 +186,7 @@ export const ChatsTab = memo(function ChatsTab({
   const checkLongPressMove = (clientX: number, clientY: number) => {
     const start = holdStartPosRef.current;
     if (!start) return;
-    if (Math.hypot(clientX - start.x, clientY - start.y) > 12) {
+    if (Math.hypot(clientX - start.x, clientY - start.y) > 16) {
       clearHoldTimer();
     }
   };
@@ -183,25 +211,6 @@ export const ChatsTab = memo(function ChatsTab({
     }
   };
 
-  const handleConfirmHide = async () => {
-    if (!hideGuideTarget || actionBusy) return;
-    setActionBusy(true);
-    try {
-      const targetId = hideGuideTarget.user.id;
-      const currentHidden = currentUser.preferences?.hiddenConversationIds || [];
-      const nextHidden = Array.from(new Set([...currentHidden, targetId]));
-      const updated = await authService.updatePreferences(token, {
-        hiddenConversationIds: nextHidden,
-      });
-      onUserUpdated(updated);
-      setHideGuideTarget(null);
-      onHiddenBarRevealedChange(false);
-    } catch {
-      // Ignore transient preference error
-    } finally {
-      setActionBusy(false);
-    }
-  };
 
   const handleUnhideChat = async (peerId: string) => {
     if (actionBusy) return;
@@ -252,9 +261,27 @@ export const ChatsTab = memo(function ChatsTab({
           if (e.pointerType === "mouse" && e.button !== 0) return;
           startLongPress(e.clientX, e.clientY, e.target, item, fromHiddenFolder);
         }}
+        onTouchStart={(e) => {
+          if (e.touches.length !== 1) {
+            clearHoldTimer();
+            return;
+          }
+          startLongPress(
+            e.touches[0].clientX,
+            e.touches[0].clientY,
+            e.target,
+            item,
+            fromHiddenFolder
+          );
+        }}
         onPointerMove={(e) => checkLongPressMove(e.clientX, e.clientY)}
+        onTouchMove={(e) => {
+          if (e.touches.length === 1) {
+            checkLongPressMove(e.touches[0].clientX, e.touches[0].clientY);
+          }
+        }}
         onPointerUp={clearHoldTimer}
-        onPointerCancel={clearHoldTimer}
+        onTouchEnd={clearHoldTimer}
         onContextMenu={(e) => e.preventDefault()}
         onClick={() => {
           if (suppressClickPeerRef.current === item.user.id) {
@@ -271,7 +298,12 @@ export const ChatsTab = memo(function ChatsTab({
             onSelectChat(item.user.id);
           }
         }}
-        className={`w-full min-h-[70px] px-4 py-2.5 flex items-center gap-3 cursor-pointer select-none transition-colors ${
+        style={{
+          touchAction: "pan-y",
+          WebkitTouchCallout: "none",
+          WebkitUserSelect: "none",
+        }}
+        className={`sur-long-press-item w-full min-h-[70px] px-4 py-2.5 flex items-center gap-3 cursor-pointer select-none transition-colors ${
           isSelected
             ? "bg-blue-50/70"
             : "hover:bg-slate-50 active:bg-slate-100"
@@ -333,14 +365,25 @@ export const ChatsTab = memo(function ChatsTab({
                   </span>
                 </span>
               ) : msg.type === "missed_call" ? (
-                <span className="inline-flex items-center gap-1 text-rose-600 font-medium">
-                  <PhoneMissed className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {msg.callType === "video"
-                      ? t.chatRoom.missedVideoCall
-                      : t.chatRoom.missedAudioCall}
+                msg.senderId === currentUser.id ? (
+                  <span className="inline-flex items-center gap-1 text-slate-600">
+                    <PhoneOutgoing className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    <span>
+                      {msg.callType === "video"
+                        ? t.chatRoom.outgoingVideoCall
+                        : t.chatRoom.outgoingAudioCall}
+                    </span>
                   </span>
-                </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-rose-600 font-medium">
+                    <PhoneMissed className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {msg.callType === "video"
+                        ? t.chatRoom.missedVideoCall
+                        : t.chatRoom.missedAudioCall}
+                    </span>
+                  </span>
+                )
               ) : msg.type === "image" ? (
                 <span className="inline-flex items-center gap-1 text-slate-600">
                   <ImageIcon className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
@@ -469,7 +512,10 @@ export const ChatsTab = memo(function ChatsTab({
             <span>{t.chats.hiddenAutoLockNote}</span>
           </div>
 
-          <div className="flex-1 overflow-y-auto sur-scroll divide-y divide-slate-100 pb-20">
+          <div
+            onScroll={clearHoldTimer}
+            className="flex-1 overflow-y-auto sur-scroll divide-y divide-slate-100 pb-20"
+          >
             {hiddenContacts.length === 0 ? (
               <div className="px-6 py-16 text-center space-y-2">
                 <Lock className="w-8 h-8 text-slate-300 mx-auto" />
@@ -522,9 +568,9 @@ export const ChatsTab = memo(function ChatsTab({
               const el = listScrollRef.current;
               if (startY === null || !el) return;
               const deltaY = e.touches[0].clientY - startY;
-              if (deltaY > 0 && el.scrollTop <= 0 && hiddenContacts.length > 0) {
-                setPullOffset(Math.min(56, deltaY * 0.4));
-                if (deltaY >= 40 && !hiddenBarRevealed) {
+              if (deltaY > 14 && el.scrollTop <= 0 && hiddenContacts.length > 0) {
+                setPullOffset(Math.min(56, (deltaY - 14) * 0.45));
+                if (deltaY >= 46 && !hiddenBarRevealed) {
                   onHiddenBarRevealedChange(true);
                 }
               } else if (deltaY < -12) {
@@ -590,6 +636,7 @@ export const ChatsTab = memo(function ChatsTab({
               }
             }}
             onScroll={(e) => {
+              clearHoldTimer();
               if (e.currentTarget.scrollTop > 48 && hiddenBarRevealed) {
                 onHiddenBarRevealedChange(false);
               }
@@ -768,67 +815,18 @@ export const ChatsTab = memo(function ChatsTab({
         </div>
       )}
 
-      {/* Second-Step Hide Instruction & Confirmation Modal */}
+      {/* Second-Step Hide Rules + Hidden Lock Setup/Verification Modal */}
       {hideGuideTarget && (
-        <div
-          className="fixed inset-0 z-[85] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => setHideGuideTarget(null)}
-        >
-          <div
-            className="w-full max-w-[360px] bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="p-5 space-y-4">
-              <div className="flex items-center gap-3">
-                <span className="w-11 h-11 rounded-2xl bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0">
-                  <EyeOff className="w-5 h-5" />
-                </span>
-                <div className="min-w-0">
-                  <h3 className="font-display font-bold text-base text-slate-900">
-                    {t.chats.hideGuideTitle}
-                  </h3>
-                  <p className="text-xs text-slate-500 truncate">
-                    {hideGuideTarget.user.name}
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-2.5 text-[13px] text-slate-700 leading-relaxed">
-                <p>{t.chats.hideGuideBullet1}</p>
-                <p>{t.chats.hideGuideBullet2}</p>
-              </div>
-
-              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                  <ShieldCheck className="w-4 h-4 text-[#167BE0] shrink-0" />
-                  <span>{t.chats.hideGuideHowToTitle}</span>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed">
-                  {t.chats.hideGuideHowToDesc}
-                </p>
-              </div>
-
-              <div className="flex gap-2.5 pt-1">
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => setHideGuideTarget(null)}
-                  className="flex-1 min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-slate-700 transition-colors"
-                >
-                  {t.chats.cancel}
-                </button>
-                <button
-                  type="button"
-                  disabled={actionBusy}
-                  onClick={() => void handleConfirmHide()}
-                  className="flex-1 min-h-[44px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-sm font-semibold text-white transition-colors"
-                >
-                  {t.chats.hideConfirmBtn}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
+        <HideChatModal
+          open={Boolean(hideGuideTarget)}
+          targetUser={hideGuideTarget.user}
+          token={token}
+          currentUser={currentUser}
+          language={language}
+          onClose={() => setHideGuideTarget(null)}
+          onUserUpdated={onUserUpdated}
+          onHideSuccess={() => onHiddenBarRevealedChange(false)}
+        />
       )}
 
       {/* Delete Chat Confirmation Modal */}

@@ -126,3 +126,63 @@ export function clearLocalAppLock(userId: string): void {
     // Ignore
   }
 }
+
+const LOCAL_HIDDEN_LOCK_PREFIX = "sur_hidden_lock_v1_";
+
+export function saveLocalHiddenLock(
+  userId: string,
+  record: LocalAppLockRecord
+): void {
+  try {
+    if (typeof localStorage === "undefined" || !userId) return;
+    localStorage.setItem(
+      `${LOCAL_HIDDEN_LOCK_PREFIX}${userId}`,
+      JSON.stringify(record)
+    );
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+export function readLocalHiddenLock(userId: string): LocalAppLockRecord | null {
+  try {
+    if (typeof localStorage === "undefined" || !userId) return null;
+    const raw = localStorage.getItem(`${LOCAL_HIDDEN_LOCK_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalAppLockRecord>;
+    if (!parsed || typeof parsed.enabled !== "boolean" || !parsed.digest) {
+      return null;
+    }
+    return {
+      enabled: parsed.enabled,
+      method: parsed.method === "pattern" ? "pattern" : "pin",
+      digest: parsed.digest,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearLocalHiddenLock(userId: string): void {
+  try {
+    if (typeof localStorage === "undefined" || !userId) return;
+    localStorage.removeItem(`${LOCAL_HIDDEN_LOCK_PREFIX}${userId}`);
+  } catch {
+    // Ignore
+  }
+}
+
+export async function verifyHiddenLockSecret(
+  userId: string,
+  secret: string,
+  expectedDigest?: string
+): Promise<boolean> {
+  const target = expectedDigest || readLocalHiddenLock(userId)?.digest;
+  if (!target) return false;
+  const computed = await hashAppLockSecret(userId, secret);
+  if (computed === target) return true;
+  if (target.startsWith("fb_")) {
+    return fallbackDigest(`sur-lock-v1:${userId}:${secret.trim()}`) === target;
+  }
+  return false;
+}

@@ -65,6 +65,17 @@ export interface TranslationStrings {
     setupLockTitle: string;
     setupLockDesc: string;
     saveAndUnlockBtn: string;
+    verifyHiddenLockToHide: string;
+    saveAndHideBtn: string;
+    verifyAndHideBtn: string;
+    forgotHiddenLockBtn: string;
+    forgotHiddenTitle: string;
+    forgotHiddenDescPhone: string;
+    forgotHiddenDescNoPhone: string;
+    last4DigitsPlaceholder: string;
+    wrongPhoneDigitsError: string;
+    verifyResetBtn: string;
+    setNewHiddenLockTitle: string;
     hiddenEmptyTitle: string;
     hiddenFolderHint: string;
     hiddenAutoLockNote: string;
@@ -298,6 +309,8 @@ export interface TranslationStrings {
     lastSeenPrefix: string;
     missedAudioCall: string;
     missedVideoCall: string;
+    outgoingAudioCall: string;
+    outgoingVideoCall: string;
     audioCallAction: string;
     videoCallAction: string;
     attachGallery: string;
@@ -336,6 +349,11 @@ export interface TranslationStrings {
     addMembersTitle: string;
     addSelected: string;
     groupInfoTitle: string;
+    contactInfoTitle: string;
+    bioLabel: string;
+    sharedMediaTitle: string;
+    viewAllMedia: string;
+    newMessageNotification: string;
     groupCreatedOn: string;
     groupMembersTitle: string;
     groupAdminBadge: string;
@@ -493,7 +511,6 @@ export interface TranslationStrings {
         crystal_drop: string;
         feather_chime: string;
         crisp_snap: string;
-        sharp_alert: string;
         soft_bubble: string;
       };
       chooseFromPhone: string;
@@ -802,7 +819,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         "New messages and calls from this chat will stay silent without ringing or notifications, and wait inside Hidden.",
       hideGuideHowToTitle: "How to find hidden chats",
       hideGuideHowToDesc:
-        "Pull down from the top of the main chat list to show the 'Hidden' lock. Tap the lock and unlock with your app lock to view and chat.",
+        "Pull down from the top of the main chat list to show the 'Hidden' lock. Tap the lock and unlock with your Hidden Lock to view and chat.",
       hideConfirmBtn: "Confirm",
       deleteChatConfirmTitle: "Delete this chat?",
       deleteChatConfirmDesc:
@@ -811,10 +828,21 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       unlockHiddenTitle: "Hidden",
       unlockWithTwoStepPin: "Enter your PIN to open Hidden chats",
       setupLockTitle: "Set Lock for Hidden",
-      setupLockDesc: "Set a PIN or Pattern lock to protect your Hidden chats.",
+      setupLockDesc: "Set a separate PIN or Pattern lock just for your Hidden chats (does not lock the app home screen).",
       saveAndUnlockBtn: "Save & Unlock",
+      verifyHiddenLockToHide: "Enter your Hidden Lock to hide this chat",
+      saveAndHideBtn: "Set Lock & Hide",
+      verifyAndHideBtn: "Hide Chat",
+      forgotHiddenLockBtn: "Forgot Hidden Lock?",
+      forgotHiddenTitle: "Reset Hidden Lock",
+      forgotHiddenDescPhone: "Enter the last 4 digits of your registered SUR phone number to reset your Hidden Lock.",
+      forgotHiddenDescNoPhone: "Confirm below to reset your Hidden Lock and create a new PIN or Pattern.",
+      last4DigitsPlaceholder: "Last 4 digits (e.g. 1234)",
+      wrongPhoneDigitsError: "Last 4 digits did not match your SUR number.",
+      verifyResetBtn: "Verify & Reset",
+      setNewHiddenLockTitle: "Set New Hidden Lock",
       hiddenEmptyTitle: "No hidden chats",
-      hiddenFolderHint: "Press and hold any chat for 2s to Unhide, Delete, or Mute",
+      hiddenFolderHint: "Press and hold any chat for 1s to Unhide, Delete, or Mute",
       hiddenAutoLockNote: "Closing a chat automatically hides it again",
       cancel: "Cancel",
       homeAriaLabel: "SUR Home",
@@ -1048,6 +1076,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "Last seen",
       missedAudioCall: "Missed Audio Call",
       missedVideoCall: "Missed Video Call",
+      outgoingAudioCall: "Outgoing Audio Call",
+      outgoingVideoCall: "Outgoing Video Call",
       audioCallAction: "Audio Call",
       videoCallAction: "Video Call",
       attachGallery: "Gallery",
@@ -1086,6 +1116,11 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       addMembersTitle: "Add Members",
       addSelected: "Add",
       groupInfoTitle: "Group Info",
+      contactInfoTitle: "Contact Info",
+      bioLabel: "About",
+      sharedMediaTitle: "Shared Media",
+      viewAllMedia: "View all",
+      newMessageNotification: "New message",
       groupCreatedOn: "Created",
       groupMembersTitle: "Members",
       groupAdminBadge: "Admin",
@@ -1243,7 +1278,6 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_drop: "Crystal Drop",
           feather_chime: "Feather Chime",
           crisp_snap: "Crisp Snap",
-          sharp_alert: "Sharp Alert",
           soft_bubble: "Soft Bubble",
         },
         chooseFromPhone: "Choose from phone",
@@ -1516,7 +1550,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         "হাইড থাকা অবস্থায় মেসেজ বা কল এলে কোনো রিং বা নোটিফিকেশন আসবে না — সব চুপচাপ জমা থাকবে।",
       hideGuideHowToTitle: "হাইড করা আইডি যেভাবে বের করবেন",
       hideGuideHowToDesc:
-        "মূল চ্যাট লিস্টের উপর থেকে নিচে টান দিলে 'লুকানো' তালা দেখা যাবে। তালায় ট্যাপ করে আপনার অ্যাপ লক দিয়ে খুললেই সব হাইড চ্যাট দেখতে পারবেন।",
+        "মূল চ্যাট লিস্টের উপর থেকে নিচে টান দিলে 'লুকানো' তালা দেখা যাবে। তালায় ট্যাপ করে আপনার হাইড লক দিয়ে খুললেই সব হাইড চ্যাট দেখতে পারবেন।",
       hideConfirmBtn: "কনফার্ম",
       deleteChatConfirmTitle: "চ্যাট ডিলিট করবেন?",
       deleteChatConfirmDesc:
@@ -1524,11 +1558,22 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmBtn: "ডিলিট",
       unlockHiddenTitle: "লুকানো",
       unlockWithTwoStepPin: "লুকানো চ্যাট খুলতে আপনার পিন দিন",
-      setupLockTitle: "লুকানো চ্যাটের লক সেট করুন",
-      setupLockDesc: "আপনার হাইড করা চ্যাট সুরক্ষিত রাখতে পিন বা প্যাটার্ন লক সেট করুন।",
+      setupLockTitle: "লুকানো চ্যাটের আলাদা লক সেট করুন",
+      setupLockDesc: "শুধু হাইড করা চ্যাটের জন্য আলাদা পিন বা প্যাটার্ন সেট করুন (হোম স্ক্রিন লক হবে না)।",
       saveAndUnlockBtn: "সেভ করে খুলুন",
+      verifyHiddenLockToHide: "চ্যাটটি হাইড করতে আপনার হাইড লক/পাসওয়ার্ড দিন",
+      saveAndHideBtn: "লক সেভ ও হাইড করুন",
+      verifyAndHideBtn: "হাইড করুন",
+      forgotHiddenLockBtn: "হাইড লক ভুলে গেছেন?",
+      forgotHiddenTitle: "হাইড লক রিসেট করুন",
+      forgotHiddenDescPhone: "হাইড লক রিসেট করতে আপনার SUR অ্যাকাউন্টের ফোন নাম্বারের শেষ ৪টি সংখ্যা দিন।",
+      forgotHiddenDescNoPhone: "হাইড লক রিসেট করে নতুন পিন বা প্যাটার্ন সেট করতে নিচে কনফার্ম করুন।",
+      last4DigitsPlaceholder: "শেষ ৪ সংখ্যা (যেমন 1234)",
+      wrongPhoneDigitsError: "আপনার রেজিস্টার করা নাম্বারের শেষ ৪ সংখ্যার সাথে মেলেনি।",
+      verifyResetBtn: "যাচাই ও রিসেট করুন",
+      setNewHiddenLockTitle: "নতুন হাইড লক সেট করুন",
       hiddenEmptyTitle: "কোনো হাইড করা চ্যাট নেই",
-      hiddenFolderHint: "যেকোনো চ্যাটে ২ সেকেন্ড চাপ দিয়ে ধরলে আনহাইড, ডিলিট বা মিউট পাবেন",
+      hiddenFolderHint: "যেকোনো চ্যাটে ১ সেকেন্ড চাপ দিয়ে ধরলে আনহাইড, ডিলিট বা মিউট পাবেন",
       hiddenAutoLockNote: "চ্যাট শেষে বের হয়ে আসলে আবার নিজে নিজেই হাইড হয়ে যাবে",
       cancel: "বাতিল",
       homeAriaLabel: "SUR হোম",
@@ -1762,6 +1807,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "শেষ দেখা",
       missedAudioCall: "মিসড অডিও কল",
       missedVideoCall: "মিসড ভিডিও কল",
+      outgoingAudioCall: "আউটগোয়িং অডিও কল",
+      outgoingVideoCall: "আউটগোয়িং ভিডিও কল",
       audioCallAction: "অডিও কল",
       videoCallAction: "ভিডিও কল",
       attachGallery: "গ্যালারি",
@@ -1800,6 +1847,11 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       addMembersTitle: "সদস্য যোগ করুন",
       addSelected: "যোগ করুন",
       groupInfoTitle: "গ্রুপের তথ্য",
+      contactInfoTitle: "প্রোফাইল তথ্য",
+      bioLabel: "স্ট্যাটাস / বায়ো",
+      sharedMediaTitle: "শেয়ার্ড মিডিয়া",
+      viewAllMedia: "সব দেখুন",
+      newMessageNotification: "নতুন মেসেজ",
       groupCreatedOn: "তৈরির তারিখ",
       groupMembersTitle: "সদস্যবৃন্দ",
       groupAdminBadge: "অ্যাডমিন",
@@ -1957,7 +2009,6 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_drop: "ক্রিস্টাল ড্রপ",
           feather_chime: "ফেদার চাইম",
           crisp_snap: "ক্রিস্প স্ন্যাপ",
-          sharp_alert: "শার্প অ্যালার্ট",
           soft_bubble: "সফট বাবল",
         },
         chooseFromPhone: "ফোন থেকে সাউন্ড দিন",
@@ -2229,7 +2280,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         "ستصل الرسائل والمكالمات الجديدة بصمت دون رنين أو إشعارات وستبقى محفوظة بالداخل.",
       hideGuideHowToTitle: "كيف تفتح الدردشات المخفية",
       hideGuideHowToDesc:
-        "اسحب لأسفل من أعلى قائمة الدردشات لإظهار قفل 'المخفية'. اضغط على القفل وأدخل قفل التطبيق لعرضها.",
+        "اسحب لأسفل من أعلى قائمة الدردشات لإظهار قفل 'المخفية'. اضغط على القفل وأدخل قفل المخفية لعرضها.",
       hideConfirmBtn: "تأكيد",
       deleteChatConfirmTitle: "حذف هذه الدردشة؟",
       deleteChatConfirmDesc:
@@ -2238,10 +2289,21 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       unlockHiddenTitle: "المخفية",
       unlockWithTwoStepPin: "أدخل رمز PIN لفتح الدردشات المخفية",
       setupLockTitle: "تعيين قفل للمخفية",
-      setupLockDesc: "عيّن رمز PIN أو نمطاً لحماية دردشاتك المخفية.",
+      setupLockDesc: "عيّن رمز PIN أو نمطاً منفصلاً للدردشات المخفية فقط (لا يقفل الشاشة الرئيسية).",
       saveAndUnlockBtn: "حفظ وفتح",
+      verifyHiddenLockToHide: "أدخل قفل المخفية لإخفاء هذه الدردشة",
+      saveAndHideBtn: "حفظ القفل وإخفاء",
+      verifyAndHideBtn: "إخفاء الدردشة",
+      forgotHiddenLockBtn: "نسيت قفل المخفية؟",
+      forgotHiddenTitle: "إعادة تعيين قفل المخفية",
+      forgotHiddenDescPhone: "أدخل آخر 4 أرقام من رقم هاتفك المسجل في SUR لإعادة تعيين قفل المخفية.",
+      forgotHiddenDescNoPhone: "أكّد أدناه لإعادة تعيين قفل المخفية وتعيين رمز PIN أو نمط جديد.",
+      last4DigitsPlaceholder: "آخر 4 أرقام (مثال 1234)",
+      wrongPhoneDigitsError: "الأرقام الأربعة الأخيرة لا تطابق رقم SUR المسجل.",
+      verifyResetBtn: "تحقق وإعادة تعيين",
+      setNewHiddenLockTitle: "تعيين قفل جديد للمخفية",
       hiddenEmptyTitle: "لا توجد دردشات مخفية",
-      hiddenFolderHint: "اضغط مطولاً ثانيتين على أي دردشة للإظهار أو الحذف أو الكتم",
+      hiddenFolderHint: "اضغط مطولاً ثانية واحدة على أي دردشة للإظهار أو الحذف أو الكتم",
       hiddenAutoLockNote: "عند الخروج من الدردشة يتم إخفاؤها تلقائياً مرة أخرى",
       cancel: "إلغاء",
       homeAriaLabel: "الرئيسية SUR",
@@ -2475,6 +2537,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "آخر ظهور",
       missedAudioCall: "مكالمة صوتية فائتة",
       missedVideoCall: "مكالمة فيديو فائتة",
+      outgoingAudioCall: "مكالمة صوتية صادرة",
+      outgoingVideoCall: "مكالمة فيديو صادرة",
       audioCallAction: "مكالمة صوتية",
       videoCallAction: "مكالمة فيديو",
       attachGallery: "المعرض",
@@ -2513,6 +2577,11 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       addMembersTitle: "إضافة أعضاء",
       addSelected: "إضافة",
       groupInfoTitle: "معلومات المجموعة",
+      contactInfoTitle: "معلومات جهة الاتصال",
+      bioLabel: "الحالة",
+      sharedMediaTitle: "الوسائط المشتركة",
+      viewAllMedia: "عرض الكل",
+      newMessageNotification: "رسالة جديدة",
       groupCreatedOn: "تم الإنشاء",
       groupMembersTitle: "الأعضاء",
       groupAdminBadge: "مشرف",
@@ -2670,7 +2739,6 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_drop: "قطرة كريستال",
           feather_chime: "رنين ريشي",
           crisp_snap: "نقرة حادة",
-          sharp_alert: "تنبيه قوي",
           soft_bubble: "فقاعة ناعمة",
         },
         chooseFromPhone: "اختر من الهاتف",
@@ -2942,7 +3010,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         "ہائیڈ رہتے ہوئے نئے پیغامات اور کالز بغیر گھنٹی یا نوٹیفکیشن کے خاموشی سے محفوظ رہیں گی۔",
       hideGuideHowToTitle: "ہائیڈ چیٹس کیسے کھولیں",
       hideGuideHowToDesc:
-        "مین چیٹ لسٹ میں اوپر سے نیچے کھینچیں تو 'پوشیدہ' تالا نظر آئے گا۔ تالے پر ٹیپ کر کے ایپ لاک سے کھولیں۔",
+        "مین چیٹ لسٹ میں اوپر سے نیچے کھینچیں تو 'پوشیدہ' تالا نظر آئے گا۔ تالے پر ٹیپ کر کے اپنے ہائیڈ لاک سے کھولیں۔",
       hideConfirmBtn: "تصدیق کریں",
       deleteChatConfirmTitle: "یہ چیٹ حذف کریں؟",
       deleteChatConfirmDesc:
@@ -2950,11 +3018,22 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmBtn: "حذف",
       unlockHiddenTitle: "پوشیدہ",
       unlockWithTwoStepPin: "پوشیدہ چیٹس کھولنے کے لیے اپنا PIN درج کریں",
-      setupLockTitle: "پوشیدہ چیٹس کے لیے لاک سیٹ کریں",
-      setupLockDesc: "اپنی ہائیڈ چیٹس کی حفاظت کے لیے PIN یا پیٹرن لاک سیٹ کریں۔",
+      setupLockTitle: "پوشیدہ چیٹس کے لیے الگ لاک سیٹ کریں",
+      setupLockDesc: "صرف ہائیڈ چیٹس کے لیے الگ PIN یا پیٹرن سیٹ کریں (ہوم اسکرین لاک نہیں ہوگی)۔",
       saveAndUnlockBtn: "محفوظ کریں اور کھولیں",
+      verifyHiddenLockToHide: "اس چیٹ کو ہائیڈ کرنے کے لیے اپنا ہائیڈ لاک درج کریں",
+      saveAndHideBtn: "لاک محفوظ کریں اور ہائیڈ کریں",
+      verifyAndHideBtn: "چیٹ ہائیڈ کریں",
+      forgotHiddenLockBtn: "ہائیڈ لاک بھول گئے؟",
+      forgotHiddenTitle: "ہائیڈ لاک ری سیٹ کریں",
+      forgotHiddenDescPhone: "ہائیڈ لاک ری سیٹ کرنے کے لیے اپنے SUR فون نمبر کے آخری 4 ہندسے درج کریں۔",
+      forgotHiddenDescNoPhone: "اپنا ہائیڈ لاک ری سیٹ کر کے نیا PIN یا پیٹرن سیٹ کرنے کے لیے تصدیق کریں۔",
+      last4DigitsPlaceholder: "آخری 4 ہندسے (مثلاً 1234)",
+      wrongPhoneDigitsError: "آخری 4 ہندسے آپ کے SUR نمبر سے میل نہیں کھاتے۔",
+      verifyResetBtn: "تصدیق اور ری سیٹ کریں",
+      setNewHiddenLockTitle: "نیا ہائیڈ لاک سیٹ کریں",
       hiddenEmptyTitle: "کوئی ہائیڈ چیٹ نہیں ہے",
-      hiddenFolderHint: "کسی بھی چیٹ کو 2 سیکنڈ دبا کر رکھیں: ان ہائیڈ، حذف یا میوٹ کریں",
+      hiddenFolderHint: "کسی بھی چیٹ کو 1 سیکنڈ دبا کر رکھیں: ان ہائیڈ، حذف یا میوٹ کریں",
       hiddenAutoLockNote: "چیٹ سے باہر آنے پر خودکار طور پر دوبارہ ہائیڈ ہو جائے گی",
       cancel: "منسوخ",
       homeAriaLabel: "SUR ہوم",
@@ -3188,6 +3267,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "آخری بار دیکھا گیا",
       missedAudioCall: "مسڈ آڈیو کال",
       missedVideoCall: "مسڈ ویڈیو کال",
+      outgoingAudioCall: "آؤٹ گوئنگ آڈیو کال",
+      outgoingVideoCall: "آؤٹ گوئنگ ویڈیو کال",
       audioCallAction: "آڈیو کال",
       videoCallAction: "ویڈیو کال",
       attachGallery: "گیلری",
@@ -3226,6 +3307,11 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       addMembersTitle: "اراکین شامل کریں",
       addSelected: "شامل کریں",
       groupInfoTitle: "گروپ کی معلومات",
+      contactInfoTitle: "رابطے کی معلومات",
+      bioLabel: "اسٹیٹس",
+      sharedMediaTitle: "مشترکہ میڈیا",
+      viewAllMedia: "سب دیکھیں",
+      newMessageNotification: "نیا پیغام",
       groupCreatedOn: "بنایا گیا",
       groupMembersTitle: "اراکین",
       groupAdminBadge: "ایڈمن",
@@ -3383,7 +3469,6 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_drop: "کرسٹل ڈراپ",
           feather_chime: "فیدر چائم",
           crisp_snap: "کرسپ سنیپ",
-          sharp_alert: "شارپ الرٹ",
           soft_bubble: "سافٹ ببل",
         },
         chooseFromPhone: "فون سے آواز منتخب کریں",
@@ -3655,7 +3740,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         "हाइड रहने के दौरान नए संदेश और कॉल बिना रिंग या नोटिफिकेशन के चुपचाप सेव होते रहेंगे।",
       hideGuideHowToTitle: "हाइड चैट कैसे खोलें",
       hideGuideHowToDesc:
-        "मुख्य चैट लिस्ट को ऊपर से नीचे खींचें, 'छिपी हुई' लॉक दिखाई देगा। लॉक पर टैप करके अपने ऐप लॉक से खोलें।",
+        "मुख्य चैट लिस्ट को ऊपर से नीचे खींचें, 'छिपी हुई' लॉक दिखाई देगा। लॉक पर टैप करके अपने हाइड लॉक से खोलें।",
       hideConfirmBtn: "कन्फर्म",
       deleteChatConfirmTitle: "चैट डिलीट करें?",
       deleteChatConfirmDesc:
@@ -3663,11 +3748,22 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmBtn: "डिलीट",
       unlockHiddenTitle: "छिपी हुई",
       unlockWithTwoStepPin: "छिपी हुई चैट खोलने के लिए अपना पिन दर्ज करें",
-      setupLockTitle: "छिपी हुई चैट का लॉक सेट करें",
-      setupLockDesc: "अपनी हाइड चैट सुरक्षित रखने के लिए पिन या पैटर्न सेट करें।",
+      setupLockTitle: "छिपी हुई चैट के लिए अलग लॉक सेट करें",
+      setupLockDesc: "सिर्फ़ हाइड चैट के लिए अलग पिन या पैटर्न सेट करें (होम स्क्रीन लॉक नहीं होगी)।",
       saveAndUnlockBtn: "सेव करके खोलें",
+      verifyHiddenLockToHide: "इस चैट को हाइड करने के लिए अपना हाइड लॉक दर्ज करें",
+      saveAndHideBtn: "लॉक सेव और हाइड करें",
+      verifyAndHideBtn: "चैट हाइड करें",
+      forgotHiddenLockBtn: "हाइड लॉक भूल गए?",
+      forgotHiddenTitle: "हाइड लॉक रीसेट करें",
+      forgotHiddenDescPhone: "हाइड लॉक रीसेट करने के लिए अपने रजिस्टर्ड SUR फ़ोन नंबर के अंतिम 4 अंक डालें।",
+      forgotHiddenDescNoPhone: "हाइड लॉक रीसेट करके नया पिन या पैटर्न सेट करने के लिए पुष्टि करें।",
+      last4DigitsPlaceholder: "अंतिम 4 अंक (जैसे 1234)",
+      wrongPhoneDigitsError: "अंतिम 4 अंक आपके SUR नंबर से मेल नहीं खाए।",
+      verifyResetBtn: "सत्यापित और रीसेट करें",
+      setNewHiddenLockTitle: "नया हाइड लॉक सेट करें",
       hiddenEmptyTitle: "कोई हाइड चैट नहीं है",
-      hiddenFolderHint: "किसी भी चैट को 2 सेकंड दबाकर रखें: अनहाइड, डिलीट या म्यूट करें",
+      hiddenFolderHint: "किसी भी चैट को 1 सेकंड दबाकर रखें: अनहाइड, डिलीट या म्यूट करें",
       hiddenAutoLockNote: "चैट से बाहर आते ही अपने आप फिर से हाइड हो जाएगी",
       cancel: "रद्द करें",
       homeAriaLabel: "SUR होम",
@@ -3902,6 +3998,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "अंतिम बार देखा गया",
       missedAudioCall: "मिस्ड ऑडियो कॉल",
       missedVideoCall: "मिस्ड वीडियो कॉल",
+      outgoingAudioCall: "आउटगोइंग ऑडियो कॉल",
+      outgoingVideoCall: "आउटगोइंग वीडियो कॉल",
       audioCallAction: "ऑडियो कॉल",
       videoCallAction: "वीडियो कॉल",
       attachGallery: "गैलरी",
@@ -3940,6 +4038,11 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       addMembersTitle: "सदस्य जोड़ें",
       addSelected: "जोड़ें",
       groupInfoTitle: "ग्रुप की जानकारी",
+      contactInfoTitle: "संपर्क जानकारी",
+      bioLabel: "स्टेटस",
+      sharedMediaTitle: "शेयर किया गया मीडिया",
+      viewAllMedia: "सभी देखें",
+      newMessageNotification: "नया संदेश",
       groupCreatedOn: "बनाया गया",
       groupMembersTitle: "सदस्य",
       groupAdminBadge: "एडमिन",
@@ -4097,7 +4200,6 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_drop: "क्रिस्टल ड्रॉप",
           feather_chime: "फेदर चाइम",
           crisp_snap: "क्रिस्प स्नैप",
-          sharp_alert: "शार्प अलर्ट",
           soft_bubble: "सॉफ्ट बबल",
         },
         chooseFromPhone: "फोन से टोन चुनें",
@@ -4371,7 +4473,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         "Los nuevos mensajes y llamadas llegarán en silencio sin sonar ni mostrar notificaciones.",
       hideGuideHowToTitle: "Cómo abrir chats ocultos",
       hideGuideHowToDesc:
-        "Desliza hacia abajo desde la parte superior de la lista para ver el candado 'Ocultos'. Tócalo y desbloquéalo con tu bloqueo de app.",
+        "Desliza hacia abajo desde la parte superior de la lista para ver el candado 'Ocultos'. Tócalo y desbloquéalo con tu bloqueo de ocultos.",
       hideConfirmBtn: "Confirmar",
       deleteChatConfirmTitle: "¿Eliminar este chat?",
       deleteChatConfirmDesc:
@@ -4379,11 +4481,22 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmBtn: "Eliminar",
       unlockHiddenTitle: "Ocultos",
       unlockWithTwoStepPin: "Ingresa tu PIN para abrir los chats ocultos",
-      setupLockTitle: "Configurar bloqueo",
-      setupLockDesc: "Configura un PIN o patrón para proteger tus chats ocultos.",
+      setupLockTitle: "Bloqueo separado para ocultos",
+      setupLockDesc: "Configura un PIN o patrón solo para tus chats ocultos (no bloquea la pantalla principal).",
       saveAndUnlockBtn: "Guardar y abrir",
+      verifyHiddenLockToHide: "Ingresa tu bloqueo de ocultos para ocultar este chat",
+      saveAndHideBtn: "Guardar y ocultar",
+      verifyAndHideBtn: "Ocultar chat",
+      forgotHiddenLockBtn: "¿Olvidaste el bloqueo?",
+      forgotHiddenTitle: "Restablecer bloqueo oculto",
+      forgotHiddenDescPhone: "Ingresa los últimos 4 dígitos de tu número registrado en SUR para restablecer el bloqueo oculto.",
+      forgotHiddenDescNoPhone: "Confirma abajo para restablecer tu bloqueo oculto y crear un nuevo PIN o patrón.",
+      last4DigitsPlaceholder: "Últimos 4 dígitos (ej. 1234)",
+      wrongPhoneDigitsError: "Los últimos 4 dígitos no coinciden con tu número SUR.",
+      verifyResetBtn: "Verificar y restablecer",
+      setNewHiddenLockTitle: "Nuevo bloqueo oculto",
       hiddenEmptyTitle: "Sin chats ocultos",
-      hiddenFolderHint: "Mantén pulsado 2s cualquier chat para Mostrar, Eliminar o Silenciar",
+      hiddenFolderHint: "Mantén pulsado 1s cualquier chat para Mostrar, Eliminar o Silenciar",
       hiddenAutoLockNote: "Al salir del chat se oculta de nuevo automáticamente",
       cancel: "Cancelar",
       homeAriaLabel: "Inicio SUR",
@@ -4618,6 +4731,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "Última vez",
       missedAudioCall: "Llamada de voz perdida",
       missedVideoCall: "Videollamada perdida",
+      outgoingAudioCall: "Llamada de voz saliente",
+      outgoingVideoCall: "Videollamada saliente",
       audioCallAction: "Llamada de voz",
       videoCallAction: "Videollamada",
       attachGallery: "Galería",
@@ -4656,6 +4771,11 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       addMembersTitle: "Añadir miembros",
       addSelected: "Añadir",
       groupInfoTitle: "Info del grupo",
+      contactInfoTitle: "Info del contacto",
+      bioLabel: "Estado",
+      sharedMediaTitle: "Archivos compartidos",
+      viewAllMedia: "Ver todo",
+      newMessageNotification: "Nuevo mensaje",
       groupCreatedOn: "Creado",
       groupMembersTitle: "Miembros",
       groupAdminBadge: "Admin",
@@ -4813,7 +4933,6 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
           crystal_drop: "Gota cristal",
           feather_chime: "Campanilla suave",
           crisp_snap: "Toque nítido",
-          sharp_alert: "Alerta intensa",
           soft_bubble: "Burbuja suave",
         },
         chooseFromPhone: "Elegir del teléfono",

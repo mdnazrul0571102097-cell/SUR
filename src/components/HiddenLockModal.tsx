@@ -8,9 +8,9 @@ import {
   isValidAppLockPin,
   isValidPattern,
   normalizePatternSequence,
-  readLocalAppLock,
-  saveLocalAppLock,
-  verifyAppLockSecret,
+  readLocalHiddenLock,
+  saveLocalHiddenLock,
+  verifyHiddenLockSecret,
 } from "../utils/appLock";
 import type { AppLockMethod, LanguageCode, User } from "../types/chat";
 import { PatternLockGrid } from "./PatternLockGrid";
@@ -25,7 +25,26 @@ interface HiddenLockModalProps {
   onUserUpdated: (user: User) => void;
 }
 
-type LockVerifyMode = "app_pin" | "app_pattern" | "two_step_pin" | "setup";
+type HiddenVerifyMode = "hidden_pin" | "hidden_pattern" | "setup";
+type ForgotStep = "none" | "verify_phone" | "set_new";
+
+function extractFriendlyLockError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error) || !err.message) return fallback;
+  const msg = err.message.trim();
+  if (!msg) return fallback;
+  if (msg.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(msg) as { error?: unknown };
+      if (typeof parsed?.error === "string" && parsed.error.trim()) {
+        return parsed.error.trim();
+      }
+    } catch {
+      return fallback;
+    }
+    return fallback;
+  }
+  return msg;
+}
 
 export function HiddenLockModal({
   open,
@@ -36,29 +55,32 @@ export function HiddenLockModal({
   onUnlocked,
   onUserUpdated,
 }: HiddenLockModalProps) {
-  const t = TRANSLATIONS[language];
+  const t = TRANSLATIONS[language] || TRANSLATIONS.en;
   const s = t.profilePage.sections;
   const c = t.chats;
 
   const prefs = currentUser.preferences;
-  const localLock = readLocalAppLock(currentUser.id);
-  const expectedDigest = prefs?.appLockDigest || localLock?.digest || "";
-  const appLockActive =
+  const localHidden = readLocalHiddenLock(currentUser.id);
+  const expectedDigest = prefs?.hiddenLockDigest || localHidden?.digest || "";
+  const hiddenLockActive =
     Boolean(expectedDigest) &&
-    (prefs?.appLockEnabled === true ||
-      (prefs?.appLockEnabled !== false && Boolean(localLock?.enabled)));
+    (prefs?.hiddenLockEnabled === true ||
+      (prefs?.hiddenLockEnabled !== false && Boolean(localHidden?.enabled)));
 
-  const verifyMode: LockVerifyMode = appLockActive
-    ? (prefs?.appLockMethod || localLock?.method) === "pattern"
-      ? "app_pattern"
-      : "app_pin"
-    : prefs?.twoStepEnabled
-      ? "two_step_pin"
-      : "setup";
+  const verifyMode: HiddenVerifyMode = hiddenLockActive
+    ? (prefs?.hiddenLockMethod || localHidden?.method) === "pattern"
+      ? "hidden_pattern"
+      : "hidden_pin"
+    : "setup";
+
+  const expectedLast4 = (currentUser.phone || "").replace(/\D/g, "").slice(-4);
+  const hasPhoneLast4 = expectedLast4.length === 4;
 
   const [pin, setPin] = useState("");
   const [patternNodes, setPatternNodes] = useState<number[]>([]);
   const [setupMethod, setSetupMethod] = useState<AppLockMethod>("pin");
+  const [forgotStep, setForgotStep] = useState<ForgotStep>("none");
+  const [phoneLast4, setPhoneLast4] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -66,6 +88,9 @@ export function HiddenLockModal({
     if (!open) {
       setPin("");
       setPatternNodes([]);
+      setSetupMethod("pin");
+      setForgotStep("none");
+      setPhoneLast4("");
       setError("");
       setBusy(false);
     }
@@ -92,23 +117,18 @@ export function HiddenLockModal({
     setBusy(true);
     setError("");
     try {
-      let ok = false;
-      if (verifyMode === "two_step_pin") {
-        ok = await authService.verifyTwoStepPin(token, secret);
-      } else {
-        ok = await verifyAppLockSecret(
-          currentUser.id,
-          secret,
-          expectedDigest || undefined
-        );
-      }
+      const ok = await verifyHiddenLockSecret(
+        currentUser.id,
+        secret,
+        expectedDigest || undefined
+      );
       if (ok) {
         setPin("");
         setPatternNodes([]);
         onUnlocked();
       } else {
         setError(s.wrongSecretError);
-        if (verifyMode === "app_pattern") {
+        if (verifyMode === "hidden_pattern") {
           setTimeout(() => setPatternNodes([]), 450);
         }
       }
@@ -119,49 +139,70 @@ export function HiddenLockModal({
     }
   };
 
-  const handleSaveInitialLock = async (methodToSave: AppLockMethod, secret: string) => {
+  const handleSaveHiddenLock = async (methodToSave: AppLockMethod, secret: string) => {
     if (busy) return;
     setBusy(true);
     setError("");
     try {
       const digest = await hashAppLockSecret(currentUser.id, secret);
-      saveLocalAppLock(currentUser.id, {
+      const updated = await authService.updatePreferences(token, {
+        hiddenLockEnabled: true,
+        hiddenLockMethod: methodToSave,
+        hiddenLockDigest: digest,
+      });
+      saveLocalHiddenLock(currentUser.id, {
         enabled: true,
         method: methodToSave,
         digest,
       });
-      const updated = await authService.updatePreferences(token, {
-        appLockEnabled: true,
-        appLockMethod: methodToSave,
-        appLockDigest: digest,
-      });
       onUserUpdated(updated);
       setPin("");
       setPatternNodes([]);
+      setForgotStep("none");
       onUnlocked();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : t.errors.generic);
+      setError(extractFriendlyLockError(err, t.errors.generic));
     } finally {
       setBusy(false);
     }
   };
 
-  const renderPinPad = (onSubmit: () => void, submitLabel: string) => (
-    <div className="space-y-3">
+  const handleVerifyForgotPhone = () => {
+    if (busy) return;
+    setError("");
+    if (hasPhoneLast4 && phoneLast4.trim() !== expectedLast4) {
+      setError(c.wrongPhoneDigitsError);
+      return;
+    }
+    setPin("");
+    setPatternNodes([]);
+    setForgotStep("set_new");
+  };
+
+  const renderPinPad = (
+    onSubmit: () => void,
+    submitLabel: string,
+    autoCompleteHint: "new-password" | "current-password"
+  ) => (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (isValidAppLockPin(pin)) {
+          onSubmit();
+        }
+      }}
+      className="space-y-3"
+    >
       <input
         type="password"
         dir="ltr"
         inputMode="numeric"
+        autoComplete={autoCompleteHint}
         maxLength={6}
         value={pin}
         onChange={(e) => {
           setError("");
           setPin(e.target.value.replace(/\D/g, "").slice(0, 6));
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && isValidAppLockPin(pin)) {
-            onSubmit();
-          }
         }}
         placeholder={s.enterPin}
         className="w-full h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-center text-base font-semibold tracking-[0.3em] text-slate-900 outline-none focus:border-[#167BE0] focus:bg-white ltr-isolate tabular-nums"
@@ -206,9 +247,8 @@ export function HiddenLockModal({
       </div>
 
       <button
-        type="button"
+        type="submit"
         disabled={!isValidAppLockPin(pin) || busy}
-        onClick={onSubmit}
         className={`w-full h-11 rounded-xl text-sm font-semibold transition ${
           isValidAppLockPin(pin) && !busy
             ? "bg-[#167BE0] text-white hover:bg-[#1268C4]"
@@ -217,8 +257,19 @@ export function HiddenLockModal({
       >
         {submitLabel}
       </button>
-    </div>
+    </form>
   );
+
+  const isSetupOrReset = verifyMode === "setup" || forgotStep === "set_new";
+
+  const headerTitle =
+    forgotStep === "verify_phone"
+      ? c.forgotHiddenTitle
+      : forgotStep === "set_new"
+        ? c.setNewHiddenLockTitle
+        : verifyMode === "setup"
+          ? c.setupLockTitle
+          : c.unlockHiddenTitle;
 
   return (
     <div
@@ -226,13 +277,13 @@ export function HiddenLockModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[360px] bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden"
+        className="w-full max-w-[360px] max-h-[90dvh] overflow-y-auto sur-scroll bg-white rounded-3xl shadow-2xl border border-slate-200/80"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 pt-4 pb-3 border-b border-slate-100 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-9 h-9 rounded-full bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0">
-              {verifyMode === "setup" ? (
+              {isSetupOrReset ? (
                 <ShieldCheck className="w-4.5 h-4.5" />
               ) : (
                 <Lock className="w-4.5 h-4.5" />
@@ -240,7 +291,7 @@ export function HiddenLockModal({
             </span>
             <div className="min-w-0">
               <h3 className="font-display font-bold text-base text-slate-900 truncate">
-                {verifyMode === "setup" ? c.setupLockTitle : c.unlockHiddenTitle}
+                {headerTitle}
               </h3>
             </div>
           </div>
@@ -255,7 +306,62 @@ export function HiddenLockModal({
         </div>
 
         <div className="p-5 space-y-4">
-          {verifyMode === "setup" ? (
+          {forgotStep === "verify_phone" ? (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleVerifyForgotPhone();
+              }}
+              className="space-y-3.5"
+            >
+              <p className="text-xs text-slate-600 text-center leading-relaxed">
+                {hasPhoneLast4 ? c.forgotHiddenDescPhone : c.forgotHiddenDescNoPhone}
+              </p>
+
+              {hasPhoneLast4 && (
+                <input
+                  type="tel"
+                  dir="ltr"
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={4}
+                  value={phoneLast4}
+                  onChange={(e) => {
+                    setError("");
+                    setPhoneLast4(e.target.value.replace(/\D/g, "").slice(0, 4));
+                  }}
+                  placeholder={c.last4DigitsPlaceholder}
+                  className="w-full h-11 rounded-xl border border-slate-200 bg-slate-50 px-3 text-center text-base font-semibold tracking-[0.25em] text-slate-900 outline-none focus:border-[#167BE0] focus:bg-white ltr-isolate tabular-nums"
+                />
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setForgotStep("none");
+                    setPhoneLast4("");
+                    setError("");
+                  }}
+                  className="flex-1 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700"
+                >
+                  {s.backLabel}
+                </button>
+                <button
+                  type="submit"
+                  disabled={busy || (hasPhoneLast4 && phoneLast4.length < 4)}
+                  className={`flex-1 h-11 rounded-xl text-xs font-semibold transition ${
+                    !busy && (!hasPhoneLast4 || phoneLast4.length === 4)
+                      ? "bg-[#167BE0] text-white hover:bg-[#1268C4]"
+                      : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                  }`}
+                >
+                  {c.verifyResetBtn}
+                </button>
+              </div>
+            </form>
+          ) : isSetupOrReset ? (
             <>
               <p className="text-xs text-slate-600 text-center leading-relaxed">
                 {c.setupLockDesc}
@@ -298,10 +404,11 @@ export function HiddenLockModal({
                 renderPinPad(
                   () => {
                     if (isValidAppLockPin(pin)) {
-                      void handleSaveInitialLock("pin", pin);
+                      void handleSaveHiddenLock("pin", pin);
                     }
                   },
-                  c.saveAndUnlockBtn
+                  c.saveAndUnlockBtn,
+                  "new-password"
                 )
               ) : (
                 <div className="space-y-3">
@@ -340,7 +447,7 @@ export function HiddenLockModal({
                       disabled={busy || !isValidPattern(patternNodes)}
                       onClick={() => {
                         if (isValidPattern(patternNodes)) {
-                          void handleSaveInitialLock(
+                          void handleSaveHiddenLock(
                             "pattern",
                             normalizePatternSequence(patternNodes)
                           );
@@ -358,7 +465,7 @@ export function HiddenLockModal({
                 </div>
               )}
             </>
-          ) : verifyMode === "app_pattern" ? (
+          ) : verifyMode === "hidden_pattern" ? (
             <div className="space-y-3">
               <p className="text-xs font-medium text-slate-600 text-center">
                 {s.unlockWithPattern}
@@ -384,13 +491,25 @@ export function HiddenLockModal({
               <p className="text-[11px] text-slate-500 text-center">
                 {s.drawPatternPrompt}
               </p>
+              <div className="text-center">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError("");
+                    setPhoneLast4("");
+                    setForgotStep("verify_phone");
+                  }}
+                  className="text-xs font-semibold text-[#167BE0] hover:underline px-2 py-1"
+                >
+                  {c.forgotHiddenLockBtn}
+                </button>
+              </div>
             </div>
           ) : (
             <div className="space-y-3">
               <p className="text-xs font-medium text-slate-600 text-center">
-                {verifyMode === "two_step_pin"
-                  ? c.unlockWithTwoStepPin
-                  : s.unlockWithPin}
+                {s.unlockWithPin}
               </p>
               {renderPinPad(
                 () => {
@@ -398,8 +517,23 @@ export function HiddenLockModal({
                     void attemptVerifySecret(pin);
                   }
                 },
-                s.unlockBtn
+                s.unlockBtn,
+                "current-password"
               )}
+              <div className="text-center">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setError("");
+                    setPhoneLast4("");
+                    setForgotStep("verify_phone");
+                  }}
+                  className="text-xs font-semibold text-[#167BE0] hover:underline px-2 py-1"
+                >
+                  {c.forgotHiddenLockBtn}
+                </button>
+              </div>
             </div>
           )}
 

@@ -1533,7 +1533,14 @@ export function ProfileModal({
                     aria-checked={prefs.soundEnabled}
                     onClick={() => {
                       const next = !prefs.soundEnabled;
-                      if (next) playMessageSound(true, prefs.messageTone || "sur_note");
+                      const activeTone: MessageToneId =
+                        prefs.messageTone === "custom" ||
+                        MESSAGE_TONE_IDS.includes(
+                          prefs.messageTone as Exclude<MessageToneId, "custom">
+                        )
+                          ? (prefs.messageTone as MessageToneId)
+                          : "sur_note";
+                      if (next) playMessageSound(true, activeTone);
                       void updatePref({ soundEnabled: next });
                     }}
                     className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
@@ -1548,57 +1555,68 @@ export function ProfileModal({
                   </button>
                 </div>
 
-                <div className="w-full py-1.5 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setToneUploadError("");
-                      setMessageTonePickerOpen(true);
-                    }}
-                    className="flex-1 min-w-0 min-h-[38px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
-                      <span className="text-sm text-slate-800 font-medium truncate">
-                        {s.messageTone}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1 text-xs font-semibold text-[#167BE0] min-w-0 max-w-[155px]">
-                      <span className="truncate">
-                        {(prefs.messageTone || "sur_note") === "custom"
-                          ? prefs.customMessageToneName || customMessageName || s.customSoundLabel
-                          : s.messageTones[
-                              (prefs.messageTone || "sur_note") as Exclude<MessageToneId, "custom">
-                            ] || s.messageTones.sur_note}
-                      </span>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
-                    </div>
-                  </button>
+                {(() => {
+                  const activeMessageTone: MessageToneId =
+                    prefs.messageTone === "custom" ||
+                    MESSAGE_TONE_IDS.includes(
+                      prefs.messageTone as Exclude<MessageToneId, "custom">
+                    )
+                      ? (prefs.messageTone as MessageToneId)
+                      : "sur_note";
+                  return (
+                    <div className="w-full py-1.5 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToneUploadError("");
+                          setMessageTonePickerOpen(true);
+                        }}
+                        className="flex-1 min-w-0 min-h-[38px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
+                          <span className="text-sm text-slate-800 font-medium truncate">
+                            {s.messageTone}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 text-xs font-semibold text-[#167BE0] min-w-0 max-w-[155px]">
+                          <span className="truncate">
+                            {activeMessageTone === "custom"
+                              ? prefs.customMessageToneName || customMessageName || s.customSoundLabel
+                              : s.messageTones[
+                                  activeMessageTone as Exclude<MessageToneId, "custom">
+                                ] || s.messageTones.sur_note}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                        </div>
+                      </button>
 
-                  <button
-                    type="button"
-                    aria-label={
-                      previewingMessageTone === (prefs.messageTone || "sur_note")
-                        ? s.stopMessageToneAria
-                        : s.playMessageToneAria
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleMessageTonePreview(prefs.messageTone || "sur_note");
-                    }}
-                    className={`min-h-[32px] min-w-[32px] px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold shrink-0 transition-colors ${
-                      previewingMessageTone === (prefs.messageTone || "sur_note")
-                        ? "bg-[#167BE0] text-white"
-                        : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
-                    }`}
-                  >
-                    {previewingMessageTone === (prefs.messageTone || "sur_note") ? (
-                      <Square className="w-3 h-3 fill-current" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                    )}
-                  </button>
-                </div>
+                      <button
+                        type="button"
+                        aria-label={
+                          previewingMessageTone === activeMessageTone
+                            ? s.stopMessageToneAria
+                            : s.playMessageToneAria
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleMessageTonePreview(activeMessageTone);
+                        }}
+                        className={`min-h-[32px] min-w-[32px] px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold shrink-0 transition-colors ${
+                          previewingMessageTone === activeMessageTone
+                            ? "bg-[#167BE0] text-white"
+                            : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
+                        }`}
+                      >
+                        {previewingMessageTone === activeMessageTone ? (
+                          <Square className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        )}
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 <div className="py-2 flex items-center justify-between gap-3">
                   <span className="text-sm text-slate-800 font-medium">{s.vibration}</span>
@@ -2444,7 +2462,14 @@ export function ProfileModal({
 
                 <div className="max-h-[70vh] overflow-y-auto p-2 space-y-1">
                   {MESSAGE_TONE_IDS.map((tid) => {
-                    const selected = (prefs.messageTone || "sur_note") === tid;
+                    const activeMessageTone: MessageToneId =
+                      prefs.messageTone === "custom" ||
+                      MESSAGE_TONE_IDS.includes(
+                        prefs.messageTone as Exclude<MessageToneId, "custom">
+                      )
+                        ? (prefs.messageTone as MessageToneId)
+                        : "sur_note";
+                    const selected = activeMessageTone === tid;
                     const playing = previewingMessageTone === tid;
                     return (
                       <div

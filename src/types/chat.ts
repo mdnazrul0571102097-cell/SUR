@@ -43,7 +43,6 @@ export type MessageToneId =
   | "crystal_drop"
   | "feather_chime"
   | "crisp_snap"
-  | "sharp_alert"
   | "soft_bubble"
   | "custom";
 export type AutoDownloadMode = "wifi" | "mobile" | "never";
@@ -107,6 +106,9 @@ export interface UserPreferences {
   appLockEnabled?: boolean;
   appLockMethod?: AppLockMethod;
   appLockDigest?: string;
+  hiddenLockEnabled?: boolean;
+  hiddenLockMethod?: AppLockMethod;
+  hiddenLockDigest?: string;
   activeSessions?: ActiveSessionInfo[];
   revokedSessionIds?: string[];
   activeSessionNonce?: string;
@@ -190,6 +192,7 @@ export interface Message {
   audioMimeType?: string;
   durationSec?: number;
   mediaBase64?: string;
+  mediaUrl?: string;
   mediaMimeType?: string;
   mediaQuality?: MediaQuality;
   viewOnce?: boolean;

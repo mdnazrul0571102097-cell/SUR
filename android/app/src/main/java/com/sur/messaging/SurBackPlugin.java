@@ -1,8 +1,13 @@
 package com.sur.messaging;
 
 import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
@@ -14,6 +19,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.WindowManager;
+import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -30,13 +36,100 @@ import java.util.List;
     name = "SurBack",
     permissions = {
         @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO }),
-        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA })
+        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
+        @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" })
     }
 )
 public class SurBackPlugin extends Plugin {
+    private static final String MSG_CHANNEL_HIGH = "sur_messages_high_v2";
+    private static final String MSG_CHANNEL_HIGH_LEGACY = "sur_messages_high_v1";
+    private static final String MSG_CHANNEL_QUIET = "sur_messages_quiet_v1";
     private static volatile boolean callActive = false;
     private static volatile boolean videoCallActive = false;
     private Ringtone activeRingtone = null;
+
+    @Override
+    public void load() {
+        super.load();
+        ensureMessageNotificationChannels(getContext());
+    }
+
+    private static Uri getSurNotificationSoundUri(Context ctx) {
+        if (ctx != null) {
+            try {
+                int rawId = ctx.getResources().getIdentifier(
+                    "sur_default_notification",
+                    "raw",
+                    ctx.getPackageName()
+                );
+                if (rawId != 0) {
+                    return Uri.parse(
+                        ContentResolver.SCHEME_ANDROID_RESOURCE
+                            + "://"
+                            + ctx.getPackageName()
+                            + "/"
+                            + rawId
+                    );
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+    }
+
+    private static void ensureMessageNotificationChannels(Context ctx) {
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        try {
+            NotificationManager nm =
+                (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+
+            try {
+                nm.deleteNotificationChannel(MSG_CHANNEL_HIGH_LEGACY);
+            } catch (Throwable ignored) {
+            }
+
+            Uri soundUri = getSurNotificationSoundUri(ctx);
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+
+            if (nm.getNotificationChannel(MSG_CHANNEL_HIGH) == null) {
+                NotificationChannel high = new NotificationChannel(
+                    MSG_CHANNEL_HIGH,
+                    "SUR Messages",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                high.setDescription("Floating heads-up banners and sound for incoming messages");
+                high.enableLights(true);
+                high.enableVibration(true);
+                high.setVibrationPattern(new long[] { 0L, 160L, 80L, 160L });
+                high.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                high.setShowBadge(true);
+                if (soundUri != null) {
+                    high.setSound(soundUri, attrs);
+                }
+                nm.createNotificationChannel(high);
+            }
+
+            if (nm.getNotificationChannel(MSG_CHANNEL_QUIET) == null) {
+                NotificationChannel quiet = new NotificationChannel(
+                    MSG_CHANNEL_QUIET,
+                    "SUR Messages (Silent)",
+                    NotificationManager.IMPORTANCE_HIGH
+                );
+                quiet.setDescription("Visual heads-up banners without notification sound");
+                quiet.enableLights(true);
+                quiet.enableVibration(false);
+                quiet.setSound(null, null);
+                quiet.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                quiet.setShowBadge(true);
+                nm.createNotificationChannel(quiet);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     public static boolean isCallActive() {
         return callActive;
@@ -274,6 +367,142 @@ public class SurBackPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("granted", audioGranted && cameraGranted);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+        ensureMessageNotificationChannels(getContext());
+        if (Build.VERSION.SDK_INT < 33) {
+            JSObject res = new JSObject();
+            res.put("granted", true);
+            call.resolve(res);
+            return;
+        }
+        if (getPermissionState("notifications") == PermissionState.GRANTED) {
+            JSObject res = new JSObject();
+            res.put("granted", true);
+            call.resolve(res);
+            return;
+        }
+        requestPermissionForAliases(
+            new String[] { "notifications" },
+            call,
+            "notificationPermissionsCallback"
+        );
+    }
+
+    @PermissionCallback
+    private void notificationPermissionsCallback(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("granted", getPermissionState("notifications") == PermissionState.GRANTED);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void showMessageNotification(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            call.resolve();
+            return;
+        }
+        ensureMessageNotificationChannels(ctx);
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                if (ContextCompat.checkSelfPermission(ctx, "android.permission.POST_NOTIFICATIONS")
+                    != PackageManager.PERMISSION_GRANTED) {
+                    call.resolve();
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        final String title = call.getString("title", "SUR");
+        final String body = call.getString("body", "New message");
+        final String peerId = call.getString("peerId", "");
+        final boolean sound = Boolean.TRUE.equals(call.getBoolean("sound", true));
+        final boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", true));
+
+        try {
+            NotificationManager nm =
+                (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) {
+                call.resolve();
+                return;
+            }
+
+            int notifId = (peerId != null && !peerId.isEmpty())
+                ? Math.max(100, (peerId.hashCode() & 0x7fffffff))
+                : 1001;
+
+            Intent launchIntent = new Intent(ctx, MainActivity.class);
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            if (peerId != null && !peerId.isEmpty()) {
+                launchIntent.putExtra("surNotificationPeerId", peerId);
+            }
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            PendingIntent pendingIntent = PendingIntent.getActivity(ctx, notifId, launchIntent, piFlags);
+
+            String channelId = sound ? MSG_CHANNEL_HIGH : MSG_CHANNEL_QUIET;
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
+                .setSmallIcon(ctx.getApplicationInfo().icon)
+                .setContentTitle(title != null && !title.isEmpty() ? title : "SUR")
+                .setContentText(body != null && !body.isEmpty() ? body : "New message")
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(
+                    body != null && !body.isEmpty() ? body : "New message"
+                ))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(false)
+                .setContentIntent(pendingIntent);
+
+            int defaults = Notification.DEFAULT_LIGHTS;
+            if (sound) {
+                Uri soundUri = getSurNotificationSoundUri(ctx);
+                if (soundUri != null) {
+                    builder.setSound(soundUri);
+                } else {
+                    defaults |= Notification.DEFAULT_SOUND;
+                }
+            } else {
+                builder.setSilent(true);
+            }
+            if (vibrate && sound) {
+                defaults |= Notification.DEFAULT_VIBRATE;
+            }
+            builder.setDefaults(defaults);
+
+            nm.notify(notifId, builder.build());
+        } catch (Throwable ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearMessageNotifications(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            try {
+                NotificationManager nm =
+                    (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null) {
+                    String peerId = call.getString("peerId", "");
+                    if (peerId != null && !peerId.isEmpty()) {
+                        int notifId = Math.max(100, (peerId.hashCode() & 0x7fffffff));
+                        nm.cancel(notifId);
+                    } else {
+                        nm.cancelAll();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        call.resolve();
     }
 
     @PluginMethod

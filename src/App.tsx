@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { SurHeaderLogo } from "./components/SurHeaderLogo";
 import { Avatar } from "./components/Avatar";
@@ -32,9 +33,19 @@ import { cleanupSessionResourcesOnLogout } from "./utils/sessionCleanup";
 import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import { isQuietHoursActive } from "./utils/quietHours";
 import {
+  clearNativeMessageNotifications,
+  dispatchBackgroundMessageNotification,
+  formatIncomingMessagePreview,
+  hasNativeMessageNotification,
+  isAppBackgrounded,
+  requestAppNotificationPermissions,
+} from "./utils/notifications";
+import {
   clearLocalAppLock,
+  clearLocalHiddenLock,
   readLocalAppLock,
   saveLocalAppLock,
+  saveLocalHiddenLock,
 } from "./utils/appLock";
 import type {
   AuthSession,
@@ -77,6 +88,45 @@ const AppLockScreen = lazy(loadAppLockScreen);
 const SUR_ICON_SRC = surIconAsset;
 const CONTACTS_CACHE_PREFIX = "sur_contacts_cache_v1_";
 const MAX_SPLASH_WAIT_MS = 4500;
+
+function isSameOptimisticMessage(pending: Message, saved: Message): boolean {
+  if (!pending.pendingSync) return false;
+  if (pending.senderId !== saved.senderId || pending.type !== saved.type) return false;
+  if (Math.abs((saved.createdAt || 0) - (pending.createdAt || 0)) > 45_000) {
+    return false;
+  }
+  if (pending.type === "voice") {
+    return (
+      (pending.durationSec || 0) === (saved.durationSec || 0) &&
+      (pending.text || "").trim() === (saved.text || "").trim()
+    );
+  }
+  if (pending.type === "image" || pending.type === "video" || pending.type === "file") {
+    return (
+      (pending.fileName || "") === (saved.fileName || "") &&
+      (pending.text || "").trim() === (saved.text || "").trim()
+    );
+  }
+  return (pending.text || "").trim() === (saved.text || "").trim();
+}
+
+function mergeServerAndPendingMessages(
+  serverMsgs: Message[],
+  existingMsgs: Message[]
+): Message[] {
+  const seenIds = new Set<string>();
+  const dedupedServer: Message[] = [];
+  for (const m of serverMsgs) {
+    if (!m || !m.id || seenIds.has(m.id)) continue;
+    seenIds.add(m.id);
+    dedupedServer.push(m);
+  }
+  const remainingPending = existingMsgs.filter((p) => {
+    if (!p || !p.pendingSync || seenIds.has(p.id)) return false;
+    return !dedupedServer.some((s) => isSameOptimisticMessage(p, s));
+  });
+  return [...dedupedServer, ...remainingPending];
+}
 
 function readCachedContacts(userId: string): ContactItem[] {
   try {
@@ -166,6 +216,13 @@ export default function App() {
   const [hiddenBarRevealed, setHiddenBarRevealed] = useState(false);
   const [hiddenFolderOpen, setHiddenFolderOpen] = useState(false);
   const [sessionNotice, setSessionNotice] = useState("");
+  const [incomingBanner, setIncomingBanner] = useState<{
+    id: string;
+    peerId: string;
+    senderName: string;
+    avatar?: string;
+    preview: string;
+  } | null>(null);
   const lowDataMode = session?.user.preferences?.weakNetworkMode ?? true;
 
   const pendingQueueRef = useRef<Message[]>([]);
@@ -179,6 +236,10 @@ export default function App() {
   activePeerIdRef.current = activePeerId;
   const messagesByPeerRef = useRef(messagesByPeer);
   messagesByPeerRef.current = messagesByPeer;
+  const languageRef = useRef(language);
+  languageRef.current = language;
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
   const hiddenAtRef = useRef<number | null>(null);
   const viewingHiddenChatRef = useRef(false);
   const callStateRef = useRef(callState);
@@ -396,6 +457,15 @@ export default function App() {
             clearLocalAppLock(restored.user.id);
           }
         }
+        if (prefs?.hiddenLockEnabled && prefs.hiddenLockDigest) {
+          saveLocalHiddenLock(restored.user.id, {
+            enabled: true,
+            method: prefs.hiddenLockMethod || "pin",
+            digest: prefs.hiddenLockDigest,
+          });
+        } else if (prefs && prefs.hiddenLockEnabled === false) {
+          clearLocalHiddenLock(restored.user.id);
+        }
       })
       .finally(() => {
         if (splashCapTimer) clearTimeout(splashCapTimer);
@@ -526,10 +596,10 @@ export default function App() {
     async (token: string, peerId: string) => {
       try {
         const msgs = await dbService.fetchMessages(token, peerId);
-        setMessagesByPeer((prev) => {
-          const pendingForPeer = (prev[peerId] || []).filter((m) => m.pendingSync);
-          return { ...prev, [peerId]: [...msgs, ...pendingForPeer] };
-        });
+        setMessagesByPeer((prev) => ({
+          ...prev,
+          [peerId]: mergeServerAndPendingMessages(msgs, prev[peerId] || []),
+        }));
         if (prefsRef.current?.readReceiptsEnabled !== false) {
           dbService.markSeen(token, peerId).catch(() => {});
         }
@@ -566,8 +636,14 @@ export default function App() {
         );
         setMessagesByPeer((prev) => {
           const existing = prev[pending.receiverId] || [];
-          const replaced = existing.map((m) => (m.id === pending.id ? saved : m));
-          return { ...prev, [pending.receiverId]: replaced };
+          const withoutTemp = existing.filter((m) => m.id !== pending.id);
+          const merged = mergeServerAndPendingMessages(
+            withoutTemp.some((m) => m.id === saved.id)
+              ? withoutTemp
+              : [...withoutTemp, saved],
+            []
+          );
+          return { ...prev, [pending.receiverId]: merged };
         });
       } catch {
         // Retry on next reconnect or online event
@@ -615,6 +691,7 @@ export default function App() {
     const handleVisibilityPresence = () => {
       if (document.visibilityState === "visible") {
         void dbService.updateMyPresence(token, true);
+        clearNativeMessageNotifications(activePeerIdRef.current || undefined);
       } else {
         void dbService.updateMyPresence(token, false);
       }
@@ -682,8 +759,16 @@ export default function App() {
 
         setMessagesByPeer((prev) => {
           const existing = prev[peerId] || [];
-          if (existing.some((m) => m.id === msg.id)) return prev;
-          return { ...prev, [peerId]: [...existing, msg] };
+          const filtered = existing.filter(
+            (m) => m.id !== msg.id && !isSameOptimisticMessage(m, msg)
+          );
+          pendingQueueRef.current = pendingQueueRef.current.filter(
+            (p) => p.receiverId !== peerId || !isSameOptimisticMessage(p, msg)
+          );
+          if (filtered.length === existing.length && existing.some((m) => m.id === msg.id)) {
+            return prev;
+          }
+          return { ...prev, [peerId]: [...filtered, msg] };
         });
 
         const currentOpenPeer = activePeerIdRef.current;
@@ -741,12 +826,97 @@ export default function App() {
         });
 
         if (msg.senderId !== uid) {
-          triggerMessageAlert(peerId);
-          if (
+          const appBackgrounded = isAppBackgrounded();
+          const isViewingThisChat =
             currentOpenPeer === peerId &&
+            !appBackgrounded &&
+            !isAppLockedRef.current;
+
+          if (!isViewingThisChat) {
+            const prefsForTone = prefsRef.current;
+            const toneId = prefsForTone?.messageTone ?? "sur_note";
+            const usesSurDefaultChime =
+              toneId === "sur_note" || (toneId as string) === "sharp_alert";
+            const handledByNativeNotification =
+              appBackgrounded &&
+              hasNativeMessageNotification() &&
+              usesSurDefaultChime;
+            if (!handledByNativeNotification) {
+              triggerMessageAlert(peerId);
+            }
+          }
+
+          if (
+            isViewingThisChat &&
             prefsRef.current?.readReceiptsEnabled !== false
           ) {
             dbService.markSeen(token, peerId).catch(() => {});
+          }
+
+          const prefs = prefsRef.current;
+          const isMutedOrHidden = Boolean(
+            prefs?.mutedConversationIds?.includes(peerId) ||
+              prefs?.hiddenConversationIds?.includes(peerId)
+          );
+          if (
+            !isViewingThisChat &&
+            !isMutedOrHidden &&
+            !isQuietHoursActive(prefs) &&
+            !notifiedMsgIdsRef.current.has(msg.id)
+          ) {
+            notifiedMsgIdsRef.current.add(msg.id);
+            if (notifiedMsgIdsRef.current.size > 250) {
+              const firstKey = notifiedMsgIdsRef.current.values().next().value;
+              if (firstKey) notifiedMsgIdsRef.current.delete(firstKey);
+            }
+
+            const matchedContact = contactsRef.current.find((c) => c.user.id === peerId);
+            const tNotif = TRANSLATIONS[languageRef.current];
+            const senderName =
+              matchedContact?.user.name ||
+              (!msg.isGroup ? msg.senderName : "") ||
+              "SUR";
+            const basePreview = isAppLockedRef.current
+              ? tNotif.chatRoom.newMessageNotification
+              : formatIncomingMessagePreview(msg, tNotif);
+            const preview =
+              !isAppLockedRef.current && msg.isGroup && msg.senderName
+                ? `${msg.senderName}: ${basePreview}`
+                : basePreview;
+            const senderAvatar = matchedContact?.user.avatar || "";
+
+            if (appBackgrounded) {
+              dispatchBackgroundMessageNotification({
+                senderName,
+                body: preview,
+                peerId,
+                iconUrl: senderAvatar || SUR_ICON_SRC,
+                soundEnabled: prefs?.soundEnabled !== false,
+                vibrationEnabled: prefs?.vibrationEnabled !== false,
+                onSelectPeer: (targetPeerId) => {
+                  setProfileOpen(false);
+                  setPlusMenuOpen(false);
+                  setHiddenFolderOpen(false);
+                  setActivePeerId(targetPeerId);
+                  setActiveTab("chats");
+                },
+              });
+            } else if (!isAppLockedRef.current && currentOpenPeer !== peerId) {
+              if (bannerTimerRef.current) {
+                clearTimeout(bannerTimerRef.current);
+              }
+              setIncomingBanner({
+                id: msg.id,
+                peerId,
+                senderName,
+                avatar: senderAvatar,
+                preview,
+              });
+              bannerTimerRef.current = setTimeout(() => {
+                setIncomingBanner(null);
+                bannerTimerRef.current = null;
+              }, 4200);
+            }
           }
         }
       },
@@ -860,11 +1030,10 @@ export default function App() {
     const peerId = activePeerId;
 
     return dbService.subscribeToPeerMessages(token, peerId, (liveMsgs) => {
-      setMessagesByPeer((prev) => {
-        const existing = prev[peerId] || [];
-        const pendingForPeer = existing.filter((m) => m.pendingSync);
-        return { ...prev, [peerId]: [...liveMsgs, ...pendingForPeer] };
-      });
+      setMessagesByPeer((prev) => ({
+        ...prev,
+        [peerId]: mergeServerAndPendingMessages(liveMsgs, prev[peerId] || []),
+      }));
       const latest = liveMsgs[liveMsgs.length - 1];
       if (latest) {
         setContacts((prev) =>
@@ -1094,6 +1263,13 @@ export default function App() {
         digest: prefs.appLockDigest,
       });
     }
+    if (prefs?.hiddenLockEnabled && prefs.hiddenLockDigest) {
+      saveLocalHiddenLock(authSession.user.id, {
+        enabled: true,
+        method: prefs.hiddenLockMethod || "pin",
+        digest: prefs.hiddenLockDigest,
+      });
+    }
     setIsAppLocked(false);
   };
 
@@ -1102,6 +1278,8 @@ export default function App() {
       // Navigate and clear unread optimistically on frame 0 for instant response
       setActivePeerId(peerId);
       setActiveTab("chats");
+      setIncomingBanner((cur) => (cur?.peerId === peerId ? null : cur));
+      clearNativeMessageNotifications(peerId);
       setContacts((prev) =>
         prev.map((c) => (c.user.id === peerId && c.unreadCount > 0 ? { ...c, unreadCount: 0 } : c))
       );
@@ -1115,26 +1293,64 @@ export default function App() {
     [loadMessagesForPeer]
   );
 
+  // Request OS/Web notification permission unobtrusively once signed in
+  useEffect(() => {
+    if (!sessionUserId || !firebaseReady) return;
+    const timer = setTimeout(() => {
+      void requestAppNotificationPermissions();
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [sessionUserId, firebaseReady]);
+
+  // Open specific chat directly when user taps an Android notification
+  useEffect(() => {
+    if (!sessionUserId || !firebaseReady) return;
+    const win = window as unknown as { __surPendingNotificationPeerId?: string };
+    const openFromNotification = (peerId?: string) => {
+      if (!peerId || typeof peerId !== "string") return;
+      win.__surPendingNotificationPeerId = undefined;
+      setProfileOpen(false);
+      setPlusMenuOpen(false);
+      setHiddenFolderOpen(false);
+      handleOpenChat(peerId);
+    };
+
+    if (win.__surPendingNotificationPeerId) {
+      openFromNotification(win.__surPendingNotificationPeerId);
+    }
+
+    const handleNotificationEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ peerId?: string }>).detail;
+      openFromNotification(detail?.peerId);
+    };
+    window.addEventListener("surOpenPeerFromNotification", handleNotificationEvent);
+    return () => {
+      window.removeEventListener("surOpenPeerFromNotification", handleNotificationEvent);
+    };
+  }, [sessionUserId, firebaseReady, handleOpenChat]);
+
   const handleQueueMessage = (pending: Message) => {
-    pendingQueueRef.current.push(pending);
+    if (!pendingQueueRef.current.some((p) => p.id === pending.id)) {
+      pendingQueueRef.current.push(pending);
+    }
     setMessagesByPeer((prev) => {
       const existing = prev[pending.receiverId] || [];
+      if (existing.some((m) => m.id === pending.id)) return prev;
       return { ...prev, [pending.receiverId]: [...existing, pending] };
     });
   };
 
   const handleMessageSent = (msg: Message, tempId?: string) => {
     if (!session) return;
-    if (tempId) {
-      pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== tempId);
-    }
+    pendingQueueRef.current = pendingQueueRef.current.filter(
+      (p) => p.id !== tempId && !isSameOptimisticMessage(p, msg)
+    );
     const peerId = msg.receiverId;
     setMessagesByPeer((prev) => {
       const existing = prev[peerId] || [];
-      const filtered = tempId ? existing.filter((m) => m.id !== tempId) : existing;
-      if (filtered.some((m) => m.id === msg.id)) {
-        return { ...prev, [peerId]: filtered };
-      }
+      const filtered = existing.filter(
+        (m) => m.id !== tempId && m.id !== msg.id && !isSameOptimisticMessage(m, msg)
+      );
       return { ...prev, [peerId]: [...filtered, msg] };
     });
     setContacts((prev) =>
@@ -1173,6 +1389,15 @@ export default function App() {
       });
     } else if (prefs && prefs.appLockEnabled === false) {
       clearLocalAppLock(updatedUser.id);
+    }
+    if (prefs?.hiddenLockEnabled && prefs.hiddenLockDigest) {
+      saveLocalHiddenLock(updatedUser.id, {
+        enabled: true,
+        method: prefs.hiddenLockMethod || "pin",
+        digest: prefs.hiddenLockDigest,
+      });
+    } else if (prefs && prefs.hiddenLockEnabled === false) {
+      clearLocalHiddenLock(updatedUser.id);
     }
     setSession((prev) => (prev ? { ...prev, user: updatedUser } : null));
     const pinnedList = prefs?.pinnedConversationIds || [];
@@ -1599,6 +1824,8 @@ export default function App() {
           onClose={() => setPlusMenuOpen(false)}
           onRefreshContacts={() => loadContacts(session.token)}
           onSelectChat={handleOpenChat}
+          onUserUpdated={handleUserUpdated}
+          onDeleteChat={handleDeleteChatFromList}
         />
       )}
 
@@ -1699,6 +1926,16 @@ export default function App() {
               setIsAppLocked(false);
               setHiddenFolderOpen(false);
               setHiddenBarRevealed(false);
+              const nextPrefs = nextUser.preferences;
+              if (nextPrefs?.hiddenLockEnabled && nextPrefs.hiddenLockDigest) {
+                saveLocalHiddenLock(nextUser.id, {
+                  enabled: true,
+                  method: nextPrefs.hiddenLockMethod || "pin",
+                  digest: nextPrefs.hiddenLockDigest,
+                });
+              } else if (nextPrefs && nextPrefs.hiddenLockEnabled === false) {
+                clearLocalHiddenLock(nextUser.id);
+              }
               setSession({ user: nextUser, token: nextToken, isNew: false });
               setLanguage(nextUser.preferredLanguage || language);
               void dbService
@@ -1717,6 +1954,7 @@ export default function App() {
               setHiddenBarRevealed(false);
               setCallState(null);
               clearLocalAppLock(session.user.id);
+              clearLocalHiddenLock(session.user.id);
               // Enforce Privacy Chat auto-delete before signing out of Firebase Auth
               await dbService
                 .enforcePrivacyChatRetention(session.token, session.user.preferences)
@@ -1768,6 +2006,7 @@ export default function App() {
               setHiddenBarRevealed(false);
               setCallState(null);
               clearLocalAppLock(session.user.id);
+              clearLocalHiddenLock(session.user.id);
               await dbService
                 .enforcePrivacyChatRetention(session.token, session.user.preferences)
                 .catch(() => {});
@@ -1781,6 +2020,58 @@ export default function App() {
             }}
           />
         </Suspense>
+      )}
+
+      {/* Floating Heads-Up Incoming Message Banner (Messenger/WhatsApp style) */}
+      {incomingBanner && !isAppLocked && (
+        <div className="fixed inset-x-0 top-[calc(env(safe-area-inset-top,0px)+10px)] z-[115] px-3 pointer-events-none">
+          <div className="max-w-md mx-auto pointer-events-auto bg-white/95 backdrop-blur-md border border-slate-200/90 shadow-[0_10px_30px_rgba(15,23,42,0.18)] rounded-2xl p-2.5 flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                const targetId = incomingBanner.peerId;
+                if (bannerTimerRef.current) {
+                  clearTimeout(bannerTimerRef.current);
+                  bannerTimerRef.current = null;
+                }
+                setIncomingBanner(null);
+                setProfileOpen(false);
+                setPlusMenuOpen(false);
+                setHiddenFolderOpen(false);
+                handleOpenChat(targetId);
+              }}
+              className="flex-1 min-w-0 flex items-center gap-2.5 text-start"
+            >
+              <Avatar
+                name={incomingBanner.senderName}
+                src={incomingBanner.avatar}
+                size="sm"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="font-display font-bold text-[13.5px] text-slate-900 truncate">
+                  {incomingBanner.senderName}
+                </div>
+                <div className="text-xs text-slate-600 truncate">
+                  {incomingBanner.preview}
+                </div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (bannerTimerRef.current) {
+                  clearTimeout(bannerTimerRef.current);
+                  bannerTimerRef.current = null;
+                }
+                setIncomingBanner(null);
+              }}
+              aria-label={t.profilePage.sections.closeLabel}
+              className="w-8 h-8 rounded-full hover:bg-slate-100 text-slate-400 hover:text-slate-600 flex items-center justify-center shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
       )}
 
       {exitToastNode}

@@ -1,12 +1,14 @@
 package com.sur.messaging;
 
 import android.app.PictureInPictureParams;
+import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Rational;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int SUR_BLUE = Color.parseColor("#167BE0");
@@ -45,6 +47,32 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+
+        handleNotificationIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNotificationIntent(intent);
+    }
+
+    private void handleNotificationIntent(Intent intent) {
+        if (intent == null) return;
+        final String peerId = intent.getStringExtra("surNotificationPeerId");
+        if (peerId == null || peerId.trim().isEmpty()) return;
+        intent.removeExtra("surNotificationPeerId");
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            final String safePeerIdJson = JSONObject.quote(peerId.trim());
+            getBridge().getWebView().post(() ->
+                getBridge().getWebView().evaluateJavascript(
+                    "window.__surPendingNotificationPeerId=" + safePeerIdJson + ";" +
+                    "window.dispatchEvent(new CustomEvent('surOpenPeerFromNotification',{detail:{peerId:" + safePeerIdJson + "}}));",
+                    null
+                )
+            );
+        }
     }
 
     @Override

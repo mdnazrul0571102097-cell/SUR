@@ -1,6 +1,5 @@
 import surDefaultNotificationUrl from "../assets/audio/sur_default_notification.mp3";
 import surNotifCrispSnapUrl from "../assets/audio/sur_notif_crisp_snap.mp3";
-import surNotifSharpAlertUrl from "../assets/audio/sur_notif_sharp_alert.mp3";
 import surDefaultRingtoneUrl from "../assets/audio/sur_default_ringtone.mp3";
 import surSoftMarimbaUrl from "../assets/audio/sur_soft_marimba.mp3";
 import surCrystalBellUrl from "../assets/audio/sur_crystal_bell.mp3";
@@ -32,7 +31,6 @@ export const MESSAGE_TONE_IDS: Array<Exclude<MessageToneId, "custom">> = [
   "crystal_drop",
   "feather_chime",
   "crisp_snap",
-  "sharp_alert",
 ];
 
 interface ToneStep {
@@ -192,12 +190,6 @@ const MESSAGE_TONE_PATTERNS: Record<Exclude<MessageToneId, "custom">, ToneStep[]
   crisp_snap: [
     { freq: 987.77, startSec: 0.0, durationSec: 0.08, type: "triangle", gain: 0.30 },
     { freq: 1318.51, startSec: 0.09, durationSec: 0.15, type: "sine", gain: 0.32 },
-  ],
-  // 5. Sharp Alert (Crisp #2): Sharp, unmistakable triple-pulse alert chime (~0.34s)
-  sharp_alert: [
-    { freq: 880.0, startSec: 0.0, durationSec: 0.07, type: "triangle", gain: 0.30 },
-    { freq: 1108.73, startSec: 0.08, durationSec: 0.07, type: "triangle", gain: 0.30 },
-    { freq: 1318.51, startSec: 0.16, durationSec: 0.18, type: "sine", gain: 0.32 },
   ],
   // Backward compatibility: Soft Bubble
   soft_bubble: [
@@ -567,7 +559,7 @@ export function playMessageSound(
   if (messageTone === "sur_note") {
     return playAudioUrl(
       surDefaultNotificationUrl,
-      0.85,
+      0.9,
       onEnded,
       () => playSynthSteps(MESSAGE_TONE_PATTERNS.sur_note, onEnded)
     );
@@ -582,16 +574,15 @@ export function playMessageSound(
     );
   }
 
-  if (messageTone === "sharp_alert") {
+  const steps = MESSAGE_TONE_PATTERNS[messageTone];
+  if (!steps) {
     return playAudioUrl(
-      surNotifSharpAlertUrl,
-      0.95,
+      surDefaultNotificationUrl,
+      0.9,
       onEnded,
-      () => playSynthSteps(MESSAGE_TONE_PATTERNS.sharp_alert, onEnded)
+      () => playSynthSteps(MESSAGE_TONE_PATTERNS.sur_note, onEnded)
     );
   }
-
-  const steps = MESSAGE_TONE_PATTERNS[messageTone] || MESSAGE_TONE_PATTERNS.sur_note;
   return playSynthSteps(steps, onEnded);
 }
 

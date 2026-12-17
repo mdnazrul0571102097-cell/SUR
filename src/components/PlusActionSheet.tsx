@@ -3,22 +3,28 @@ import QRCode from "qrcode";
 import jsQR from "jsqr";
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Camera,
   Check,
   ChevronDown,
   Copy,
+  EyeOff,
   ImagePlus,
   QrCode,
   Search,
+  Trash2,
   UserPlus,
   Users,
   X,
 } from "lucide-react";
 import { COUNTRY_CODES, formatPhoneE164 } from "../utils/phone";
 import { TRANSLATIONS } from "../i18n/translations";
+import { authService } from "../services/authService";
 import { dbService } from "../services/dbService";
 import { Avatar } from "./Avatar";
 import { CountryPickerModal } from "./CountryPickerModal";
+import { HideChatModal } from "./HideChatModal";
 import { useBackHandler } from "../utils/backNavigation";
 import { compressGroupPhotoFile } from "../utils/groupPhotoStore";
 import type { ContactItem, CountryOption, LanguageCode, User } from "../types/chat";
@@ -32,7 +38,11 @@ interface PlusActionSheetProps {
   onClose: () => void;
   onRefreshContacts: () => Promise<void> | void;
   onSelectChat: (peerId: string) => void;
+  onUserUpdated?: (user: User) => void;
+  onDeleteChat?: (peerId: string, isGroup?: boolean) => Promise<void> | void;
 }
+
+const LONG_PRESS_DURATION_MS = 1000;
 
 type SubView = "menu" | "new_contact" | "new_group" | "scan_barcode";
 type BarcodeProgram = "camera" | "my_code";
@@ -46,10 +56,16 @@ export function PlusActionSheet({
   onClose,
   onRefreshContacts,
   onSelectChat,
+  onUserUpdated,
+  onDeleteChat,
 }: PlusActionSheetProps) {
   const t = TRANSLATIONS[language];
   const [subView, setSubView] = useState<SubView>("menu");
   const [directoryUsers, setDirectoryUsers] = useState<User[]>([]);
+  const [contextUser, setContextUser] = useState<User | null>(null);
+  const [hideGuideUser, setHideGuideUser] = useState<User | null>(null);
+  const [deleteConfirmUser, setDeleteConfirmUser] = useState<User | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   // New Contact state
   const [country, setCountry] = useState<CountryOption>(COUNTRY_CODES[0]);
@@ -87,6 +103,9 @@ export function PlusActionSheet({
   const scanProcessingRef = useRef(false);
   const qrFileInputRef = useRef<HTMLInputElement | null>(null);
   const groupPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const holdStartPosRef = useRef<{ id: string; x: number; y: number; startedAt: number } | null>(null);
+  const suppressClickUserRef = useRef<string | null>(null);
 
   const stopCamera = useCallback(() => {
     if (scanIntervalRef.current) {
@@ -104,6 +123,12 @@ export function PlusActionSheet({
   useBackHandler(open && subView !== "menu", () => setSubView("menu"), 40);
   useBackHandler(open && Boolean(scannedFriend), () => setScannedFriend(null), 55);
   useBackHandler(open && pickerOpen, () => setPickerOpen(false), 60);
+  useBackHandler(open && Boolean(contextUser), () => setContextUser(null), 65);
+  useBackHandler(
+    open && Boolean(deleteConfirmUser),
+    () => setDeleteConfirmUser(null),
+    70
+  );
 
   // Load full SUR directory when Plus menu opens
   useEffect(() => {
@@ -420,11 +445,16 @@ export function PlusActionSheet({
     t.plusMenu.cameraUnavailable,
   ]);
 
-  // Merge existing direct contacts + all SUR users from directory so every SUR ID is listed
+  const hiddenIdsSet = useMemo(
+    () => new Set(currentUser.preferences?.hiddenConversationIds || []),
+    [currentUser.preferences?.hiddenConversationIds]
+  );
+
+  // Merge existing direct contacts + all SUR users from directory (excluding hidden chats)
   const allSurUsers = useMemo(() => {
     const map = new Map<string, User>();
     for (const c of directContacts) {
-      if (c?.user?.id) {
+      if (c?.user?.id && !hiddenIdsSet.has(c.user.id)) {
         map.set(c.user.id, {
           ...c.user,
           name: c.user.name || c.user.phone || "SUR User",
@@ -433,7 +463,7 @@ export function PlusActionSheet({
       }
     }
     for (const u of directoryUsers) {
-      if (u?.id && !map.has(u.id)) {
+      if (u?.id && !hiddenIdsSet.has(u.id) && !map.has(u.id)) {
         map.set(u.id, {
           ...u,
           name: u.name || u.phone || "SUR User",
@@ -444,7 +474,7 @@ export function PlusActionSheet({
     return Array.from(map.values()).sort((a, b) =>
       (a.name || "").localeCompare(b.name || "")
     );
-  }, [directContacts, directoryUsers]);
+  }, [directContacts, directoryUsers, hiddenIdsSet]);
 
   const filteredGroupMembers = useMemo(() => {
     const q = memberSearchQuery.trim().toLowerCase();
@@ -458,6 +488,31 @@ export function PlusActionSheet({
         (digits.length >= 2 && (u.phone || "").replace(/\D/g, "").includes(digits))
     );
   }, [allSurUsers, memberSearchQuery]);
+
+  const clearHoldTimer = useCallback(() => {
+    if (holdTimerRef.current) {
+      clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdStartPosRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      clearHoldTimer();
+      return;
+    }
+    const cancelOnEnd = () => clearHoldTimer();
+    window.addEventListener("pointerup", cancelOnEnd);
+    window.addEventListener("touchend", cancelOnEnd, { passive: true });
+    window.addEventListener("blur", cancelOnEnd);
+    return () => {
+      clearHoldTimer();
+      window.removeEventListener("pointerup", cancelOnEnd);
+      window.removeEventListener("touchend", cancelOnEnd);
+      window.removeEventListener("blur", cancelOnEnd);
+    };
+  }, [open, clearHoldTimer]);
 
   if (!open) return null;
 
@@ -477,8 +532,96 @@ export function PlusActionSheet({
     setMemberSearchQuery("");
     setSelectedMemberIds([]);
     setQrInput("");
+    setContextUser(null);
+    setHideGuideUser(null);
+    setDeleteConfirmUser(null);
     onClose();
   };
+
+  const startUserLongPress = (clientX: number, clientY: number, user: User) => {
+    const existing = holdStartPosRef.current;
+    if (
+      holdTimerRef.current &&
+      existing &&
+      existing.id === user.id &&
+      Date.now() - existing.startedAt < 180
+    ) {
+      return;
+    }
+    clearHoldTimer();
+    suppressClickUserRef.current = null;
+    holdStartPosRef.current = {
+      id: user.id,
+      x: clientX,
+      y: clientY,
+      startedAt: Date.now(),
+    };
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      holdStartPosRef.current = null;
+      suppressClickUserRef.current = user.id;
+      try {
+        if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+          navigator.vibrate(35);
+        }
+      } catch {
+        // Ignore unsupported vibration
+      }
+      setContextUser(user);
+    }, LONG_PRESS_DURATION_MS);
+  };
+
+  const checkUserLongPressMove = (clientX: number, clientY: number) => {
+    const start = holdStartPosRef.current;
+    if (!start) return;
+    if (Math.hypot(clientX - start.x, clientY - start.y) > 16) {
+      clearHoldTimer();
+    }
+  };
+
+  const handleToggleMuteUser = async (peerId: string) => {
+    if (actionBusy) return;
+    setActionBusy(true);
+    try {
+      const currentMuted = currentUser.preferences?.mutedConversationIds || [];
+      const nextMuted = currentMuted.includes(peerId)
+        ? currentMuted.filter((id) => id !== peerId)
+        : [...currentMuted, peerId];
+      const updated = await authService.updatePreferences(token, {
+        mutedConversationIds: nextMuted,
+      });
+      onUserUpdated?.(updated);
+      setContextUser(null);
+    } catch {
+      // Ignore transient preference error
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+
+  const handleConfirmDeleteUserChat = async () => {
+    if (!deleteConfirmUser || actionBusy) return;
+    setActionBusy(true);
+    try {
+      if (onDeleteChat) {
+        await onDeleteChat(deleteConfirmUser.id, false);
+      } else {
+        await dbService.clearChatHistory(token, deleteConfirmUser.id);
+        await dbService.deleteContact(token, deleteConfirmUser.id);
+        onRefreshContacts();
+      }
+      setDeleteConfirmUser(null);
+      setContextUser(null);
+    } catch {
+      // Ignore transient delete error
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const mutedIds = currentUser.preferences?.mutedConversationIds || [];
+  const contextUserMuted = contextUser ? mutedIds.includes(contextUser.id) : false;
 
   const handleAddAndOpen = async (userId: string) => {
     try {
@@ -635,6 +778,7 @@ export function PlusActionSheet({
       </header>
 
       <div
+        onScroll={clearHoldTimer}
         className={
           subView === "new_group"
             ? "flex-1 flex flex-col min-h-0"
@@ -711,37 +855,79 @@ export function PlusActionSheet({
             </div>
 
             <div className="divide-y divide-slate-100">
-              {allSurUsers.map((user) => (
-                <button
-                  key={user.id}
-                  type="button"
-                  onClick={() => handleAddAndOpen(user.id)}
-                  className="w-full min-h-[64px] px-4 py-2.5 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
-                >
-                  <Avatar
-                    name={user.name}
-                    src={user.avatar}
-                    size="md"
-                    online={user.online}
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="font-display font-semibold text-[15px] text-slate-900 truncate">
-                      {user.name}
+              {allSurUsers.map((user) => {
+                const isUserMuted = mutedIds.includes(user.id);
+                return (
+                  <button
+                    key={user.id}
+                    type="button"
+                    onPointerDown={(e) => {
+                      if (e.pointerType === "mouse" && e.button !== 0) return;
+                      startUserLongPress(e.clientX, e.clientY, user);
+                    }}
+                    onTouchStart={(e) => {
+                      if (e.touches.length !== 1) {
+                        clearHoldTimer();
+                        return;
+                      }
+                      startUserLongPress(e.touches[0].clientX, e.touches[0].clientY, user);
+                    }}
+                    onPointerMove={(e) => checkUserLongPressMove(e.clientX, e.clientY)}
+                    onTouchMove={(e) => {
+                      if (e.touches.length === 1) {
+                        checkUserLongPressMove(e.touches[0].clientX, e.touches[0].clientY);
+                      }
+                    }}
+                    onPointerUp={clearHoldTimer}
+                    onTouchEnd={clearHoldTimer}
+                    onContextMenu={(e) => e.preventDefault()}
+                    onClick={() => {
+                      if (suppressClickUserRef.current === user.id) {
+                        suppressClickUserRef.current = null;
+                        return;
+                      }
+                      void handleAddAndOpen(user.id);
+                    }}
+                    style={{
+                      touchAction: "pan-y",
+                      WebkitTouchCallout: "none",
+                      WebkitUserSelect: "none",
+                    }}
+                    className="sur-long-press-item w-full min-h-[64px] px-4 py-2.5 flex items-center gap-3.5 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors select-none"
+                  >
+                    <Avatar
+                      name={user.name}
+                      src={user.avatar}
+                      size="md"
+                      online={user.online}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-display font-semibold text-[15px] text-slate-900 truncate">
+                          {user.name}
+                        </span>
+                        {isUserMuted && (
+                          <BellOff
+                            className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                            aria-label={t.chats.actionMute}
+                          />
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 truncate mt-0.5 flex items-center gap-1.5">
+                        <span className="tabular-nums shrink-0 ltr-isolate" dir="ltr">
+                          {user.phone}
+                        </span>
+                        {user.status && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{user.status}</span>
+                          </>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 truncate mt-0.5 flex items-center gap-1.5">
-                      <span className="tabular-nums shrink-0 ltr-isolate" dir="ltr">
-                        {user.phone}
-                      </span>
-                      {user.status && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate">{user.status}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                );
+              })}
             </div>
           </div>
         )}
@@ -1331,6 +1517,148 @@ export function PlusActionSheet({
         onSelect={(c) => setCountry(c)}
         onClose={() => setPickerOpen(false)}
       />
+
+      {/* 1-Second Long Press Contact Context Menu (Mute, Hide, Delete Chat) */}
+      {contextUser && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-4"
+          onClick={() => {
+            if (!actionBusy) setContextUser(null);
+          }}
+        >
+          <div
+            className="w-full max-w-[340px] bg-white rounded-3xl shadow-2xl border border-slate-200/80 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Avatar name={contextUser.name} src={contextUser.avatar} size="sm" />
+                <div className="min-w-0">
+                  <div className="font-display font-bold text-sm text-slate-900 truncate">
+                    {contextUser.name}
+                  </div>
+                  <div className="text-[11.5px] text-slate-500 tabular-nums ltr-isolate truncate" dir="ltr">
+                    {contextUser.phone}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setContextUser(null)}
+                aria-label={t.profilePage.sections.closeLabel}
+                className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400 shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-2 divide-y divide-slate-100">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handleToggleMuteUser(contextUser.id)}
+                className="w-full min-h-[52px] px-4 flex items-center gap-3 text-start text-sm font-semibold text-slate-800 hover:bg-slate-50 rounded-xl transition-colors"
+              >
+                {contextUserMuted ? (
+                  <Bell className="w-5 h-5 text-[#167BE0] shrink-0" />
+                ) : (
+                  <BellOff className="w-5 h-5 text-slate-600 shrink-0" />
+                )}
+                <span>
+                  {contextUserMuted ? t.chats.actionUnmute : t.chats.actionMute}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => {
+                  const target = contextUser;
+                  setContextUser(null);
+                  setHideGuideUser(target);
+                }}
+                className="w-full min-h-[52px] px-4 flex items-center gap-3 text-start text-sm font-semibold text-slate-800 hover:bg-slate-50 rounded-xl transition-colors"
+              >
+                <EyeOff className="w-5 h-5 text-[#167BE0] shrink-0" />
+                <span>{t.chats.actionHide}</span>
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => {
+                  const target = contextUser;
+                  setContextUser(null);
+                  setDeleteConfirmUser(target);
+                }}
+                className="w-full min-h-[52px] px-4 flex items-center gap-3 text-start text-sm font-semibold text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
+              >
+                <Trash2 className="w-5 h-5 shrink-0" />
+                <span>{t.chats.actionDeleteChat}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Second-Step Hide Rules + Hidden Lock Setup/Verification Modal */}
+      {hideGuideUser && (
+        <HideChatModal
+          open={Boolean(hideGuideUser)}
+          targetUser={hideGuideUser}
+          token={token}
+          currentUser={currentUser}
+          language={language}
+          onClose={() => setHideGuideUser(null)}
+          onUserUpdated={(u) => onUserUpdated?.(u)}
+        />
+      )}
+
+      {/* Delete Chat Confirmation Modal */}
+      {deleteConfirmUser && (
+        <div
+          className="fixed inset-0 z-[85] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setDeleteConfirmUser(null)}
+        >
+          <div
+            className="w-full max-w-[340px] bg-white rounded-3xl shadow-2xl border border-slate-200/80 p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3">
+              <span className="w-10 h-10 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="font-display font-bold text-base text-slate-900">
+                  {t.chats.deleteChatConfirmTitle}
+                </h3>
+                <p className="text-xs text-slate-500 truncate">
+                  {deleteConfirmUser.name}
+                </p>
+              </div>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {t.chats.deleteChatConfirmDesc}
+            </p>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => setDeleteConfirmUser(null)}
+                className="flex-1 min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-sm font-semibold text-slate-700 transition-colors"
+              >
+                {t.chats.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={() => void handleConfirmDeleteUserChat()}
+                className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 text-sm font-semibold text-white transition-colors"
+              >
+                {t.chats.deleteChatConfirmBtn}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

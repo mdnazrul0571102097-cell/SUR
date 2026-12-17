@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Ban,
@@ -35,6 +35,7 @@ import {
   Pause,
   Phone,
   PhoneMissed,
+  PhoneOutgoing,
   Pin,
   Play,
   Plus,
@@ -442,6 +443,7 @@ export function ChatRoom({
 
   // Group Profile & Management state
   const [groupProfileOpen, setGroupProfileOpen] = useState(false);
+  const [peerProfileOpen, setPeerProfileOpen] = useState(false);
   const [groupDetails, setGroupDetails] = useState<GroupDetails | null>(null);
   const [groupDetailsLoading, setGroupDetailsLoading] = useState(false);
   const [groupAvatar, setGroupAvatar] = useState<string>(
@@ -480,6 +482,7 @@ export function ChatRoom({
   } | null>(null);
   const [lightboxMenuOpen, setLightboxMenuOpen] = useState(false);
   const lightboxTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const sendTextLockRef = useRef(false);
 
   const [replyTo, setReplyTo] = useState<ReplyPreview | null>(null);
   const [contextMenuMsg, setContextMenuMsg] = useState<Message | null>(null);
@@ -572,9 +575,34 @@ export function ChatRoom({
   }, [autoDeleteMode]);
 
   const visibleMessages = useMemo(() => {
-    if (!autoDeleteMaxAgeMs) return messages;
-    const cutoff = autoDeleteNow - autoDeleteMaxAgeMs;
-    return messages.filter((m) => !m.isPrivate || m.createdAt >= cutoff);
+    const base = !autoDeleteMaxAgeMs
+      ? messages
+      : messages.filter(
+          (m) => !m.isPrivate || m.createdAt >= autoDeleteNow - autoDeleteMaxAgeMs
+        );
+    const seenIds = new Set<string>();
+    const nonPending = base.filter((m) => !m.pendingSync);
+    const deduped: Message[] = [];
+    for (const m of base) {
+      if (!m || !m.id || seenIds.has(m.id)) continue;
+      if (
+        m.pendingSync &&
+        nonPending.some(
+          (s) =>
+            s.senderId === m.senderId &&
+            s.type === m.type &&
+            (s.text || "").trim() === (m.text || "").trim() &&
+            (s.fileName || "") === (m.fileName || "") &&
+            (s.durationSec || 0) === (m.durationSec || 0) &&
+            Math.abs((s.createdAt || 0) - (m.createdAt || 0)) <= 45_000
+        )
+      ) {
+        continue;
+      }
+      seenIds.add(m.id);
+      deduped.push(m);
+    }
+    return deduped;
   }, [messages, autoDeleteMaxAgeMs, autoDeleteNow]);
 
   const renderedMessages = useMemo(() => {
@@ -983,7 +1011,12 @@ export function ChatRoom({
     setMessageRenderCount(40);
   }, [peer.id]);
 
-  const lastScrolledPeerRef = useRef<string | null>(null);
+  const initialBottomSettledPeerRef = useRef<string | null>(null);
+  const prevVisibleCountForScrollRef = useRef<{ peerId: string; count: number }>({
+    peerId: peer.id,
+    count: visibleMessages.length,
+  });
+
   const scrollToLatestMessage = (behavior: ScrollBehavior = "auto") => {
     const el = messagesScrollRef.current;
     if (el) {
@@ -997,15 +1030,62 @@ export function ChatRoom({
     messagesEndRef.current?.scrollIntoView({ behavior, block: "end" });
   };
 
-  useEffect(() => {
-    if (!searchOpen) {
-      const isPeerSwitch = lastScrolledPeerRef.current !== peer.id;
-      lastScrolledPeerRef.current = peer.id;
-      requestAnimationFrame(() => {
-        scrollToLatestMessage(isPeerSwitch ? "auto" : "smooth");
-      });
+  const snapBottomIfNearEnd = () => {
+    const el = messagesScrollRef.current;
+    if (!el || searchOpen) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom < 220) {
+      el.scrollTop = el.scrollHeight;
     }
-  }, [visibleMessages.length, peer.id, searchOpen]);
+  };
+
+  useLayoutEffect(() => {
+    if (searchOpen) return;
+    const el = messagesScrollRef.current;
+    const prevState = prevVisibleCountForScrollRef.current;
+    const isSamePeer = prevState.peerId === peer.id;
+
+    if (!isSamePeer) {
+      initialBottomSettledPeerRef.current = null;
+      prevVisibleCountForScrollRef.current = {
+        peerId: peer.id,
+        count: visibleMessages.length,
+      };
+    }
+
+    if (initialBottomSettledPeerRef.current !== peer.id) {
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      } else {
+        messagesEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+      }
+      if (renderedMessages.length > 0) {
+        initialBottomSettledPeerRef.current = peer.id;
+      }
+      prevVisibleCountForScrollRef.current = {
+        peerId: peer.id,
+        count: visibleMessages.length,
+      };
+      return;
+    }
+
+    const prevCount = isSamePeer ? prevState.count : 0;
+    const grew = visibleMessages.length > prevCount;
+    prevVisibleCountForScrollRef.current = {
+      peerId: peer.id,
+      count: visibleMessages.length,
+    };
+
+    if (grew) {
+      const latestMsg = visibleMessages[visibleMessages.length - 1];
+      const distanceFromBottom = el
+        ? el.scrollHeight - el.scrollTop - el.clientHeight
+        : 0;
+      if (latestMsg?.senderId === currentUser.id || distanceFromBottom < 280) {
+        scrollToLatestMessage("smooth");
+      }
+    }
+  }, [renderedMessages.length, visibleMessages.length, peer.id, searchOpen, currentUser.id]);
 
   // Keep latest message visible whenever the mobile keyboard opens or stays open
   useEffect(() => {
@@ -1152,6 +1232,8 @@ export function ChatRoom({
     setSendMenuOpen(false);
     setTrayMode("none");
     setMenuOpen(false);
+    setGroupProfileOpen(false);
+    setPeerProfileOpen(false);
     setSearchOpen(false);
     setSearchQuery("");
     setComposerError("");
@@ -1665,6 +1747,15 @@ export function ChatRoom({
       sessionMediaCache.set(m.id, dataUrl);
       return dataUrl;
     }
+    if (
+      m.mediaUrl &&
+      !m.viewOnce &&
+      !m.viewOnceViewed &&
+      !m.mediaExpired &&
+      !expiredMediaIds[m.id]
+    ) {
+      return m.mediaUrl;
+    }
     return "";
   };
 
@@ -1753,7 +1844,7 @@ export function ChatRoom({
     setViewOnceViewer(null);
   };
 
-  // Load sent/cached media, or auto-download incoming media when Weak Network Mode is off and Auto-Download allows it
+  // Load sent/cached media, auto-display regular photos for receiver, and auto-download incoming video when allowed
   useEffect(() => {
     const allowIncomingAuto = shouldAutoDownloadMedia(lowDataMode, autoDownloadMedia);
     for (const m of messages) {
@@ -1768,7 +1859,12 @@ export function ChatRoom({
         continue;
       }
 
+      if (m.type === "image" && m.mediaUrl) {
+        continue; // Rendered directly via m.mediaUrl without Tap-to-Download box
+      }
+
       if (
+        m.type === "image" ||
         m.senderId === currentUser.id ||
         hasDownloadedMediaOnDevice(m.id) ||
         allowIncomingAuto
@@ -1816,12 +1912,20 @@ export function ChatRoom({
 
   const handleShareMedia = async (m: Message) => {
     try {
-      const dataUrl = await ensureMediaDataUrl(m);
+      const resolvedUrl = await ensureMediaDataUrl(m);
       const mime =
         m.mediaMimeType || (m.type === "video" ? "video/mp4" : "image/jpeg");
       const name =
         m.fileName || `sur_${m.type}.${m.type === "video" ? "webm" : "jpg"}`;
-      const file = dataUrlToFile(dataUrl, name, mime);
+      let file: File;
+      if (resolvedUrl.startsWith("data:")) {
+        file = dataUrlToFile(resolvedUrl, name, mime);
+      } else {
+        const res = await fetch(resolvedUrl);
+        if (!res.ok) throw new Error(t.errors.generic);
+        const blob = await res.blob();
+        file = new File([blob], name, { type: blob.type || mime });
+      }
       if (
         typeof navigator !== "undefined" &&
         typeof navigator.share === "function"
@@ -2197,10 +2301,18 @@ export function ChatRoom({
 
   const handleSendText = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (sendTextLockRef.current || translatingSend) return;
     const trimmed = getLiveComposerText().trim();
-    if (!trimmed || translatingSend) return;
+    if (!trimmed) return;
+    sendTextLockRef.current = true;
     const wasFocused = document.activeElement === textareaRef.current || composerFocused;
-    await dispatchTextMessage(trimmed, wasFocused);
+    try {
+      await dispatchTextMessage(trimmed, wasFocused);
+    } finally {
+      queueMicrotask(() => {
+        sendTextLockRef.current = false;
+      });
+    }
   };
 
   const handleTranslateAndSendText = async (targetLang: LanguageCode) => {
@@ -2926,6 +3038,7 @@ export function ChatRoom({
   );
   useBackHandler(mediaModalOpen, () => setMediaModalOpen(false), 50);
   useBackHandler(groupProfileOpen, () => setGroupProfileOpen(false), 48);
+  useBackHandler(peerProfileOpen, () => setPeerProfileOpen(false), 48);
   useBackHandler(Boolean(removeMemberTarget), () => setRemoveMemberTarget(null), 58);
   useBackHandler(leaveGroupConfirmOpen, () => setLeaveGroupConfirmOpen(false), 58);
   useBackHandler(deleteGroupConfirmOpen, () => setDeleteGroupConfirmOpen(false), 58);
@@ -3537,7 +3650,7 @@ export function ChatRoom({
           !m.viewOnce &&
           !m.mediaExpired &&
           !expiredMediaIds[m.id] &&
-          Boolean(downloadedMedia[m.id] || m.mediaBase64 || m.hasMedia)
+          Boolean(downloadedMedia[m.id] || m.mediaBase64 || m.mediaUrl || m.hasMedia)
       ),
     [visibleMessages, downloadedMedia, expiredMediaIds]
   );
@@ -3636,18 +3749,19 @@ export function ChatRoom({
       )}
       {/* Header: SUR Blue or Soft Dark Charcoal in Privacy Chat */}
       <header
-        className={`relative z-30 h-[60px] px-2.5 sm:px-4 text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs transition-colors ${
+        className={`relative z-30 text-white shrink-0 pt-safe shadow-xs transition-colors ${
           isPrivacyChat
             ? "bg-[#11151C] border-b border-slate-800/80"
             : "bg-[#167BE0]"
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="h-[58px] px-2.5 sm:px-4 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBack}
             aria-label={t.profilePage.sections.backLabel}
-            className="min-h-[42px] min-w-[38px] flex items-center justify-center rounded-full hover:bg-white/15 active:scale-95 transition-all shrink-0"
+            className="h-10 w-9 flex items-center justify-center rounded-full hover:bg-white/15 active:scale-95 transition-all shrink-0"
           >
             <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
           </button>
@@ -3673,9 +3787,9 @@ export function ChatRoom({
                 </div>
               )}
 
-              <div className="min-w-0">
+              <div className="min-w-0 flex flex-col justify-center">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <h2 className="font-display font-bold text-[15.5px] text-white truncate">
+                  <h2 className="font-display font-bold text-[15.5px] leading-[1.2] text-white truncate">
                     {peer.name}
                   </h2>
                   {isPinned && (
@@ -3692,7 +3806,7 @@ export function ChatRoom({
                   )}
                 </div>
                 <p
-                  className={`text-[11.5px] truncate flex items-center gap-1.5 ${
+                  className={`text-[11.5px] leading-[1.2] mt-0.5 truncate flex items-center gap-1.5 ${
                     isPrivacyChat ? "text-slate-300" : "text-blue-100"
                   }`}
                 >
@@ -3705,12 +3819,20 @@ export function ChatRoom({
               </div>
             </button>
           ) : (
-            <>
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                setPeerProfileOpen(true);
+              }}
+              aria-label={t.chatRoom.contactInfoTitle}
+              className="flex items-center gap-2.5 min-w-0 text-start rounded-xl py-1 pe-2 hover:bg-white/10 active:bg-white/15 transition-colors"
+            >
               <Avatar name={peer.name} src={peer.avatar} size="sm" />
 
-              <div className="min-w-0 ps-0.5">
+              <div className="min-w-0 flex flex-col justify-center">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <h2 className="font-display font-bold text-[15.5px] text-white truncate">
+                  <h2 className="font-display font-bold text-[15.5px] leading-[1.2] text-white truncate">
                     {peer.name}
                   </h2>
                   {isPinned && (
@@ -3727,7 +3849,7 @@ export function ChatRoom({
                   )}
                 </div>
                 <p
-                  className={`text-[11.5px] truncate flex items-center gap-1.5 ${
+                  className={`text-[11.5px] leading-[1.2] mt-0.5 truncate flex items-center gap-1.5 ${
                     isPrivacyChat ? "text-slate-300" : "text-blue-100"
                   }`}
                 >
@@ -3737,7 +3859,7 @@ export function ChatRoom({
                   <span className="truncate">{statusText}</span>
                 </p>
               </div>
-            </>
+            </button>
           )}
         </div>
 
@@ -3770,6 +3892,7 @@ export function ChatRoom({
           >
             <MoreVertical className="w-5 h-5" />
           </button>
+        </div>
         </div>
 
         {/* 3-Dot Dropdown Menu */}
@@ -4280,6 +4403,8 @@ export function ChatRoom({
                                   <img
                                     src={tileSrc}
                                     alt={tileMsg.fileName || t.chatRoom.photoLabel}
+                                    referrerPolicy="no-referrer"
+                                    onLoad={snapBottomIfNearEnd}
                                     className="w-full h-full object-cover group-active:scale-[0.98] transition-transform"
                                   />
                                 )
@@ -4367,7 +4492,7 @@ export function ChatRoom({
             searchQuery.trim() &&
             searchMatches[searchMatchIdx] === msg.id;
 
-          // 1. MISSED CALL ROUND TABLET PILL (centered, red icon + text + time/date, NO call back button)
+          // 1. CALL LOG ROUND TABLET PILL (neutral Outgoing for caller, red Missed for receiver)
           if (msg.type === "missed_call") {
             return (
               <div
@@ -4386,21 +4511,39 @@ export function ChatRoom({
                 >
                   <span
                     className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 ${
-                      isPrivacyChat
-                        ? "bg-rose-950/60 border-rose-700/60 text-rose-400"
-                        : "bg-rose-50 border-rose-200 text-rose-500"
+                      isMine
+                        ? isPrivacyChat
+                          ? "bg-slate-800 border-slate-600 text-slate-300"
+                          : "bg-slate-100 border-slate-200 text-slate-600"
+                        : isPrivacyChat
+                          ? "bg-rose-950/60 border-rose-700/60 text-rose-400"
+                          : "bg-rose-50 border-rose-200 text-rose-500"
                     }`}
                   >
-                    <PhoneMissed className="w-3.5 h-3.5" />
+                    {isMine ? (
+                      <PhoneOutgoing className="w-3.5 h-3.5" />
+                    ) : (
+                      <PhoneMissed className="w-3.5 h-3.5" />
+                    )}
                   </span>
                   <span
                     className={`text-[13px] font-medium whitespace-nowrap ${
-                      isPrivacyChat ? "text-slate-100" : "text-slate-800"
+                      isMine
+                        ? isPrivacyChat
+                          ? "text-slate-100"
+                          : "text-slate-700"
+                        : isPrivacyChat
+                          ? "text-rose-300"
+                          : "text-rose-600"
                     }`}
                   >
-                    {msg.callType === "video"
-                      ? t.chatRoom.missedVideoCall
-                      : t.chatRoom.missedAudioCall}
+                    {isMine
+                      ? msg.callType === "video"
+                        ? t.chatRoom.outgoingVideoCall
+                        : t.chatRoom.outgoingAudioCall
+                      : msg.callType === "video"
+                        ? t.chatRoom.missedVideoCall
+                        : t.chatRoom.missedAudioCall}
                   </span>
                   <span
                     className={`text-[12px] tabular-nums whitespace-nowrap ps-1 ${
@@ -4606,42 +4749,28 @@ export function ChatRoom({
                   </div>
                   {renderMessageReactions(msg, isMine)}
 
-                  {/* Audio-Only Voice Translation Pill (No Transcript or Text Below Voice) */}
+                  {/* Subtle Icon-Free & Box-Free Voice Translate Control */}
                   {outboundTranslateEnabled && (
-                  <div className={`mt-1.5 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`}>
+                  <div className={`mt-1 flex flex-col ${isMine ? "items-end" : "items-start"} max-w-[82%] sm:max-w-[68%]`}>
                     <button
                       type="button"
                       disabled={Boolean(voiceTr?.loading)}
                       onClick={() => handleTranslateVoice(msg)}
-                      className={`rounded-full border shadow-xs px-3 py-1 text-[11.5px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-70 ${
+                      className={`inline-flex items-center min-h-[24px] px-1.5 py-0.5 text-[11px] font-medium tracking-[0.01em] transition-opacity disabled:opacity-60 active:opacity-60 ${
                         isTranslatedPlaying
-                          ? "bg-[#167BE0] border-[#167BE0] text-white"
+                          ? isPrivacyChat
+                            ? "text-sky-200 underline underline-offset-2"
+                            : "text-[#1268C4] underline underline-offset-2"
                           : isPrivacyChat
-                            ? "bg-[#242B38] border-slate-700 text-sky-300 hover:bg-[#2C3444]"
-                            : "bg-white/95 border-slate-200/80 text-[#167BE0] hover:bg-blue-50"
+                            ? "text-sky-300/90 hover:text-sky-200"
+                            : "text-[#167BE0]/90 hover:text-[#1268C4]"
                       }`}
                     >
-                      {voiceTr?.loading ? (
-                        <>
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                          <span>{t.chatRoom.translatingVoice}</span>
-                        </>
-                      ) : isTranslatedPlaying ? (
-                        <>
-                          <Pause className="w-3 h-3" />
-                          <span>{t.chatRoom.playTranslatedVoice}</span>
-                        </>
-                      ) : hasReadyTranslatedAudio ? (
-                        <>
-                          <Volume2 className="w-3 h-3" />
-                          <span>{t.chatRoom.playTranslatedVoice}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Languages className="w-3 h-3" />
-                          <span>{t.chatRoom.translateVoice}</span>
-                        </>
-                      )}
+                      {voiceTr?.loading
+                        ? t.chatRoom.translating
+                        : isTranslatedPlaying || hasReadyTranslatedAudio
+                          ? t.chatRoom.listen
+                          : t.chatRoom.translate}
                     </button>
                     {voiceTr?.error && (
                       <p
@@ -4739,7 +4868,9 @@ export function ChatRoom({
                       ? "p-0 bg-transparent border-0 rounded-[14px] overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.12)]"
                       : hasFullBleedMediaWithCaption
                         ? `p-0 overflow-hidden ${bubbleColors}`
-                        : `px-3.5 py-2.5 ${bubbleColors}`
+                        : msg.type === "text"
+                          ? `px-3 py-1.5 ${bubbleColors}`
+                          : `px-3.5 py-2 ${bubbleColors}`
                   } ${isSearchHighlighted ? "ring-2 ring-amber-400" : ""}`}
                 >
                   {msg.forwarded && (
@@ -4879,9 +5010,19 @@ export function ChatRoom({
                           </p>
                         </div>
                       ) : !resolvedMediaSrc ? (
-                        isDownloadingMedia || isMine || hasDownloadedMediaOnDevice(msg.id) ? (
-                          <div
-                            className={`min-w-[215px] w-full rounded-[9px] border p-3 flex items-center gap-3 ${
+                        isDownloadingMedia || isMine || msg.type === "image" || hasDownloadedMediaOnDevice(msg.id) ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!isDownloadingMedia && msg.type === "image") {
+                                ensureMediaDataUrl(msg).catch((err) =>
+                                  setComposerError(
+                                    err instanceof Error ? err.message : t.errors.generic
+                                  )
+                                );
+                              }
+                            }}
+                            className={`min-w-[215px] w-full rounded-[9px] border p-3 flex items-center gap-3 text-start ${
                               isPrivacyChat
                                 ? "bg-[#1B212C] border-slate-700/80"
                                 : "bg-white/85 border-slate-200/80"
@@ -4907,7 +5048,7 @@ export function ChatRoom({
                                 {msg.fileSize ? ` · ${formatBytes(msg.fileSize)}` : ""}
                               </div>
                             </div>
-                          </div>
+                          </button>
                         ) : (
                           <button
                             type="button"
@@ -4976,7 +5117,9 @@ export function ChatRoom({
                           <img
                             src={resolvedMediaSrc}
                             alt={msg.fileName || t.chatRoom.photoLabel}
+                            referrerPolicy="no-referrer"
                             loading={lowDataMode ? "lazy" : "eager"}
+                            onLoad={snapBottomIfNearEnd}
                             className="max-h-72 w-auto max-w-full object-cover block"
                           />
                           {msg.mediaQuality === "hd" && (
@@ -5182,14 +5325,14 @@ export function ChatRoom({
                 )}
 
                 {msg.type === "text" && (
-                  <div className="space-y-2">
-                    <p className={`${fontClass} leading-relaxed whitespace-pre-wrap break-words`}>
+                  <div className="space-y-1">
+                    <p className={`${fontClass} leading-[1.35] whitespace-pre-wrap break-words`}>
                       {msg.text}
                     </p>
 
                     {outboundTranslateEnabled && textTr?.visible && (
                       <div
-                        className={`pt-2 border-t text-sm space-y-1.5 ${
+                        className={`pt-1.5 border-t text-sm space-y-1 ${
                           isPrivacyChat
                             ? "border-slate-600/60 text-slate-200"
                             : isMine
@@ -5219,7 +5362,7 @@ export function ChatRoom({
                             <div className={`text-[11px] ${isPrivacyChat ? "text-slate-400" : "text-slate-500"}`}>
                               {t.chatRoom.translatedFrom}: {textTr.detectedLanguage}
                             </div>
-                            <p className={`font-medium leading-relaxed ${isPrivacyChat ? "text-white" : "text-slate-900"}`}>
+                            <p className={`font-medium leading-[1.35] ${isPrivacyChat ? "text-white" : "text-slate-900"}`}>
                               {textTr.translatedText}
                             </p>
                           </>
@@ -5232,7 +5375,9 @@ export function ChatRoom({
                 {/* Footer Row (suppressed when captionless photo/video already displays overlaid corner timestamp) */}
                 {!isBorderlessMediaOnly && (
                   <div
-                    className={`flex items-center justify-between gap-3 mt-1.5 text-[11px] ${
+                    className={`flex items-center justify-between gap-4 ${
+                      msg.type === "text" ? "mt-0.5" : "mt-1.5"
+                    } text-[11px] ${
                       isPrivacyChat ? "text-slate-300" : "text-slate-500"
                     } ${hasFullBleedMediaWithCaption ? "px-3.5 pb-2.5" : ""}`}
                   >
@@ -5240,18 +5385,15 @@ export function ChatRoom({
                       <button
                         type="button"
                         onClick={() => handleTranslateText(msg)}
-                        className={`inline-flex items-center gap-1 font-medium transition-colors ${
+                        className={`inline-flex items-center min-h-[24px] px-1 -ms-1 py-0.5 text-[10.5px] font-medium tracking-[0.01em] transition-opacity active:opacity-60 ${
                           isPrivacyChat
-                            ? "text-sky-300 hover:text-sky-200"
-                            : "text-[#167BE0] hover:text-[#1268C4]"
+                            ? "text-sky-300/90 hover:text-sky-200"
+                            : "text-[#167BE0]/90 hover:text-[#1268C4]"
                         }`}
                       >
-                        <Languages className="w-3 h-3" />
-                        <span>
-                          {textTr?.visible
-                            ? t.chatRoom.hideTranslation
-                            : t.chatRoom.translate}
-                        </span>
+                        {textTr?.visible
+                          ? t.chatRoom.hideTranslation
+                          : t.chatRoom.translate}
                       </button>
                     ) : (
                       <span />
@@ -6957,6 +7099,202 @@ export function ChatRoom({
         </div>
       )}
 
+      {/* Peer Profile & Details Screen (1-to-1 Header Avatar/Name Tap) */}
+      {!isGroup && peerProfileOpen && (
+        <div className="fixed inset-0 z-50 bg-[#F5F7FB] flex flex-col">
+          <header className="h-[58px] px-3 bg-[#167BE0] text-white flex items-center justify-between gap-2 shrink-0 pt-safe shadow-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setPeerProfileOpen(false)}
+                aria-label={t.profilePage.sections.backLabel}
+                className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/15 flex items-center justify-center shrink-0"
+              >
+                <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
+              </button>
+              <h3 className="font-display font-bold text-[16.5px] truncate">
+                {t.chatRoom.contactInfoTitle}
+              </h3>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPeerProfileOpen(false)}
+              aria-label={t.profilePage.sections.closeLabel}
+              className="min-h-[42px] min-w-[42px] rounded-full hover:bg-white/15 flex items-center justify-center shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </header>
+
+          <div className="flex-1 overflow-y-auto sur-scroll pb-safe">
+            <div className="max-w-lg mx-auto p-4 space-y-4">
+              {/* Peer Identity Card */}
+              <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs flex flex-col items-center text-center space-y-3">
+                {peer.avatar ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dummyMsg: Message = {
+                        id: `avatar_${peer.id}`,
+                        conversationId: peer.id,
+                        senderId: peer.id,
+                        receiverId: currentUser.id,
+                        type: "image",
+                        text: peer.name,
+                        mediaUrl: peer.avatar,
+                        status: "seen",
+                        createdAt: peer.createdAt || Date.now(),
+                      };
+                      setLightboxMenuOpen(false);
+                      setLightboxMedia({
+                        msg: dummyMsg,
+                        src: peer.avatar,
+                        kind: "image",
+                      });
+                    }}
+                    aria-label={peer.name}
+                    className="w-28 h-28 rounded-full overflow-hidden shadow-md border-4 border-blue-50 bg-slate-100 active:scale-95 transition-transform"
+                  >
+                    <img
+                      src={peer.avatar}
+                      alt={peer.name}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover"
+                    />
+                  </button>
+                ) : (
+                  <div className="border-4 border-blue-50 rounded-full shadow-md">
+                    <Avatar name={peer.name} src={peer.avatar} size="xl" />
+                  </div>
+                )}
+
+                <div className="space-y-1 max-w-full">
+                  <h2 className="font-display font-bold text-xl text-slate-900 truncate">
+                    {peer.name}
+                  </h2>
+                  <p className="text-xs font-medium text-slate-500 inline-flex items-center justify-center gap-1.5">
+                    {peer.online && (
+                      <span className="w-2 h-2 rounded-full bg-[#1FD142] shrink-0" />
+                    )}
+                    <span>{statusText}</span>
+                  </p>
+                </div>
+              </div>
+
+              {/* Bio / Status Card */}
+              <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-1">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[#167BE0]">
+                  {t.chatRoom.bioLabel}
+                </div>
+                <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
+                  {peer.status && peer.status.trim() ? peer.status : "Available on SUR"}
+                </p>
+              </div>
+
+              {/* Shared Media Card */}
+              <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+                <div className="px-4 py-3 flex items-center justify-between border-b border-slate-100">
+                  <h4 className="font-display font-bold text-sm text-slate-900">
+                    {t.chatRoom.sharedMediaTitle}
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPeerProfileOpen(false);
+                      setMediaTab("album");
+                      setMediaModalOpen(true);
+                    }}
+                    className="text-xs font-semibold text-[#167BE0] hover:underline"
+                  >
+                    {t.chatRoom.viewAllMedia}
+                  </button>
+                </div>
+
+                {albumMessages.length > 0 && (
+                  <div className="p-3 grid grid-cols-3 gap-1.5 border-b border-slate-100">
+                    {albumMessages.slice(-6).reverse().map((item) => {
+                      const src = getMediaDataUrl(item);
+                      const idxInAlbum = albumMessages.findIndex((m) => m.id === item.id);
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() =>
+                            void openAlbumLightbox(
+                              albumMessages,
+                              idxInAlbum >= 0 ? idxInAlbum : 0
+                            )
+                          }
+                          className="relative aspect-square rounded-xl overflow-hidden bg-slate-100"
+                        >
+                          {src ? (
+                            item.type === "video" ? (
+                              <>
+                                <video
+                                  src={src}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="w-full h-full object-cover"
+                                />
+                                <span className="absolute inset-0 flex items-center justify-center bg-black/25">
+                                  <Play className="w-5 h-5 text-white fill-current" />
+                                </span>
+                              </>
+                            ) : (
+                              <img
+                                src={src}
+                                alt={item.fileName || t.chatRoom.photoLabel}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            )
+                          ) : (
+                            <span className="w-full h-full flex items-center justify-center text-slate-400">
+                              <ImageIcon className="w-5 h-5" />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-4 divide-x divide-slate-100 rtl:divide-x-reverse">
+                  {(
+                    [
+                      ["album", t.chatRoom.mediaAlbum, albumMessages.length, ImageIcon],
+                      ["voice", t.chatRoom.mediaVoice, voiceMessages.length, Mic],
+                      ["files", t.chatRoom.mediaFiles, fileMessages.length, FileText],
+                      ["links", t.chatRoom.mediaLinks, linkItems.length, Link2],
+                    ] as const
+                  ).map(([tabKey, label, count, IconComp]) => (
+                    <button
+                      key={tabKey}
+                      type="button"
+                      onClick={() => {
+                        setPeerProfileOpen(false);
+                        setMediaTab(tabKey);
+                        setMediaModalOpen(true);
+                      }}
+                      className="py-3 px-2 flex flex-col items-center gap-1 hover:bg-slate-50 transition-colors"
+                    >
+                      <IconComp className="w-4 h-4 text-[#167BE0]" />
+                      <span className="text-[11px] font-semibold text-slate-700 truncate max-w-full">
+                        {label}
+                      </span>
+                      <span className="text-[11px] font-bold text-slate-400 tabular-nums">
+                        {count}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Remove Group Member Confirmation */}
       {removeMemberTarget && (
         <div
@@ -8139,6 +8477,7 @@ export function ChatRoom({
                   key={lightboxMedia.msg.id}
                   src={lightboxMedia.src}
                   alt={lightboxMedia.msg.fileName || t.chatRoom.photoLabel}
+                  referrerPolicy="no-referrer"
                   className="max-h-full max-w-full rounded-xl object-contain"
                 />
               ) : (
