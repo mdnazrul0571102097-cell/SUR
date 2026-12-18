@@ -229,7 +229,7 @@ service cloud.firestore {
         && isValidUserProfile(incoming(), userId)
         && (!('createdAt' in existing()) || !(existing().createdAt is number) || incoming().createdAt == existing().createdAt)
         && (!('id' in existing()) || incoming().id == existing().id);
-      allow delete: if false;
+      allow delete: if isOwner(userId) && isValidId(userId);
 
       match /private/{docId} {
         allow get, list: if isOwner(userId);

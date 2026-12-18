@@ -620,6 +620,71 @@ class LocalSurStore {
     }
   }
 
+  deleteAccount(tokenOrUserId?: string, matchPhone?: string): void {
+    const data = this.load();
+    let targetUserId = "";
+    if (tokenOrUserId && data.sessions[tokenOrUserId]) {
+      targetUserId = data.sessions[tokenOrUserId].userId;
+    } else if (tokenOrUserId && data.users[tokenOrUserId]) {
+      targetUserId = tokenOrUserId;
+    } else if (matchPhone && data.phoneIndex[matchPhone]) {
+      targetUserId = data.phoneIndex[matchPhone];
+    }
+
+    const userRecord = targetUserId ? data.users[targetUserId] : undefined;
+    const cleanPhone = matchPhone || userRecord?.phone;
+
+    if (cleanPhone && data.phoneIndex[cleanPhone]) {
+      delete data.phoneIndex[cleanPhone];
+    }
+
+    if (targetUserId) {
+      delete data.users[targetUserId];
+      delete data.contacts[targetUserId];
+      delete data.blockedUsers[targetUserId];
+
+      for (const [ownerId, list] of Object.entries(data.contacts)) {
+        if (Array.isArray(list)) {
+          data.contacts[ownerId] = list.filter((id) => id !== targetUserId);
+        }
+      }
+      for (const [ownerId, list] of Object.entries(data.blockedUsers)) {
+        if (Array.isArray(list)) {
+          data.blockedUsers[ownerId] = list.filter((id) => id !== targetUserId);
+        }
+      }
+
+      data.messages = data.messages.filter(
+        (m) => m.senderId !== targetUserId && m.receiverId !== targetUserId
+      );
+      data.statuses = data.statuses.filter((s) => s.userId !== targetUserId);
+
+      for (const [gid, grp] of Object.entries(data.groups)) {
+        const remaining = (grp.memberIds || []).filter((id) => id !== targetUserId);
+        if (remaining.length === 0) {
+          delete data.groups[gid];
+          data.messages = data.messages.filter((m) => m.conversationId !== gid);
+        } else {
+          grp.memberIds = remaining;
+        }
+      }
+
+      for (const [tokKey, sess] of Object.entries(data.sessions)) {
+        if (sess.userId === targetUserId || tokKey === tokenOrUserId) {
+          delete data.sessions[tokKey];
+        }
+      }
+
+      data.deviceAccounts = (data.deviceAccounts || []).filter(
+        (id) => id !== targetUserId
+      );
+    } else if (tokenOrUserId && data.sessions[tokenOrUserId]) {
+      delete data.sessions[tokenOrUserId];
+    }
+
+    this.save(data);
+  }
+
   updateProfile(
     token: string,
     updates: Partial<Pick<User, "name" | "status" | "avatar" | "preferredLanguage">>

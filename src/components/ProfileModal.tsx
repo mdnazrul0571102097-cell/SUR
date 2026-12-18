@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   FileText,
@@ -135,6 +136,7 @@ interface ProfileModalProps {
   onUserUpdated: (user: User) => void;
   onSessionSwitched: (next: { user: User; token: string }) => void;
   onLogout: () => Promise<void> | void;
+  onDeleteAccount: () => Promise<void> | void;
   onClearStorageCache: () => Promise<void> | void;
 }
 
@@ -212,6 +214,7 @@ export function ProfileModal({
   onUserUpdated,
   onSessionSwitched,
   onLogout,
+  onDeleteAccount,
   onClearStorageCache,
 }: ProfileModalProps) {
   const t = TRANSLATIONS[language];
@@ -309,10 +312,13 @@ export function ProfileModal({
     };
   }, [open, subPage, token]);
 
-  // Help & Logout modal state
+  // Help & Logout / Delete Account modal state
   const [helpEmailCopied, setHelpEmailCopied] = useState(false);
   const [logoutPopupOpen, setLogoutPopupOpen] = useState(false);
   const [loggingOutNow, setLoggingOutNow] = useState(false);
+  const [deleteAccountPopupOpen, setDeleteAccountPopupOpen] = useState(false);
+  const [deletingAccountNow, setDeletingAccountNow] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState("");
 
   // My Files state
   const [fileTab, setFileTab] = useState<FileCategory>("photos");
@@ -479,6 +485,13 @@ export function ProfileModal({
   useBackHandler(open && subPage !== "main", () => setSubPage("main"), 40);
   useBackHandler(open && logoutPopupOpen, () => setLogoutPopupOpen(false), 70);
   useBackHandler(
+    open && deleteAccountPopupOpen,
+    () => {
+      if (!deletingAccountNow) setDeleteAccountPopupOpen(false);
+    },
+    75
+  );
+  useBackHandler(
     open && ringtonePickerOpen,
     () => {
       stopRingtonePreview();
@@ -524,6 +537,8 @@ export function ProfileModal({
       setAppLockError("");
       setClearCacheArmed(false);
       setLogoutPopupOpen(false);
+      setDeleteAccountPopupOpen(false);
+      setDeleteAccountError("");
       setHelpEmailCopied(false);
       setAddingAccount(false);
       setRingtonePickerOpen(false);
@@ -543,6 +558,8 @@ export function ProfileModal({
       setShareSheetOpen(false);
       setConfirmRemoveId(null);
       setLogoutPopupOpen(false);
+      setDeleteAccountPopupOpen(false);
+      setDeleteAccountError("");
       setClearCacheArmed(false);
       if (clearCacheArmTimerRef.current) {
         clearTimeout(clearCacheArmTimerRef.current);
@@ -582,6 +599,8 @@ export function ProfileModal({
       setAppLockPinDraft("");
       setAppLockPatternDraft([]);
       setAppLockError("");
+      setDeleteAccountPopupOpen(false);
+      setDeleteAccountError("");
     }
     if (subPage !== "switch_account") {
       setConfirmRemoveId(null);
@@ -3537,6 +3556,41 @@ export function ProfileModal({
                 <p className="text-xs text-slate-700 leading-relaxed">{s.encryptionDesc}</p>
               </div>
             </section>
+
+            {/* Privacy Policy & Delete Account */}
+            <section className="bg-white rounded-2xl border border-slate-200/70 overflow-hidden divide-y divide-slate-100">
+              <a
+                href="https://sites.google.com/view/sur-app-privacy/home"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileText className="w-4 h-4 text-[#167BE0] shrink-0" />
+                  <span className="text-sm font-bold text-slate-900 truncate">
+                    {s.privacyPolicy}
+                  </span>
+                </div>
+                <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
+              </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteAccountError("");
+                  setDeleteAccountPopupOpen(true);
+                }}
+                className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-rose-50/60 transition-colors text-start"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span className="text-sm font-bold text-rose-600 truncate">
+                    {s.deleteAccount}
+                  </span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
+              </button>
+            </section>
           </div>
         </div>
       )}
@@ -4123,6 +4177,76 @@ export function ProfileModal({
                 className="min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors disabled:opacity-50"
               >
                 {s.yes}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 8. DELETE ACCOUNT CONFIRMATION POP-UP */}
+      {deleteAccountPopupOpen && (
+        <div
+          className="fixed inset-0 z-[75] bg-slate-900/45 backdrop-blur-[1px] flex items-center justify-center p-4"
+          onClick={() => {
+            if (!deletingAccountNow) setDeleteAccountPopupOpen(false);
+          }}
+        >
+          <div
+            className="w-full max-w-[330px] bg-white rounded-2xl border border-slate-200/80 p-5 text-center space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-11 h-11 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+              <Trash2 className="w-5 h-5" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="font-display font-bold text-base text-rose-600">
+                {s.deleteAccount}
+              </h3>
+              <p className="text-xs text-slate-600 leading-relaxed">
+                {s.deleteAccountWarning}
+              </p>
+              <p
+                dir="ltr"
+                className="text-xs font-semibold text-slate-700 tabular-nums ltr-isolate pt-0.5"
+              >
+                {user.phone}
+              </p>
+              {deleteAccountError && (
+                <p className="text-xs text-rose-600 font-medium pt-1">
+                  {deleteAccountError}
+                </p>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                disabled={deletingAccountNow}
+                onClick={() => setDeleteAccountPopupOpen(false)}
+                className="min-h-[40px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-sm font-semibold transition-colors disabled:opacity-50"
+              >
+                {s.cancelLabel}
+              </button>
+              <button
+                type="button"
+                disabled={deletingAccountNow}
+                onClick={async () => {
+                  setDeleteAccountError("");
+                  setDeletingAccountNow(true);
+                  try {
+                    await onDeleteAccount();
+                    setDeleteAccountPopupOpen(false);
+                    onClose();
+                  } catch (err: unknown) {
+                    setDeleteAccountError(
+                      err instanceof Error ? err.message : t.errors.generic
+                    );
+                  } finally {
+                    setDeletingAccountNow(false);
+                  }
+                }}
+                className="min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors disabled:opacity-50"
+              >
+                {deletingAccountNow ? s.deletingAccount : s.deleteConfirmLabel}
               </button>
             </div>
           </div>

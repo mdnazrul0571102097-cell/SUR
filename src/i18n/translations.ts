@@ -691,6 +691,11 @@ export interface TranslationStrings {
       backLabel: string;
       closeLabel: string;
       cancelLabel: string;
+      privacyPolicy: string;
+      deleteAccount: string;
+      deleteAccountWarning: string;
+      deleteConfirmLabel: string;
+      deletingAccount: string;
     };
   };
   settings: {
@@ -1459,6 +1464,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         backLabel: "Back",
         closeLabel: "Close",
         cancelLabel: "Cancel",
+        privacyPolicy: "Privacy Policy",
+        deleteAccount: "Delete Account",
+        deleteAccountWarning:
+          "Deleting your account will erase your number, profile, chats, status, photos, and videos. This cannot be undone.",
+        deleteConfirmLabel: "Delete",
+        deletingAccount: "Deleting...",
       },
     },
     settings: {
@@ -2190,6 +2201,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         backLabel: "পেছনে",
         closeLabel: "বন্ধ করুন",
         cancelLabel: "বাতিল",
+        privacyPolicy: "প্রাইভেসি পলিসি",
+        deleteAccount: "একাউন্ট ডিলিট",
+        deleteAccountWarning:
+          "একাউন্ট ডিলিট করলে তোমার নাম্বার, প্রোফাইল, চ্যাট, স্ট্যাটাস, ছবি-ভিডিও সব মুছে যাবে। এটি আর ফিরিয়ে আনা যাবে না।",
+        deleteConfirmLabel: "ডিলিট",
+        deletingAccount: "ডিলিট হচ্ছে...",
       },
     },
     settings: {
@@ -2920,6 +2937,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         backLabel: "رجوع",
         closeLabel: "إغلاق",
         cancelLabel: "إلغاء",
+        privacyPolicy: "سياسة الخصوصية",
+        deleteAccount: "حذف الحساب",
+        deleteAccountWarning:
+          "سيؤدي حذف حسابك إلى مسح رقمك وملفك الشخصي والدردشات والحالات والصور ومقاطع الفيديو. لا يمكن التراجع عن هذا الإجراء.",
+        deleteConfirmLabel: "حذف",
+        deletingAccount: "جارٍ الحذف...",
       },
     },
     settings: {
@@ -3650,6 +3673,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         backLabel: "واپس",
         closeLabel: "بند کریں",
         cancelLabel: "منسوخ",
+        privacyPolicy: "رازداری کی پالیسی",
+        deleteAccount: "اکاؤنٹ حذف کریں",
+        deleteAccountWarning:
+          "اکاؤنٹ حذف کرنے سے آپ کا نمبر، پروفائل، چیٹس، اسٹیٹس، تصاویر اور ویڈیوز سب مٹ جائیں گی۔ اسے واپس نہیں لایا جا سکتا۔",
+        deleteConfirmLabel: "حذف کریں",
+        deletingAccount: "حذف ہو رہا ہے...",
       },
     },
     settings: {
@@ -4381,6 +4410,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         backLabel: "वापस",
         closeLabel: "बंद करें",
         cancelLabel: "रद्द करें",
+        privacyPolicy: "गोपनीयता नीति",
+        deleteAccount: "खाता हटाएं",
+        deleteAccountWarning:
+          "खाता हटाने से आपका नंबर, प्रोफ़ाइल, चैट, स्टेटस, फ़ोटो और वीडियो सब मिट जाएंगे। इसे वापस नहीं लाया जा सकता।",
+        deleteConfirmLabel: "हटाएं",
+        deletingAccount: "हटाया जा रहा है...",
       },
     },
     settings: {
@@ -5114,6 +5149,12 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
         backLabel: "Atrás",
         closeLabel: "Cerrar",
         cancelLabel: "Cancelar",
+        privacyPolicy: "Política de privacidad",
+        deleteAccount: "Eliminar cuenta",
+        deleteAccountWarning:
+          "Al eliminar tu cuenta se borrarán tu número, perfil, chats, estados, fotos y videos. Esto no se puede deshacer.",
+        deleteConfirmLabel: "Eliminar",
+        deletingAccount: "Eliminando...",
       },
     },
     settings: {

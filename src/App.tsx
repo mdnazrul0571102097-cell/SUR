@@ -2154,6 +2154,28 @@ export default function App() {
               setActivePeerId(null);
               setSession(null);
             }}
+            onDeleteAccount={async () => {
+              const activeId = activeCallIdRef.current || callStateRef.current?.callId;
+              if (activeId) {
+                await endCallSignal(activeId, "ended", true).catch(() => {});
+                activeCallIdRef.current = null;
+              }
+              await authService.deleteAccount(session.token, session.user);
+              setIsAppLocked(false);
+              setHiddenFolderOpen(false);
+              setHiddenBarRevealed(false);
+              setCallState(null);
+              clearLocalAppLock(session.user.id);
+              clearLocalHiddenLock(session.user.id);
+              clearNativeCallWatchCredentials();
+              dismissIncomingCallOverlayNotification();
+              pendingQueueRef.current = [];
+              setMessagesByPeer({});
+              setContacts([]);
+              setActivePeerId(null);
+              setProfileOpen(false);
+              setSession(null);
+            }}
             onClearStorageCache={async () => {
               await clearSurCache();
               setMessagesByPeer({});

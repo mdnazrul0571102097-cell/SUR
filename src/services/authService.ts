@@ -1,6 +1,9 @@
 import {
   createUserWithEmailAndPassword,
+  deleteUser,
+  EmailAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
   RecaptchaVerifier,
   signInAnonymously,
   signInWithEmailAndPassword,
@@ -12,6 +15,7 @@ import {
 } from "firebase/auth";
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -21,6 +25,9 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
+  type CollectionReference,
+  type DocumentData,
 } from "firebase/firestore";
 import type {
   AuthSession,
@@ -47,6 +54,9 @@ import {
   type SessionInvalidationReason,
 } from "../utils/deviceSession";
 import { cleanupSessionResourcesOnLogout } from "../utils/sessionCleanup";
+import { clearLocalAppLock, clearLocalHiddenLock } from "../utils/appLock";
+import { clearAllPeerCustomWallpapers } from "../utils/customWallpaperStore";
+import { clearSurCache } from "../utils/storageCache";
 import {
   firebaseAuth,
   firebaseDb,
@@ -55,7 +65,7 @@ import {
   OperationType,
   testFirestoreConnection,
 } from "./firebaseClient";
-import { uploadBase64ToStorage } from "./firebaseMedia";
+import { deleteStorageObjectSafe, uploadBase64ToStorage } from "./firebaseMedia";
 import { localStore } from "./localStore";
 
 const TOKEN_STORAGE_KEY = "sur_auth_token";
@@ -1519,6 +1529,281 @@ class SurAuthService implements AuthProvider {
         // Best-effort session cleanup
       }
     }
+    await firebaseSignOut(firebaseAuth).catch(() => {});
+  }
+
+  private async deleteCollectionDocsInBatches(
+    colRef: CollectionReference<DocumentData>,
+    filterFn?: (data: DocumentData) => boolean
+  ): Promise<void> {
+    while (true) {
+      const snap = await getDocs(query(colRef, limit(350)));
+      if (snap.empty) break;
+      const targets = filterFn
+        ? snap.docs.filter((d) => filterFn(d.data()))
+        : snap.docs;
+      if (targets.length === 0) break;
+
+      const batch = writeBatch(firebaseDb);
+      for (const d of targets) {
+        const data = d.data() as { mediaStoragePath?: string };
+        if (typeof data.mediaStoragePath === "string" && data.mediaStoragePath) {
+          void deleteStorageObjectSafe(data.mediaStoragePath);
+        }
+        batch.delete(d.ref);
+      }
+      await batch.commit();
+      if (targets.length < 350 || snap.size < 350) break;
+    }
+  }
+
+  private async wipeLocalAccountData(
+    uid: string,
+    phone?: string,
+    token?: string
+  ): Promise<void> {
+    setStoredToken(null);
+    setCachedUser(null);
+    setForcedLogoutReason(null);
+    cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
+
+    if (uid) {
+      clearLocalAppLock(uid);
+      clearLocalHiddenLock(uid);
+    }
+
+    try {
+      const filteredAccounts = loadDeviceAccounts().filter(
+        (a) => a.id !== uid && (!phone || a.phone !== phone)
+      );
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(DEVICE_ACCOUNTS_KEY, JSON.stringify(filteredAccounts));
+        if (uid) {
+          localStorage.removeItem(`sur_contacts_cache_v1_${uid}`);
+        }
+        const removableKeys = [
+          "sur_user_reports_v1",
+          "sur_status_views_v1",
+          "sur_voice_transcripts_v1",
+          "sur_custom_wallpaper_meta_v1",
+          "sur_custom_wallpaper_data_v1",
+          "sur_group_photos_v1",
+        ];
+        for (const k of removableKeys) {
+          localStorage.removeItem(k);
+        }
+        const prefixKeys: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (!k) continue;
+          if (
+            k.startsWith("sur_custom_wallpaper_") ||
+            k.startsWith("sur_reaction_")
+          ) {
+            prefixKeys.push(k);
+          }
+        }
+        for (const k of prefixKeys) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // Ignore storage cleanup restrictions
+    }
+
+    localStore.deleteAccount(token || uid, phone);
+    await clearAllPeerCustomWallpapers().catch(() => {});
+    await clearSurCache().catch(() => {});
+  }
+
+  async deleteAccount(
+    token: string,
+    fallbackUser?: Pick<User, "id" | "phone">
+  ): Promise<void> {
+    if (token?.startsWith("local_tok_")) {
+      await this.wipeLocalAccountData(
+        fallbackUser?.id || "",
+        fallbackUser?.phone || "",
+        token
+      );
+      return;
+    }
+
+    const firebaseUser =
+      firebaseAuth.currentUser || (await waitForFirebaseAuthReady());
+    const uid = firebaseUser?.uid || fallbackUser?.id || "";
+    if (!uid) {
+      throw new Error("Authentication required.");
+    }
+
+    const resolvedPhone =
+      (typeof firebaseUser?.phoneNumber === "string" &&
+        firebaseUser.phoneNumber.trim()) ||
+      recoverPhoneFromInternalEmail(firebaseUser?.email) ||
+      fallbackUser?.phone ||
+      getCachedUser()?.phone ||
+      "";
+
+    // 1. Delete user's conversations & messages (or leave & scrub messages in multi-user groups)
+    try {
+      const convSnap = await getDocs(
+        query(
+          collection(firebaseDb, "conversations"),
+          where("participantIds", "array-contains", uid)
+        )
+      );
+      for (const convDoc of convSnap.docs) {
+        const convData = convDoc.data() as {
+          isGroup?: boolean;
+          participantIds?: string[];
+        };
+        const participants = Array.isArray(convData.participantIds)
+          ? convData.participantIds
+          : [];
+        const remaining = participants.filter((id) => id !== uid);
+        const msgsRef = collection(
+          firebaseDb,
+          "conversations",
+          convDoc.id,
+          "messages"
+        );
+
+        if (!convData.isGroup || remaining.length === 0) {
+          await this.deleteCollectionDocsInBatches(msgsRef).catch(() => {});
+          await deleteDoc(convDoc.ref).catch(() => {});
+        } else {
+          await this.deleteCollectionDocsInBatches(
+            msgsRef,
+            (d) => d.senderId === uid
+          ).catch(() => {});
+          await updateDoc(convDoc.ref, {
+            participantIds: remaining,
+            updatedAt: Date.now(),
+          }).catch(() => {});
+          await updateDoc(doc(firebaseDb, "groups", convDoc.id), {
+            memberIds: remaining,
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Continue deleting remaining user resources even if one query fails
+    }
+
+    // Remove membership from any remaining groups
+    try {
+      const grpSnap = await getDocs(
+        query(
+          collection(firebaseDb, "groups"),
+          where("memberIds", "array-contains", uid)
+        )
+      );
+      for (const grpDoc of grpSnap.docs) {
+        const grpData = grpDoc.data() as { memberIds?: string[] };
+        const remaining = (grpData.memberIds || []).filter((id) => id !== uid);
+        if (remaining.length >= 1) {
+          await updateDoc(grpDoc.ref, { memberIds: remaining }).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore group cleanup failure
+    }
+
+    // 2. Delete user's statuses
+    try {
+      const statusSnap = await getDocs(
+        query(collection(firebaseDb, "statuses"), where("userId", "==", uid))
+      );
+      if (!statusSnap.empty) {
+        const batch = writeBatch(firebaseDb);
+        for (const d of statusSnap.docs) {
+          const data = d.data() as { mediaStoragePath?: string };
+          if (typeof data.mediaStoragePath === "string" && data.mediaStoragePath) {
+            void deleteStorageObjectSafe(data.mediaStoragePath);
+          }
+          batch.delete(d.ref);
+        }
+        await batch.commit().catch(() => {});
+      }
+    } catch {
+      // Ignore status query failure
+    }
+
+    // 3. Delete user's WebRTC call logs & ICE candidates
+    try {
+      const [callerSnap, calleeSnap] = await Promise.allSettled([
+        getDocs(query(collection(firebaseDb, "calls"), where("callerId", "==", uid))),
+        getDocs(query(collection(firebaseDb, "calls"), where("calleeId", "==", uid))),
+      ]);
+      const callRefs = new Map<string, ReturnType<typeof doc>>();
+      if (callerSnap.status === "fulfilled") {
+        for (const d of callerSnap.value.docs) callRefs.set(d.id, d.ref);
+      }
+      if (calleeSnap.status === "fulfilled") {
+        for (const d of calleeSnap.value.docs) callRefs.set(d.id, d.ref);
+      }
+      for (const [callId, callRef] of callRefs.entries()) {
+        await this.deleteCollectionDocsInBatches(
+          collection(firebaseDb, "calls", callId, "callerCandidates")
+        ).catch(() => {});
+        await this.deleteCollectionDocsInBatches(
+          collection(firebaseDb, "calls", callId, "calleeCandidates")
+        ).catch(() => {});
+        await deleteDoc(callRef).catch(() => {});
+      }
+    } catch {
+      // Ignore call logs cleanup failure
+    }
+
+    // 4. Delete user subcollections (contacts, blocked, private settings)
+    await Promise.allSettled([
+      this.deleteCollectionDocsInBatches(collection(firebaseDb, "users", uid, "contacts")),
+      this.deleteCollectionDocsInBatches(collection(firebaseDb, "users", uid, "blocked")),
+      this.deleteCollectionDocsInBatches(collection(firebaseDb, "users", uid, "private")),
+    ]);
+
+    // 5. Delete public user profile document (or scrub PII & phone if live rules still forbid delete)
+    const userRef = doc(firebaseDb, "users", uid);
+    try {
+      await deleteDoc(userRef);
+    } catch {
+      await updateDoc(userRef, {
+        name: "Deleted User",
+        phone: "+0000",
+        countryCode: "+1",
+        avatar: "",
+        status: "Account deleted",
+        online: false,
+        lastSeenAt: Date.now(),
+      }).catch(() => {});
+    }
+
+    // 6. Delete Firebase Authentication user so the same phone can re-register fresh
+    if (firebaseUser) {
+      try {
+        await deleteUser(firebaseUser);
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code || "";
+        if (
+          code === "auth/requires-recent-login" &&
+          firebaseUser.email &&
+          resolvedPhone
+        ) {
+          const cred = EmailAuthProvider.credential(
+            firebaseUser.email,
+            phoneToInternalSecret(resolvedPhone)
+          );
+          await reauthenticateWithCredential(firebaseUser, cred);
+          await deleteUser(firebaseUser);
+        } else if (code !== "auth/user-not-found") {
+          throw new Error(
+            formatUserFriendlyWriteError(err, "Failed to delete account.")
+          );
+        }
+      }
+    }
+
+    // 7. Wipe local device state, caches, and sign out cleanly
+    await this.wipeLocalAccountData(uid, resolvedPhone, token);
     await firebaseSignOut(firebaseAuth).catch(() => {});
   }
 
