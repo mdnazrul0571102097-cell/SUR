@@ -1,4 +1,4 @@
-name: Build SUR Android AAB
+name: Build SUR Android AAB & APK
 
 on:
   push:
@@ -9,8 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  build-aab:
-    name: Build Android Release AAB
+  build-android:
+    name: Build Android AAB & APK
     runs-on: ubuntu-latest
 
     steps:
@@ -59,21 +59,29 @@ jobs:
           fi
           npx cap sync android
 
-      - name: Build Release AAB
+      - name: Build Release AAB and APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew bundleRelease --no-daemon
+          ./gradlew bundleRelease assembleDebug --no-daemon
 
-      - name: Package SUR AAB
+      - name: Package SUR AAB and APK
         run: |
-          mkdir -p release-aab
+          mkdir -p release-aab release-apk
           cp android/app/build/outputs/bundle/release/app-release.aab release-aab/SUR-release.aab
-          ls -lh release-aab/SUR-release.aab
+          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/SUR-debug.apk
+          ls -lh release-aab/SUR-release.aab release-apk/SUR-debug.apk
 
       - name: Upload SUR AAB artifact
         uses: actions/upload-artifact@v4
         with:
           name: SUR-Android-AAB
           path: release-aab/SUR-release.aab
+          retention-days: 30
+
+      - name: Upload SUR APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SUR-Android-APK
+          path: release-apk/SUR-debug.apk
           retention-days: 30
