@@ -148,6 +148,8 @@ type ProfileSubPage =
   | "change_number"
   | "settings"
   | "security"
+  | "blocked_users"
+  | "active_devices"
   | "files"
   | "share"
   | "switch_account"
@@ -298,7 +300,7 @@ export function ProfileModal({
   const [loggingOutOthers, setLoggingOutOthers] = useState(false);
 
   useEffect(() => {
-    if (!open || subPage !== "security") return;
+    if (!open || (subPage !== "security" && subPage !== "active_devices")) return;
     let active = true;
     void (async () => {
       await initDeviceSessionIdentity().catch(() => {});
@@ -482,7 +484,16 @@ export function ProfileModal({
   };
 
   useBackHandler(open, onClose, 30);
-  useBackHandler(open && subPage !== "main", () => setSubPage("main"), 40);
+  useBackHandler(
+    open && subPage !== "main",
+    () =>
+      setSubPage(
+        subPage === "blocked_users" || subPage === "active_devices"
+          ? "security"
+          : "main"
+      ),
+    40
+  );
   useBackHandler(open && logoutPopupOpen, () => setLogoutPopupOpen(false), 70);
   useBackHandler(
     open && deleteAccountPopupOpen,
@@ -622,7 +633,7 @@ export function ProfileModal({
         })
         .catch(() => {});
     }
-    if (subPage === "security") {
+    if (subPage === "security" || subPage === "blocked_users") {
       dbService
         .fetchBlockedUsers(token)
         .then(setBlockedUsers)
@@ -647,16 +658,6 @@ export function ProfileModal({
     return () => window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, syncBlocked);
   }, [token]);
 
-  const directContacts = useMemo(
-    () => contacts.filter((c) => !c.isGroup).map((c) => c.user),
-    [contacts]
-  );
-
-  const blockableContacts = useMemo(() => {
-    const blockedIds = new Set(blockedUsers.map((b) => b.id));
-    return directContacts.filter((u) => !blockedIds.has(u.id));
-  }, [directContacts, blockedUsers]);
-
   if (!open) return null;
 
   const sevenMenuItems: Array<{
@@ -678,6 +679,8 @@ export function ProfileModal({
     if (subPage === "change_photo") return t.profilePage.changePhoto;
     if (subPage === "change_name") return t.profilePage.changeName;
     if (subPage === "change_number") return t.profilePage.changeNumber;
+    if (subPage === "blocked_users") return s.blockedUsers;
+    if (subPage === "active_devices") return s.activeDevices;
     const foundMenu = sevenMenuItems.find((m) => m.key === subPage);
     if (foundMenu) return foundMenu.label;
     return t.profilePage.title;
@@ -700,6 +703,8 @@ export function ProfileModal({
       setSubPage("main");
     } else if (subPage === "change_name" || subPage === "change_number") {
       setSubPage("profile_edit");
+    } else if (subPage === "blocked_users" || subPage === "active_devices") {
+      setSubPage("security");
     } else if (subPage !== "main") {
       setSubPage("main");
     } else {
@@ -1402,10 +1407,10 @@ export function ProfileModal({
 
       {/* 1. SETTINGS: App Language, Translation, Notifications & Ringtone, Chats, Storage, Weak Network */}
       {subPage === "settings" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-3 space-y-2.5 pb-safe">
-          <div className="max-w-2xl mx-auto space-y-2.5">
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-2.5 space-y-2 pb-safe">
+          <div className="max-w-2xl mx-auto space-y-2">
             {savedMsg && (
-              <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-2">
+              <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-2 shadow-2xs">
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{savedMsg}</span>
               </div>
@@ -1413,7 +1418,7 @@ export function ProfileModal({
             {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
 
             {/* 1. App Language + My Translation Language + Auto-Translate Incoming */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 space-y-2.5">
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <Globe className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <span>{t.settings.interfaceLanguage}</span>
@@ -1440,17 +1445,17 @@ export function ProfileModal({
                           // Switched locally immediately
                         }
                       }}
-                      className={`min-h-[40px] px-2.5 py-1.5 rounded-xl border text-start flex items-center justify-between gap-1.5 transition-colors ${
+                      className={`h-[44px] px-2.5 rounded-xl border text-start flex items-center justify-between gap-1.5 shadow-2xs transition-colors ${
                         active
                           ? "bg-blue-50/90 border-[#167BE0] text-[#167BE0]"
                           : "bg-slate-50/80 border-slate-200/80 text-slate-800 hover:bg-slate-100"
                       }`}
                     >
-                      <div className="min-w-0">
+                      <div className="min-w-0 leading-tight">
                         <div className="text-xs font-bold truncate">
                           {LANGUAGE_LABELS[code].native}
                         </div>
-                        <div className="text-[10.5px] text-slate-500 truncate">
+                        <div className="text-[10px] text-slate-500 truncate mt-0.5">
                           {LANGUAGE_LABELS[code].english}
                         </div>
                       </div>
@@ -1461,7 +1466,7 @@ export function ProfileModal({
               </div>
 
               {/* My Translation Language + Auto-Translate Incoming Messages */}
-              <div className="border-t border-slate-100 pt-2.5 space-y-2">
+              <div className="border-t border-slate-100 pt-2 space-y-1.5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
                   <Languages className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
                   <span>{s.myTranslationLang}</span>
@@ -1475,7 +1480,7 @@ export function ProfileModal({
                         key={code}
                         type="button"
                         onClick={() => void updatePref({ translationLanguage: code })}
-                        className={`min-h-[34px] px-2 py-1 rounded-xl border text-xs font-semibold truncate transition-colors ${
+                        className={`h-[32px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
                           active
                             ? "bg-[#167BE0] border-[#167BE0] text-white"
                             : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
@@ -1488,7 +1493,7 @@ export function ProfileModal({
                 </div>
 
                 {/* Translation Voice (Male / Female) */}
-                <div className="pt-1 space-y-1.5">
+                <div className="pt-0.5 space-y-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
                     <Volume2 className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
                     <span>{s.translationVoice}</span>
@@ -1502,7 +1507,7 @@ export function ProfileModal({
                           key={gender}
                           type="button"
                           onClick={() => void updatePref({ translationVoiceGender: gender })}
-                          className={`min-h-[34px] px-2.5 py-1 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                          className={`h-[32px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
                             active
                               ? "bg-[#167BE0] border-[#167BE0] text-white"
                               : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
@@ -1516,7 +1521,7 @@ export function ProfileModal({
                   </div>
                 </div>
 
-                <div className="pt-1 flex items-center justify-between gap-3">
+                <div className="pt-0.5 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-slate-800">
                       {s.autoTranslateIncoming}
@@ -1550,14 +1555,14 @@ export function ProfileModal({
             </section>
 
             {/* 2. Notifications (Message Sound & Tone, Vibration, Call Sound & Ringtone) */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 pb-2">
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5">
+              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 pb-1.5">
                 <Bell className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <span>{s.notifications}</span>
               </div>
 
               <div className="divide-y divide-slate-100">
-                <div className="py-2 flex items-center justify-between gap-3">
+                <div className="py-1.5 flex items-center justify-between gap-3">
                   <span className="text-sm text-slate-800 font-medium">{s.messageSound}</span>
                   <button
                     type="button"
@@ -1597,14 +1602,14 @@ export function ProfileModal({
                       ? (prefs.messageTone as MessageToneId)
                       : "sur_note";
                   return (
-                    <div className="w-full py-1.5 flex items-center justify-between gap-2">
+                    <div className="w-full py-1 flex items-center justify-between gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           setToneUploadError("");
                           setMessageTonePickerOpen(true);
                         }}
-                        className="flex-1 min-w-0 min-h-[38px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
+                        className="flex-1 min-w-0 min-h-[34px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
@@ -1635,7 +1640,7 @@ export function ProfileModal({
                           e.stopPropagation();
                           toggleMessageTonePreview(activeMessageTone);
                         }}
-                        className={`min-h-[32px] min-w-[32px] px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold shrink-0 transition-colors ${
+                        className={`h-[30px] w-[30px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                           previewingMessageTone === activeMessageTone
                             ? "bg-[#167BE0] text-white"
                             : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
@@ -1651,7 +1656,7 @@ export function ProfileModal({
                   );
                 })()}
 
-                <div className="py-2 flex items-center justify-between gap-3">
+                <div className="py-1.5 flex items-center justify-between gap-3">
                   <span className="text-sm text-slate-800 font-medium">{s.vibration}</span>
                   <button
                     type="button"
@@ -1675,7 +1680,7 @@ export function ProfileModal({
                   </button>
                 </div>
 
-                <div className="py-2 flex items-center justify-between gap-3">
+                <div className="py-1.5 flex items-center justify-between gap-3">
                   <span className="text-sm text-slate-800 font-medium">{s.callSound}</span>
                   <button
                     type="button"
@@ -1699,14 +1704,14 @@ export function ProfileModal({
                   </button>
                 </div>
 
-                <div className="w-full pt-2 pb-0.5 flex items-center justify-between gap-2">
+                <div className="w-full py-1 flex items-center justify-between gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setToneUploadError("");
                       setRingtonePickerOpen(true);
                     }}
-                    className="flex-1 min-w-0 min-h-[38px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
+                    className="flex-1 min-w-0 min-h-[34px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <Music className="w-4 h-4 text-[#167BE0] shrink-0" />
@@ -1737,7 +1742,7 @@ export function ProfileModal({
                       e.stopPropagation();
                       toggleRingtonePreview(prefs.callRingtone || "sur_chime");
                     }}
-                    className={`min-h-[32px] min-w-[32px] px-2.5 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold shrink-0 transition-colors ${
+                    className={`h-[30px] w-[30px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                       previewingRingtone === (prefs.callRingtone || "sur_chime")
                         ? "bg-[#167BE0] text-white"
                         : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
@@ -1752,7 +1757,7 @@ export function ProfileModal({
                 </div>
 
                 {/* Quiet Hours (Do Not Disturb Switch + Start/End Time) */}
-                <div className="pt-2.5 space-y-2.5">
+                <div className="pt-2 space-y-2">
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-2 min-w-0">
                       <Moon className="w-4 h-4 text-[#167BE0] shrink-0 mt-0.5" />
@@ -1762,7 +1767,7 @@ export function ProfileModal({
                             {s.quietHours}
                           </span>
                           {isQuietHoursActive(prefs) && (
-                            <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                            <span className="px-1.5 py-0.5 leading-none rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
                               {s.quietHoursActiveNow}
                             </span>
                           )}
@@ -1809,7 +1814,7 @@ export function ProfileModal({
                           onChange={(e) =>
                             void updatePref({ quietHoursStart: e.target.value || "22:00" })
                           }
-                          className="w-full h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
+                          className="w-full h-8 px-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
                         />
                       </label>
                       <label className="block space-y-1">
@@ -1823,7 +1828,7 @@ export function ProfileModal({
                           onChange={(e) =>
                             void updatePref({ quietHoursEnd: e.target.value || "07:00" })
                           }
-                          className="w-full h-9 px-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
+                          className="w-full h-8 px-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
                         />
                       </label>
                     </div>
@@ -1833,7 +1838,7 @@ export function ProfileModal({
             </section>
 
             {/* 3. Chats (6 Eye-Comfortable Backgrounds & Live Font Size) */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 space-y-2.5">
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
               <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <MessageSquare className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <span>{s.chats}</span>
@@ -1851,7 +1856,7 @@ export function ProfileModal({
                 }}
               />
 
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 <div className="text-xs font-semibold text-slate-500">{s.chatBackground}</div>
 
                 {(() => {
@@ -1891,19 +1896,19 @@ export function ProfileModal({
                                 key={bg.id}
                                 type="button"
                                 onClick={() => applyGlobalWallpaperFromSettings(bg.id)}
-                                className={`p-1.5 rounded-xl border text-center space-y-1 transition-colors ${
+                                className={`p-1 rounded-xl border text-center space-y-1 shadow-2xs transition-colors ${
                                   active
                                     ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
                                     : "border-slate-200/80 hover:bg-slate-50"
                                 }`}
                               >
                                 <div
-                                  className="w-full h-6 rounded-md border border-slate-200/80 flex items-center justify-center"
+                                  className="w-full h-8 rounded-lg border border-slate-200/80 flex items-center justify-center"
                                   style={{ backgroundColor: bg.color }}
                                 >
                                   {active && <Check className="w-3.5 h-3.5 text-[#167BE0]" />}
                                 </div>
-                                <div className="text-[10.5px] font-medium text-slate-700 truncate">
+                                <div className="text-[10px] font-medium text-slate-700 leading-tight truncate">
                                   {bgLabelMap[bg.id] || bg.id}
                                 </div>
                               </button>
@@ -1925,19 +1930,19 @@ export function ProfileModal({
                                 key={bg.id}
                                 type="button"
                                 onClick={() => applyGlobalWallpaperFromSettings(bg.id)}
-                                className={`p-1.5 rounded-xl border text-center space-y-1 transition-colors ${
+                                className={`p-1 rounded-xl border text-center space-y-1 shadow-2xs transition-colors ${
                                   active
                                     ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
                                     : "border-slate-200/80 hover:bg-slate-50"
                                 }`}
                               >
                                 <div
-                                  className="w-full h-6 rounded-md border border-slate-200/50 flex items-center justify-center"
+                                  className="w-full h-8 rounded-lg border border-slate-200/50 flex items-center justify-center"
                                   style={{ backgroundColor: bg.color }}
                                 >
                                   {active && <Check className="w-3.5 h-3.5 text-white" />}
                                 </div>
-                                <div className="text-[10.5px] font-medium text-slate-700 truncate">
+                                <div className="text-[10px] font-medium text-slate-700 leading-tight truncate">
                                   {bgLabelMap[bg.id] || bg.id}
                                 </div>
                               </button>
@@ -1959,14 +1964,14 @@ export function ProfileModal({
                                 key={bg.id}
                                 type="button"
                                 onClick={() => applyGlobalWallpaperFromSettings(bg.id)}
-                                className={`p-1.5 rounded-xl border text-center space-y-1 transition-colors ${
+                                className={`p-1 rounded-xl border text-center space-y-1 shadow-2xs transition-colors ${
                                   active
                                     ? "border-[#167BE0] ring-2 ring-[#167BE0]/20 bg-blue-50/30"
                                     : "border-slate-200/80 hover:bg-slate-50"
                                 }`}
                               >
                                 <div
-                                  className="w-full h-9 rounded-md border border-slate-200/80 bg-cover bg-center flex items-center justify-center"
+                                  className="w-full h-8 rounded-lg border border-slate-200/80 bg-cover bg-center flex items-center justify-center"
                                   style={{
                                     backgroundColor: bg.color,
                                     backgroundImage: bg.imageUrl ? `url("${bg.imageUrl}")` : undefined,
@@ -1978,7 +1983,7 @@ export function ProfileModal({
                                     </span>
                                   )}
                                 </div>
-                                <div className="text-[10.5px] font-medium text-slate-700 truncate">
+                                <div className="text-[10px] font-medium text-slate-700 leading-tight truncate">
                                   {bgLabelMap[bg.id] || bg.id}
                                 </div>
                               </button>
@@ -2031,7 +2036,7 @@ export function ProfileModal({
                             <button
                               type="button"
                               onClick={() => wallpaperInputRef.current?.click()}
-                              className="min-h-[32px] px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[#167BE0] text-[11px] font-semibold shrink-0 transition-colors"
+                              className="h-[30px] px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[#167BE0] text-[11px] font-semibold shrink-0 transition-colors"
                             >
                               {s.changeWallpaperFromGallery}
                             </button>
@@ -2040,7 +2045,7 @@ export function ProfileModal({
                           <button
                             type="button"
                             onClick={() => wallpaperInputRef.current?.click()}
-                            className="w-full min-h-[38px] px-3 py-1.5 rounded-xl border border-dashed border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-[#167BE0] text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+                            className="w-full h-[34px] px-3 rounded-xl border border-dashed border-blue-300 bg-blue-50/50 hover:bg-blue-50 text-[#167BE0] text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
                           >
                             <ImageIcon className="w-4 h-4 shrink-0" />
                             <span>{s.chooseWallpaperFromGallery}</span>
@@ -2051,7 +2056,7 @@ export function ProfileModal({
                         )}
                       </div>
 
-                      <div className="space-y-2 border-t border-slate-100 pt-2.5">
+                      <div className="space-y-1.5 border-t border-slate-100 pt-2">
                         <div className="text-xs font-semibold text-slate-500">{s.fontSize}</div>
                         <div className="grid grid-cols-3 gap-1.5">
                           {(
@@ -2067,7 +2072,7 @@ export function ProfileModal({
                                 key={fs.id}
                                 type="button"
                                 onClick={() => void updatePref({ chatFontSize: fs.id })}
-                                className={`min-h-[36px] rounded-xl border text-xs font-semibold transition-colors ${
+                                className={`h-[32px] rounded-xl border text-xs font-semibold transition-colors ${
                                   active
                                     ? "bg-[#167BE0] border-[#167BE0] text-white"
                                     : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
@@ -2110,7 +2115,7 @@ export function ProfileModal({
             </section>
 
             {/* 4. Storage (2-Tap Clear Cache + Optional Auto-Clear Cache) */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 space-y-2.5">
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <HardDrive className="w-4 h-4 text-[#167BE0] shrink-0" />
@@ -2154,7 +2159,7 @@ export function ProfileModal({
                       setClearingCache(false);
                     }
                   }}
-                  className={`min-h-[36px] px-3.5 rounded-xl text-xs font-bold shrink-0 disabled:opacity-50 transition-colors ${
+                  className={`h-[32px] px-3 rounded-xl text-xs font-bold shrink-0 disabled:opacity-50 transition-colors ${
                     clearCacheArmed
                       ? "bg-amber-500 hover:bg-amber-600 text-white"
                       : "bg-blue-50 hover:bg-blue-100 active:bg-blue-200/70 text-[#167BE0]"
@@ -2164,7 +2169,7 @@ export function ProfileModal({
                 </button>
               </div>
 
-              <div className="border-t border-slate-100 pt-2.5 flex items-start justify-between gap-3">
+              <div className="border-t border-slate-100 pt-2 flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-slate-800">
                     {s.autoClearCache}
@@ -2195,7 +2200,7 @@ export function ProfileModal({
             </section>
 
             {/* 5. Weak Network Mode & Auto-Download Media */}
-            <section className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-3 space-y-2.5">
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5 min-w-0">
                   <Wifi className="w-4 h-4 text-[#167BE0] shrink-0 mt-0.5" />
@@ -2228,7 +2233,7 @@ export function ProfileModal({
                 </button>
               </div>
 
-              <div className="border-t border-slate-100 pt-2.5 space-y-1.5">
+              <div className="border-t border-slate-100 pt-2 space-y-1.5">
                 <div className="text-xs font-semibold text-slate-500">
                   {s.autoDownloadMedia}
                 </div>
@@ -2246,7 +2251,7 @@ export function ProfileModal({
                         key={opt.id}
                         type="button"
                         onClick={() => void updatePref({ autoDownloadMedia: opt.id })}
-                        className={`min-h-[36px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
+                        className={`h-[32px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
                           active
                             ? "bg-[#167BE0] border-[#167BE0] text-white"
                             : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
@@ -2669,931 +2674,978 @@ export function ProfileModal({
       )}
 
       {/* 2. SECURITY & PRIVACY */}
-      {subPage === "security" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-3.5 space-y-3 pb-safe">
-          <div className="max-w-lg mx-auto space-y-3">
-            {savedMsg && (
-              <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-1.5">
-                <Check className="w-4 h-4" />
-                <span>{savedMsg}</span>
-              </div>
-            )}
-            {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
+      {subPage === "security" && (() => {
+        const now = Date.now();
+        const currentId = getDeviceSessionId();
+        const revoked = new Set(prefs.revokedSessionIds || []);
+        const fallbackCurrent = {
+          ...getCurrentDeviceInfo(),
+          createdAt: user.createdAt,
+          lastActiveAt: now,
+        };
+        const rawList =
+          prefs.activeSessions && prefs.activeSessions.length > 0
+            ? prefs.activeSessions
+            : [fallbackCurrent];
+        const dedupedIds = new Set<string>();
+        for (const item of rawList) {
+          if (!item || !item.id) continue;
+          if (revoked.has(item.id) || item.isRevoked || item.status === "logged_out") {
+            continue;
+          }
+          dedupedIds.add(item.id);
+        }
+        dedupedIds.add(currentId);
+        const totalActiveCount = dedupedIds.size;
 
-            {/* Blocked Users */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-3.5 space-y-2.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                <UserX className="w-4 h-4 text-[#167BE0]" />
-                <span>{s.blockedUsers}</span>
-              </div>
-
-              {blockedUsers.length === 0 ? (
-                <p className="text-xs text-slate-500">{s.noBlockedUsers}</p>
-              ) : (
-                <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl overflow-hidden">
-                  {blockedUsers.map((bu) => (
-                    <div
-                      key={bu.id}
-                      className="p-2.5 flex items-center justify-between gap-2 bg-slate-50/50"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <Avatar name={bu.name} src={bu.avatar} size="sm" />
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-900 truncate">
-                            {bu.name}
-                          </div>
-                          <div className="text-[11px] text-slate-500 tabular-nums ltr-isolate" dir="ltr">
-                            {bu.phone}
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={unblockingId === bu.id}
-                        onClick={async () => {
-                          setError("");
-                          setUnblockingId(bu.id);
-                          try {
-                            const list = await dbService.unblockUser(token, bu.id);
-                            setBlockedUsers(list);
-                          } catch (err: unknown) {
-                            setError(err instanceof Error ? err.message : t.errors.generic);
-                          } finally {
-                            setUnblockingId(null);
-                          }
-                        }}
-                        className="min-h-[34px] px-3 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
-                      >
-                        {s.unblock}
-                      </button>
-                    </div>
-                  ))}
+        return (
+          <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-2.5 space-y-2 pb-safe">
+            <div className="max-w-lg mx-auto space-y-2">
+              {savedMsg && (
+                <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 shadow-2xs">
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>{savedMsg}</span>
                 </div>
               )}
+              {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
 
-              {blockableContacts.length > 0 && (
-                <div className="pt-2 border-t border-slate-100">
-                  <select
-                    defaultValue=""
-                    onChange={async (e) => {
-                      const targetId = e.target.value;
-                      if (!targetId) return;
-                      e.target.value = "";
-                      try {
-                        const list = await dbService.blockUser(token, targetId);
-                        setBlockedUsers(list);
-                      } catch (err: unknown) {
-                        setError(err instanceof Error ? err.message : t.errors.generic);
-                      }
-                    }}
-                    className="w-full h-9.5 px-3 rounded-xl bg-slate-50 border border-slate-200 text-xs font-medium text-slate-700 focus:outline-none"
-                  >
-                    <option value="">+ {s.blockFriend}</option>
-                    {blockableContacts.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name} ({"\u2066"}
-                        {c.phone}
-                        {"\u2069"})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </section>
-
-            {/* Last Seen, Profile Photo, Who Can Call Me & Read Receipts */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-3.5 space-y-3">
-              <div className="space-y-1.5">
-                <div className="text-sm font-bold text-slate-900">{s.lastSeen}</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: "everyone", label: s.everyone },
-                      { id: "contacts", label: s.contactsOnly },
-                      { id: "nobody", label: s.nobody },
-                    ] as Array<{ id: PrivacyAudience; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => void updatePref({ lastSeenVisibility: opt.id })}
-                      className={`min-h-[36px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
-                        prefs.lastSeenVisibility === opt.id
-                          ? "bg-[#167BE0] border-[#167BE0] text-white"
-                          : "bg-slate-50 border-slate-200 text-slate-700"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
-                <div className="text-sm font-bold text-slate-900">{s.profilePhoto}</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: "everyone", label: s.everyone },
-                      { id: "contacts", label: s.contactsOnly },
-                      { id: "nobody", label: s.nobody },
-                    ] as Array<{ id: PrivacyAudience; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => void updatePref({ profilePhotoVisibility: opt.id })}
-                      className={`min-h-[36px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
-                        prefs.profilePhotoVisibility === opt.id
-                          ? "bg-[#167BE0] border-[#167BE0] text-white"
-                          : "bg-slate-50 border-slate-200 text-slate-700"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1.5 border-t border-slate-100 pt-2.5">
-                <div className="text-sm font-bold text-slate-900">{s.whoCanCallMe}</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      { id: "everyone", label: s.everyone },
-                      { id: "contacts", label: s.contactsOnly },
-                      { id: "nobody", label: s.nobody },
-                    ] as Array<{ id: PrivacyAudience; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => void updatePref({ whoCanCallMe: opt.id })}
-                      className={`min-h-[36px] px-2 rounded-xl border text-xs font-semibold transition-colors ${
-                        (prefs.whoCanCallMe || "everyone") === opt.id
-                          ? "bg-[#167BE0] border-[#167BE0] text-white"
-                          : "bg-slate-50 border-slate-200 text-slate-700"
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="border-t border-slate-100 pt-2.5 flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-bold text-slate-900">
-                    {s.readReceipts}
-                  </div>
-                  <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
-                    {s.readReceiptsDesc}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  dir="ltr"
-                  role="switch"
-                  aria-checked={prefs.readReceiptsEnabled !== false}
-                  onClick={() =>
-                    void updatePref({
-                      readReceiptsEnabled: prefs.readReceiptsEnabled === false,
-                    })
-                  }
-                  className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                    prefs.readReceiptsEnabled !== false ? "bg-[#167BE0]" : "bg-slate-300"
-                  }`}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                      prefs.readReceiptsEnabled !== false ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
-                </button>
-              </div>
-            </section>
-
-            {/* App Lock (PIN / 3x3 Pattern) */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Lock className="w-4 h-4 text-[#167BE0] shrink-0" />
+              {/* Blocked Users */}
+              <button
+                type="button"
+                onClick={() => {
+                  setError("");
+                  setSavedMsg("");
+                  setSubPage("blocked_users");
+                }}
+                className="w-full bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors text-start"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <UserX className="w-4 h-4 text-[#167BE0] shrink-0" />
                   <span className="text-sm font-bold text-slate-900 truncate">
-                    {s.appLock}
+                    {s.blockedUsers} ({blockedUsers.length})
                   </span>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                      prefs.appLockEnabled
-                        ? "bg-emerald-50 text-emerald-700"
-                        : "bg-slate-100 text-slate-500"
-                    }`}
-                  >
-                    {prefs.appLockEnabled ? s.onBadge : s.offBadge}
-                  </span>
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+              </button>
+
+              {/* Last Seen, Profile Photo, Who Can Call Me & Read Receipts */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
+                <div className="space-y-1">
+                  <div className="text-[13px] font-bold text-slate-900">{s.lastSeen}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: "everyone", label: s.everyone },
+                        { id: "contacts", label: s.contactsOnly },
+                        { id: "nobody", label: s.nobody },
+                      ] as Array<{ id: PrivacyAudience; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void updatePref({ lastSeenVisibility: opt.id })}
+                        className={`h-[32px] px-1.5 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap truncate transition-colors ${
+                          prefs.lastSeenVisibility === opt.id
+                            ? "bg-[#167BE0] border-[#167BE0] text-white"
+                            : "bg-slate-50 border-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1 border-t border-slate-100 pt-2">
+                  <div className="text-[13px] font-bold text-slate-900">{s.profilePhoto}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: "everyone", label: s.everyone },
+                        { id: "contacts", label: s.contactsOnly },
+                        { id: "nobody", label: s.nobody },
+                      ] as Array<{ id: PrivacyAudience; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void updatePref({ profilePhotoVisibility: opt.id })}
+                        className={`h-[32px] px-1.5 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap truncate transition-colors ${
+                          prefs.profilePhotoVisibility === opt.id
+                            ? "bg-[#167BE0] border-[#167BE0] text-white"
+                            : "bg-slate-50 border-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1 border-t border-slate-100 pt-2">
+                  <div className="text-[13px] font-bold text-slate-900">{s.whoCanCallMe}</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        { id: "everyone", label: s.everyone },
+                        { id: "contacts", label: s.contactsOnly },
+                        { id: "nobody", label: s.nobody },
+                      ] as Array<{ id: PrivacyAudience; label: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => void updatePref({ whoCanCallMe: opt.id })}
+                        className={`h-[32px] px-1.5 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap truncate transition-colors ${
+                          (prefs.whoCanCallMe || "everyone") === opt.id
+                            ? "bg-[#167BE0] border-[#167BE0] text-white"
+                            : "bg-slate-50 border-slate-200 text-slate-700"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-100 pt-2 flex items-start justify-between gap-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-bold text-slate-900">
+                      {s.readReceipts}
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                      {s.readReceiptsDesc}
+                    </p>
+                  </div>
                   <button
                     type="button"
                     dir="ltr"
                     role="switch"
-                    aria-checked={Boolean(prefs.appLockEnabled)}
-                    onClick={() => {
-                      setAppLockError("");
-                      if (prefs.appLockEnabled) {
-                        clearLocalAppLock(user.id);
-                        setAppLockSetupOpen(false);
-                        void updatePref({ appLockEnabled: false });
-                      } else {
-                        setAppLockMethodDraft(prefs.appLockMethod || "pin");
-                        setAppLockPinDraft("");
-                        setAppLockPatternDraft([]);
-                        setAppLockSetupOpen(true);
-                      }
-                    }}
+                    aria-checked={prefs.readReceiptsEnabled !== false}
+                    onClick={() =>
+                      void updatePref({
+                        readReceiptsEnabled: prefs.readReceiptsEnabled === false,
+                      })
+                    }
                     className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.appLockEnabled ? "bg-[#167BE0]" : "bg-slate-300"
+                      prefs.readReceiptsEnabled !== false ? "bg-[#167BE0]" : "bg-slate-300"
                     }`}
                   >
                     <span
                       className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                        prefs.appLockEnabled ? "translate-x-5" : "translate-x-0"
+                        prefs.readReceiptsEnabled !== false ? "translate-x-5" : "translate-x-0"
                       }`}
                     />
                   </button>
                 </div>
-              </div>
-              <p className="text-xs text-slate-500 leading-snug">{s.appLockDesc}</p>
+              </section>
 
-              {(appLockSetupOpen || prefs.appLockEnabled) && (
-                <div className="pt-2 border-t border-slate-100 space-y-2.5">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(["pin", "pattern"] as AppLockMethod[]).map((methodOpt) => {
-                      const active = appLockMethodDraft === methodOpt;
-                      return (
-                        <button
-                          key={methodOpt}
-                          type="button"
-                          onClick={() => {
-                            setAppLockError("");
-                            setAppLockMethodDraft(methodOpt);
-                            setAppLockSetupOpen(true);
-                          }}
-                          className={`min-h-[34px] px-2.5 rounded-xl border text-xs font-semibold transition-colors ${
-                            active
-                              ? "bg-[#167BE0] border-[#167BE0] text-white"
-                              : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
-                          }`}
-                        >
-                          {methodOpt === "pin" ? s.lockMethodPin : s.lockMethodPattern}
-                        </button>
-                      );
-                    })}
+              {/* App Lock (PIN / 3x3 Pattern) */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Lock className="w-4 h-4 text-[#167BE0] shrink-0" />
+                    <span className="text-[13px] font-bold text-slate-900 truncate">
+                      {s.appLock}
+                    </span>
                   </div>
-
-                  {appLockMethodDraft === "pin" ? (
-                    <div className="flex gap-2">
-                      <input
-                        type="password"
-                        dir="ltr"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={appLockPinDraft}
-                        onChange={(e) => {
-                          setAppLockError("");
-                          setAppLockPinDraft(e.target.value.replace(/\D/g, "").slice(0, 6));
-                        }}
-                        placeholder={s.setPinPlaceholder}
-                        className="flex-1 min-w-0 h-9.5 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
-                      />
-                      <button
-                        type="button"
-                        disabled={!isValidAppLockPin(appLockPinDraft) || savingAppLock}
-                        onClick={async () => {
-                          if (!isValidAppLockPin(appLockPinDraft)) return;
-                          setSavingAppLock(true);
-                          setAppLockError("");
-                          try {
-                            const digest = await hashAppLockSecret(
-                              user.id,
-                              appLockPinDraft.trim()
-                            );
-                            saveLocalAppLock(user.id, {
-                              enabled: true,
-                              method: "pin",
-                              digest,
-                            });
-                            await updatePref({
-                              appLockEnabled: true,
-                              appLockMethod: "pin",
-                              appLockDigest: digest,
-                            });
-                            setAppLockPinDraft("");
-                            setAppLockSetupOpen(false);
-                          } finally {
-                            setSavingAppLock(false);
-                          }
-                        }}
-                        className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold shrink-0 transition-colors ${
-                          isValidAppLockPin(appLockPinDraft)
-                            ? "bg-[#167BE0] hover:bg-[#1268C4] text-white"
-                            : "bg-slate-200 text-slate-400 cursor-not-allowed"
-                        }`}
-                      >
-                        {s.saveAppLockPin}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <PatternLockGrid
-                        compact
-                        nodes={appLockPatternDraft}
-                        onNodesChange={(nodes) => {
-                          setAppLockError("");
-                          setAppLockPatternDraft(nodes);
-                        }}
-                      />
-                      <p className="text-[11px] text-slate-500 text-center">
-                        {s.drawPatternPrompt}
-                      </p>
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAppLockError("");
-                            setAppLockPatternDraft([]);
-                          }}
-                          className="min-h-[36px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
-                        >
-                          {s.clearPattern}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!isValidPattern(appLockPatternDraft) || savingAppLock}
-                          onClick={async () => {
-                            if (!isValidPattern(appLockPatternDraft)) {
-                              setAppLockError(s.patternTooShort);
-                              return;
-                            }
-                            setSavingAppLock(true);
-                            setAppLockError("");
-                            try {
-                              const seq = normalizePatternSequence(appLockPatternDraft);
-                              const digest = await hashAppLockSecret(user.id, seq);
-                              saveLocalAppLock(user.id, {
-                                enabled: true,
-                                method: "pattern",
-                                digest,
-                              });
-                              await updatePref({
-                                appLockEnabled: true,
-                                appLockMethod: "pattern",
-                                appLockDigest: digest,
-                              });
-                              setAppLockPatternDraft([]);
-                              setAppLockSetupOpen(false);
-                            } finally {
-                              setSavingAppLock(false);
-                            }
-                          }}
-                          className={`min-h-[36px] rounded-xl text-xs font-semibold transition-colors ${
-                            isValidPattern(appLockPatternDraft)
-                              ? "bg-[#167BE0] hover:bg-[#1268C4] text-white"
-                              : "bg-slate-200 text-slate-400 cursor-not-allowed"
-                          }`}
-                        >
-                          {s.savePattern}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {appLockError && (
-                    <p className="text-xs text-rose-600">{appLockError}</p>
-                  )}
-                </div>
-              )}
-            </section>
-
-            {/* Two-Step Verification (Highlighted Save + Verified Change/Off) */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <KeyRound className="w-4 h-4 text-[#167BE0]" />
-                  <span>{s.twoStep}</span>
-                </div>
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                    prefs.twoStepEnabled
-                      ? "bg-emerald-50 text-emerald-700"
-                      : "bg-slate-100 text-slate-500"
-                  }`}
-                >
-                  {prefs.twoStepEnabled ? s.onBadge : s.offBadge}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">{s.twoStepDesc}</p>
-
-              {!prefs.twoStepEnabled ? (
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    setError("");
-                    try {
-                      const updated = await authService.updateSecurityPin(
-                        token,
-                        true,
-                        pinDraft.trim()
-                      );
-                      onUserUpdated(updated);
-                      setPinDraft("");
-                      setSavedMsg(t.settings.savedSuccess);
-                      setTimeout(() => setSavedMsg(""), 1600);
-                    } catch (err: unknown) {
-                      setError(err instanceof Error ? err.message : t.errors.generic);
-                    }
-                  }}
-                  className="space-y-2"
-                >
-                  <div className="flex gap-2">
-                    <input
-                      ref={pinInputRef}
-                      type="password"
-                      dir="ltr"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={pinDraft}
-                      onChange={(e) =>
-                        setPinDraft(e.target.value.replace(/\D/g, "").slice(0, 6))
-                      }
-                      placeholder={s.enterPin}
-                      className="flex-1 min-w-0 h-9.5 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={pinDraft.length < 4}
-                      className={`min-h-[38px] px-3.5 rounded-xl text-xs font-semibold shrink-0 transition-all ${
-                        pinDraft.length >= 4
-                          ? "bg-[#167BE0] hover:bg-[#1268C4] text-white shadow-sm ring-2 ring-[#167BE0]/20"
-                          : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none ${
+                        prefs.appLockEnabled
+                          ? "bg-emerald-50 text-emerald-700"
+                          : "bg-slate-100 text-slate-500"
                       }`}
                     >
-                      {s.savePin}
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] px-0.5">
-                    <span
-                      className={
-                        pinDraft.length >= 4
-                          ? "text-emerald-600 font-semibold"
-                          : "text-slate-400"
-                      }
-                    >
-                      {pinDraft.length >= 4 ? s.pinDigitsReady : s.pinDigitsHint}
+                      {prefs.appLockEnabled ? s.onBadge : s.offBadge}
                     </span>
-                    <span dir="ltr" className="tabular-nums text-slate-400 ltr-isolate">
-                      {pinDraft.length}/6
-                    </span>
-                  </div>
-                </form>
-              ) : (
-                <div className="space-y-2.5 pt-0.5">
-                  <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      dir="ltr"
+                      role="switch"
+                      aria-checked={Boolean(prefs.appLockEnabled)}
                       onClick={() => {
-                        setError("");
-                        setCurrentTwoStepPinDraft("");
-                        setNewTwoStepPinDraft("");
-                        setTwoStepActionMode((prev) =>
-                          prev === "change" ? null : "change"
-                        );
-                      }}
-                      className="min-h-[34px] px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-xs font-semibold inline-flex items-center gap-1.5"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>{s.changePin}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setError("");
-                        setCurrentTwoStepPinDraft("");
-                        setNewTwoStepPinDraft("");
-                        setTwoStepActionMode((prev) =>
-                          prev === "turnoff" ? null : "turnoff"
-                        );
-                      }}
-                      className="min-h-[34px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-semibold"
-                    >
-                      {s.turnOff}
-                    </button>
-                  </div>
-
-                  {twoStepActionMode && (
-                    <form
-                      onSubmit={async (e) => {
-                        e.preventDefault();
-                        setError("");
-                        try {
-                          if (twoStepActionMode === "change") {
-                            const updated = await authService.updateSecurityPin(
-                              token,
-                              true,
-                              newTwoStepPinDraft.trim(),
-                              currentTwoStepPinDraft.trim()
-                            );
-                            onUserUpdated(updated);
-                          } else {
-                            const updated = await authService.updateSecurityPin(
-                              token,
-                              false,
-                              undefined,
-                              currentTwoStepPinDraft.trim()
-                            );
-                            onUserUpdated(updated);
-                          }
-                          setTwoStepActionMode(null);
-                          setCurrentTwoStepPinDraft("");
-                          setNewTwoStepPinDraft("");
-                          setSavedMsg(t.settings.savedSuccess);
-                          setTimeout(() => setSavedMsg(""), 1600);
-                        } catch (err: unknown) {
-                          setError(
-                            err instanceof Error ? err.message : t.errors.generic
-                          );
+                        setAppLockError("");
+                        if (prefs.appLockEnabled) {
+                          clearLocalAppLock(user.id);
+                          setAppLockSetupOpen(false);
+                          void updatePref({ appLockEnabled: false });
+                        } else {
+                          setAppLockMethodDraft(prefs.appLockMethod || "pin");
+                          setAppLockPinDraft("");
+                          setAppLockPatternDraft([]);
+                          setAppLockSetupOpen(true);
                         }
                       }}
-                      className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2"
+                      className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                        prefs.appLockEnabled ? "bg-[#167BE0]" : "bg-slate-300"
+                      }`}
                     >
-                      <p className="text-[11px] text-slate-600 font-medium">
-                        {s.verifyPinFirst}
-                      </p>
-                      <input
-                        type="password"
-                        dir="ltr"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={currentTwoStepPinDraft}
-                        onChange={(e) =>
-                          setCurrentTwoStepPinDraft(
-                            e.target.value.replace(/\D/g, "").slice(0, 6)
-                          )
-                        }
-                        placeholder={s.currentPinPlaceholder}
-                        className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs tabular-nums ltr-isolate focus:outline-none focus:border-[#167BE0]"
+                      <span
+                        className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                          prefs.appLockEnabled ? "translate-x-5" : "translate-x-0"
+                        }`}
                       />
-                      {twoStepActionMode === "change" && (
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug">{s.appLockDesc}</p>
+
+                {(appLockSetupOpen || prefs.appLockEnabled) && (
+                  <div className="pt-2 border-t border-slate-100 space-y-2">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(["pin", "pattern"] as AppLockMethod[]).map((methodOpt) => {
+                        const active = appLockMethodDraft === methodOpt;
+                        return (
+                          <button
+                            key={methodOpt}
+                            type="button"
+                            onClick={() => {
+                              setAppLockError("");
+                              setAppLockMethodDraft(methodOpt);
+                              setAppLockSetupOpen(true);
+                            }}
+                            className={`h-[32px] px-2.5 rounded-xl border text-xs font-semibold transition-colors ${
+                              active
+                                ? "bg-[#167BE0] border-[#167BE0] text-white"
+                                : "bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            {methodOpt === "pin" ? s.lockMethodPin : s.lockMethodPattern}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {appLockMethodDraft === "pin" ? (
+                      <div className="flex items-center gap-2">
                         <input
                           type="password"
                           dir="ltr"
                           inputMode="numeric"
                           maxLength={6}
-                          value={newTwoStepPinDraft}
-                          onChange={(e) =>
-                            setNewTwoStepPinDraft(
-                              e.target.value.replace(/\D/g, "").slice(0, 6)
-                            )
-                          }
-                          placeholder={s.newPinPlaceholder}
-                          className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs tabular-nums ltr-isolate focus:outline-none focus:border-[#167BE0]"
-                        />
-                      )}
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTwoStepActionMode(null);
-                            setCurrentTwoStepPinDraft("");
-                            setNewTwoStepPinDraft("");
+                          value={appLockPinDraft}
+                          onChange={(e) => {
+                            setAppLockError("");
+                            setAppLockPinDraft(e.target.value.replace(/\D/g, "").slice(0, 6));
                           }}
-                          className="min-h-[32px] px-3 rounded-lg bg-slate-200 text-slate-700 text-xs font-semibold"
-                        >
-                          {s.no}
-                        </button>
-                        <button
-                          type="submit"
-                          disabled={
-                            currentTwoStepPinDraft.length < 4 ||
-                            (twoStepActionMode === "change" &&
-                              newTwoStepPinDraft.length < 4)
-                          }
-                          className={`min-h-[32px] px-3 rounded-lg text-xs font-semibold ${
-                            twoStepActionMode === "turnoff"
-                              ? "bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-45"
-                              : "bg-[#167BE0] hover:bg-[#1268C4] text-white disabled:opacity-45"
-                          }`}
-                        >
-                          {twoStepActionMode === "turnoff" ? s.turnOff : s.savePin}
-                        </button>
-                      </div>
-                    </form>
-                  )}
-                </div>
-              )}
-            </section>
-
-            {/* Active Devices / Logged-in Sessions */}
-            <section className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3.5 shadow-xs">
-              {(() => {
-                const now = Date.now();
-                const currentId = getDeviceSessionId();
-                const revoked = new Set(prefs.revokedSessionIds || []);
-                const fallbackCurrent = {
-                  ...getCurrentDeviceInfo(),
-                  createdAt: user.createdAt,
-                  lastActiveAt: now,
-                };
-                const rawList =
-                  prefs.activeSessions && prefs.activeSessions.length > 0
-                    ? prefs.activeSessions
-                    : [fallbackCurrent];
-
-                // Deduplicate by ID and exclude revoked / logged-out sessions
-                const dedupedMap = new Map<string, (typeof rawList)[number]>();
-                for (const item of rawList) {
-                  if (!item || !item.id) continue;
-                  if (revoked.has(item.id) || item.isRevoked || item.status === "logged_out") {
-                    continue;
-                  }
-                  const prev = dedupedMap.get(item.id);
-                  if (!prev || (item.lastActiveAt || 0) >= (prev.lastActiveAt || 0)) {
-                    dedupedMap.set(item.id, item);
-                  }
-                }
-                if (!dedupedMap.has(currentId)) {
-                  dedupedMap.set(currentId, fallbackCurrent);
-                }
-
-                const currentSession = dedupedMap.get(currentId) || fallbackCurrent;
-                const otherSessions = Array.from(dedupedMap.values())
-                  .filter((sess) => sess.id !== currentId)
-                  .sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0));
-
-                const allActive = [currentSession, ...otherSessions];
-                const totalActiveCount = allActive.length;
-                const onlineCount = allActive.filter((sess) =>
-                  isSessionOnline(sess, sess.id === currentId, now)
-                ).length;
-
-                const renderDeviceCard = (
-                  sess: (typeof allActive)[number],
-                  isThisDevice: boolean
-                ) => {
-                  const isOnline = isSessionOnline(sess, isThisDevice, now);
-                  const primaryModel =
-                    (sess.deviceModel && sess.deviceModel.trim()) ||
-                    (sess.deviceLabel ? sess.deviceLabel.split("·")[0].trim() : "") ||
-                    sess.platform ||
-                    "SUR Device";
-                  const isDesktop = /Windows|macOS|Mac|Linux/i.test(
-                    `${primaryModel} ${sess.platform} ${sess.osVersion || ""}`
-                  );
-                  const DevIcon = isDesktop ? Laptop : Smartphone;
-                  const clientTypeLabel =
-                    sess.clientType === "app" || /SUR App/i.test(sess.browser || "")
-                      ? s.deviceAppClient
-                      : sess.browser || s.deviceBrowserClient;
-                  const metaLine = [
-                    [clientTypeLabel, sess.appVersion].filter(Boolean).join(" "),
-                    sess.osVersion || sess.platform,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-
-                  return (
-                    <div
-                      key={sess.id}
-                      className={`p-3 rounded-xl border transition-colors ${
-                        isThisDevice
-                          ? "bg-blue-50/55 border-blue-200/80"
-                          : "bg-slate-50/60 border-slate-200/70"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-start gap-3 min-w-0 flex-1">
-                          <div className="relative shrink-0 mt-0.5">
-                            <div
-                              className={`w-10 h-10 rounded-xl flex items-center justify-center ${
-                                isThisDevice
-                                  ? "bg-[#167BE0] text-white shadow-xs"
-                                  : "bg-white text-[#167BE0] border border-blue-100"
-                              }`}
-                            >
-                              <DevIcon className="w-5 h-5" />
-                            </div>
-                            <span
-                              className={`absolute -bottom-0.5 -end-0.5 w-3 h-3 rounded-full border-2 border-white ${
-                                isOnline ? "bg-emerald-500" : "bg-slate-300"
-                              }`}
-                            />
-                          </div>
-
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-[13.5px] font-bold text-slate-900 truncate">
-                                {primaryModel}
-                              </span>
-                              {isThisDevice && (
-                                <span className="px-2 py-0.5 rounded-md bg-[#167BE0] text-white text-[10px] font-bold tracking-wide">
-                                  {s.thisDevice}
-                                </span>
-                              )}
-                            </div>
-
-                            {metaLine && (
-                              <div className="text-[11.5px] font-medium text-slate-600 truncate">
-                                {metaLine}
-                              </div>
-                            )}
-
-                            <div className="flex items-center gap-1.5 text-[11px]">
-                              <span
-                                className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
-                                  isOnline ? "bg-emerald-500" : "bg-slate-400"
-                                }`}
-                              />
-                              <span
-                                className={
-                                  isOnline
-                                    ? "font-semibold text-emerald-700"
-                                    : "text-slate-500"
-                                }
-                              >
-                                {isThisDevice
-                                  ? s.deviceOnlineStatus
-                                  : isOnline
-                                    ? s.deviceOnlineStatus
-                                    : new Date(sess.lastActiveAt).toLocaleString(locale, {
-                                        month: "short",
-                                        day: "numeric",
-                                        hour: "2-digit",
-                                        minute: "2-digit",
-                                      })}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {!isThisDevice && (
-                          <button
-                            type="button"
-                            disabled={sessionBusyId === sess.id || loggingOutOthers}
-                            onClick={async () => {
-                              setError("");
-                              setSessionBusyId(sess.id);
-                              try {
-                                const updated = await authService.terminateSession(
-                                  token,
-                                  sess.id
-                                );
-                                onUserUpdated(updated);
-                                setSavedMsg(s.deviceLoggedOutToast);
-                                setTimeout(() => setSavedMsg(""), 1800);
-                              } catch (err: unknown) {
-                                setError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : t.errors.generic
-                                );
-                              } finally {
-                                setSessionBusyId(null);
-                              }
-                            }}
-                            className="min-h-[34px] px-3 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-600 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors disabled:opacity-50"
-                          >
-                            <LogOut className="w-3.5 h-3.5" />
-                            <span>
-                              {sessionBusyId === sess.id ? "..." : s.logoutDevice}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                };
-
-                return (
-                  <>
-                    {/* Header + Live Active / Online Status Count */}
-                    <div className="flex items-start justify-between gap-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                          <Smartphone className="w-4 h-4 text-[#167BE0] shrink-0" />
-                          <span>{s.activeDevices}</span>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-0.5">{s.activeDevicesDesc}</p>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="px-2 py-1 rounded-lg bg-blue-50 border border-blue-100 text-[#167BE0] text-[11px] font-bold tabular-nums">
-                          {totalActiveCount} {s.activeCountLabel}
-                        </span>
-                        <span className="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-100 text-emerald-700 text-[11px] font-bold tabular-nums inline-flex items-center gap-1">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                          {onlineCount} {s.onlineCountLabel}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Current Device Card (No Log out button to prevent accidental self-logout) */}
-                    {renderDeviceCard(currentSession, true)}
-
-                    {/* Other Active Devices */}
-                    {otherSessions.length > 0 ? (
-                      <div className="space-y-2 pt-1">
-                        <div className="flex items-center justify-between px-0.5">
-                          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
-                            {s.otherDevicesHeading} ({otherSessions.length})
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {otherSessions.map((sess) => renderDeviceCard(sess, false))}
-                        </div>
+                          placeholder={s.setPinPlaceholder}
+                          className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
+                        />
                         <button
                           type="button"
-                          disabled={loggingOutOthers || Boolean(sessionBusyId)}
+                          disabled={!isValidAppLockPin(appLockPinDraft) || savingAppLock}
                           onClick={async () => {
-                            setError("");
-                            setLoggingOutOthers(true);
+                            if (!isValidAppLockPin(appLockPinDraft)) return;
+                            setSavingAppLock(true);
+                            setAppLockError("");
                             try {
-                              const updated = await authService.terminateOtherSessions(
-                                token
+                              const digest = await hashAppLockSecret(
+                                user.id,
+                                appLockPinDraft.trim()
                               );
-                              onUserUpdated(updated);
-                              setSavedMsg(s.allOtherDevicesLoggedOut);
-                              setTimeout(() => setSavedMsg(""), 1800);
-                            } catch (err: unknown) {
-                              setError(
-                                err instanceof Error ? err.message : t.errors.generic
-                              );
+                              saveLocalAppLock(user.id, {
+                                enabled: true,
+                                method: "pin",
+                                digest,
+                              });
+                              await updatePref({
+                                appLockEnabled: true,
+                                appLockMethod: "pin",
+                                appLockDigest: digest,
+                              });
+                              setAppLockPinDraft("");
+                              setAppLockSetupOpen(false);
                             } finally {
-                              setLoggingOutOthers(false);
+                              setSavingAppLock(false);
                             }
                           }}
-                          className="w-full min-h-[40px] rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200/80 text-rose-600 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                          className={`h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center shrink-0 transition-colors ${
+                            isValidAppLockPin(appLockPinDraft)
+                              ? "bg-[#167BE0] hover:bg-[#1268C4] text-white"
+                              : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                          }`}
                         >
-                          <LogOut className="w-3.5 h-3.5" />
-                          <span>
-                            {loggingOutOthers ? "..." : s.logoutAllOtherDevices}
-                          </span>
+                          {s.saveAppLockPin}
                         </button>
                       </div>
                     ) : (
-                      <div className="px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600 leading-relaxed">
-                        {t.singleDevicePolicyNote}
+                      <div className="space-y-2">
+                        <PatternLockGrid
+                          compact
+                          nodes={appLockPatternDraft}
+                          onNodesChange={(nodes) => {
+                            setAppLockError("");
+                            setAppLockPatternDraft(nodes);
+                          }}
+                        />
+                        <p className="text-[11px] text-slate-500 text-center">
+                          {s.drawPatternPrompt}
+                        </p>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAppLockError("");
+                              setAppLockPatternDraft([]);
+                            }}
+                            className="h-[32px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold"
+                          >
+                            {s.clearPattern}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isValidPattern(appLockPatternDraft) || savingAppLock}
+                            onClick={async () => {
+                              if (!isValidPattern(appLockPatternDraft)) {
+                                setAppLockError(s.patternTooShort);
+                                return;
+                              }
+                              setSavingAppLock(true);
+                              setAppLockError("");
+                              try {
+                                const seq = normalizePatternSequence(appLockPatternDraft);
+                                const digest = await hashAppLockSecret(user.id, seq);
+                                saveLocalAppLock(user.id, {
+                                  enabled: true,
+                                  method: "pattern",
+                                  digest,
+                                });
+                                await updatePref({
+                                  appLockEnabled: true,
+                                  appLockMethod: "pattern",
+                                  appLockDigest: digest,
+                                });
+                                setAppLockPatternDraft([]);
+                                setAppLockSetupOpen(false);
+                              } finally {
+                                setSavingAppLock(false);
+                              }
+                            }}
+                            className={`h-[32px] rounded-xl text-xs font-semibold transition-colors ${
+                              isValidPattern(appLockPatternDraft)
+                                ? "bg-[#167BE0] hover:bg-[#1268C4] text-white"
+                                : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                            }`}
+                          >
+                            {s.savePattern}
+                          </button>
+                        </div>
                       </div>
                     )}
-                  </>
-                );
-              })()}
-            </section>
 
-            {/* End-to-End Encryption */}
-            <section className="bg-blue-50/70 rounded-2xl border border-blue-100 p-3.5 flex items-start gap-3">
-              <Lock className="w-5 h-5 text-[#167BE0] shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="text-sm font-bold text-slate-900">{s.encryptionTitle}</div>
-                <p className="text-xs text-slate-700 leading-relaxed">{s.encryptionDesc}</p>
-              </div>
-            </section>
+                    {appLockError && (
+                      <p className="text-xs text-rose-600">{appLockError}</p>
+                    )}
+                  </div>
+                )}
+              </section>
 
-            {/* Privacy Policy & Delete Account */}
-            <section className="bg-white rounded-2xl border border-slate-200/70 overflow-hidden divide-y divide-slate-100">
-              <a
-                href="https://sites.google.com/view/sur-app-privacy/home"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <FileText className="w-4 h-4 text-[#167BE0] shrink-0" />
-                  <span className="text-sm font-bold text-slate-900 truncate">
-                    {s.privacyPolicy}
+              {/* Two-Step Verification (Highlighted Save + Verified Change/Off) */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-[13px] font-bold text-slate-900 min-w-0">
+                    <KeyRound className="w-4 h-4 text-[#167BE0] shrink-0" />
+                    <span className="truncate">{s.twoStep}</span>
+                  </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold leading-none shrink-0 ${
+                      prefs.twoStepEnabled
+                        ? "bg-emerald-50 text-emerald-700"
+                        : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    {prefs.twoStepEnabled ? s.onBadge : s.offBadge}
                   </span>
                 </div>
-                <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
-              </a>
+                <p className="text-[11px] text-slate-500 leading-snug">{s.twoStepDesc}</p>
 
+                {!prefs.twoStepEnabled ? (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setError("");
+                      try {
+                        const updated = await authService.updateSecurityPin(
+                          token,
+                          true,
+                          pinDraft.trim()
+                        );
+                        onUserUpdated(updated);
+                        setPinDraft("");
+                        setSavedMsg(t.settings.savedSuccess);
+                        setTimeout(() => setSavedMsg(""), 1600);
+                      } catch (err: unknown) {
+                        setError(err instanceof Error ? err.message : t.errors.generic);
+                      }
+                    }}
+                    className="space-y-1.5"
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={pinInputRef}
+                        type="password"
+                        dir="ltr"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={pinDraft}
+                        onChange={(e) =>
+                          setPinDraft(e.target.value.replace(/\D/g, "").slice(0, 6))
+                        }
+                        placeholder={s.enterPin}
+                        className="flex-1 min-w-0 h-9 px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
+                      />
+                      <button
+                        type="submit"
+                        disabled={pinDraft.length < 4}
+                        className={`h-9 px-3 rounded-xl text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center shrink-0 transition-all ${
+                          pinDraft.length >= 4
+                            ? "bg-[#167BE0] hover:bg-[#1268C4] text-white shadow-sm ring-2 ring-[#167BE0]/20"
+                            : "bg-slate-200 text-slate-400 cursor-not-allowed"
+                        }`}
+                      >
+                        {s.savePin}
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] px-0.5">
+                      <span
+                        className={
+                          pinDraft.length >= 4
+                            ? "text-emerald-600 font-semibold"
+                            : "text-slate-400"
+                        }
+                      >
+                        {pinDraft.length >= 4 ? s.pinDigitsReady : s.pinDigitsHint}
+                      </span>
+                      <span dir="ltr" className="tabular-nums text-slate-400 ltr-isolate">
+                        {pinDraft.length}/6
+                      </span>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="space-y-2 pt-0.5">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError("");
+                          setCurrentTwoStepPinDraft("");
+                          setNewTwoStepPinDraft("");
+                          setTwoStepActionMode((prev) =>
+                            prev === "change" ? null : "change"
+                          );
+                        }}
+                        className="h-[32px] px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#167BE0] text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>{s.changePin}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError("");
+                          setCurrentTwoStepPinDraft("");
+                          setNewTwoStepPinDraft("");
+                          setTwoStepActionMode((prev) =>
+                            prev === "turnoff" ? null : "turnoff"
+                          );
+                        }}
+                        className="h-[32px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-xs font-semibold"
+                      >
+                        {s.turnOff}
+                      </button>
+                    </div>
+
+                    {twoStepActionMode && (
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          setError("");
+                          try {
+                            if (twoStepActionMode === "change") {
+                              const updated = await authService.updateSecurityPin(
+                                token,
+                                true,
+                                newTwoStepPinDraft.trim(),
+                                currentTwoStepPinDraft.trim()
+                              );
+                              onUserUpdated(updated);
+                            } else {
+                              const updated = await authService.updateSecurityPin(
+                                token,
+                                false,
+                                undefined,
+                                currentTwoStepPinDraft.trim()
+                              );
+                              onUserUpdated(updated);
+                            }
+                            setTwoStepActionMode(null);
+                            setCurrentTwoStepPinDraft("");
+                            setNewTwoStepPinDraft("");
+                            setSavedMsg(t.settings.savedSuccess);
+                            setTimeout(() => setSavedMsg(""), 1600);
+                          } catch (err: unknown) {
+                            setError(
+                              err instanceof Error ? err.message : t.errors.generic
+                            );
+                          }
+                        }}
+                        className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2"
+                      >
+                        <p className="text-[11px] text-slate-600 font-medium">
+                          {s.verifyPinFirst}
+                        </p>
+                        <input
+                          type="password"
+                          dir="ltr"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={currentTwoStepPinDraft}
+                          onChange={(e) =>
+                            setCurrentTwoStepPinDraft(
+                              e.target.value.replace(/\D/g, "").slice(0, 6)
+                            )
+                          }
+                          placeholder={s.currentPinPlaceholder}
+                          className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs tabular-nums ltr-isolate focus:outline-none focus:border-[#167BE0]"
+                        />
+                        {twoStepActionMode === "change" && (
+                          <input
+                            type="password"
+                            dir="ltr"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={newTwoStepPinDraft}
+                            onChange={(e) =>
+                              setNewTwoStepPinDraft(
+                                e.target.value.replace(/\D/g, "").slice(0, 6)
+                              )
+                            }
+                            placeholder={s.newPinPlaceholder}
+                            className="w-full h-9 px-3 rounded-xl bg-white border border-slate-200 text-xs tabular-nums ltr-isolate focus:outline-none focus:border-[#167BE0]"
+                          />
+                        )}
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTwoStepActionMode(null);
+                              setCurrentTwoStepPinDraft("");
+                              setNewTwoStepPinDraft("");
+                            }}
+                            className="h-[30px] px-3 rounded-lg bg-slate-200 text-slate-700 text-xs font-semibold"
+                          >
+                            {s.no}
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={
+                              currentTwoStepPinDraft.length < 4 ||
+                              (twoStepActionMode === "change" &&
+                                newTwoStepPinDraft.length < 4)
+                            }
+                            className={`h-[30px] px-3 rounded-lg text-xs font-semibold ${
+                              twoStepActionMode === "turnoff"
+                                ? "bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-45"
+                                : "bg-[#167BE0] hover:bg-[#1268C4] text-white disabled:opacity-45"
+                            }`}
+                          >
+                            {twoStepActionMode === "turnoff" ? s.turnOff : s.savePin}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </section>
+
+              {/* Active Devices (Collapsed clickable card opening dedicated subpage) */}
               <button
                 type="button"
                 onClick={() => {
-                  setDeleteAccountError("");
-                  setDeleteAccountPopupOpen(true);
+                  setError("");
+                  setSavedMsg("");
+                  setSubPage("active_devices");
                 }}
-                className="w-full px-3.5 py-3 flex items-center justify-between gap-3 hover:bg-rose-50/60 transition-colors text-start"
+                className="w-full bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors text-start"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
-                  <span className="text-sm font-bold text-rose-600 truncate">
-                    {s.deleteAccount}
+                  <Smartphone className="w-4 h-4 text-[#167BE0] shrink-0" />
+                  <span className="text-sm font-bold text-slate-900 truncate">
+                    {s.activeDevices} ({totalActiveCount})
                   </span>
                 </div>
-                <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
+                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
               </button>
-            </section>
+
+              {/* End-to-End Encryption */}
+              <section className="bg-blue-50/70 rounded-2xl border border-blue-100 shadow-sm p-2.5 flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-[#167BE0] shrink-0 mt-0.5" />
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-[13px] font-bold text-slate-900">{s.encryptionTitle}</div>
+                  <p className="text-[11px] text-slate-700 leading-snug">{s.encryptionDesc}</p>
+                </div>
+              </section>
+
+              {/* Privacy Policy & Delete Account */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden divide-y divide-slate-100">
+                <a
+                  href="https://sites.google.com/view/sur-app-privacy/home"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 text-[#167BE0] shrink-0" />
+                    <span className="text-sm font-bold text-slate-900 truncate">
+                      {s.privacyPolicy}
+                    </span>
+                  </div>
+                  <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteAccountError("");
+                    setDeleteAccountPopupOpen(true);
+                  }}
+                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-rose-50/60 transition-colors text-start"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
+                    <span className="text-sm font-bold text-rose-600 truncate">
+                      {s.deleteAccount}
+                    </span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
+                </button>
+              </section>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 2B. BLOCKED USERS DEDICATED SCREEN */}
+      {subPage === "blocked_users" && (
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-2.5 space-y-2 pb-safe">
+          <div className="max-w-lg mx-auto space-y-2">
+            {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
+
+            {blockedUsers.length === 0 ? (
+              <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-4 py-10 text-center space-y-2">
+                <div className="w-11 h-11 rounded-full bg-blue-50 text-[#167BE0] flex items-center justify-center mx-auto">
+                  <UserX className="w-5 h-5" />
+                </div>
+                <p className="text-sm font-medium text-slate-600">{s.noBlockedUsers}</p>
+              </div>
+            ) : (
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm divide-y divide-slate-100 overflow-hidden">
+                {blockedUsers.map((bu) => (
+                  <div
+                    key={bu.id}
+                    className="p-2.5 flex items-center justify-between gap-2.5"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Avatar name={bu.name} src={bu.avatar} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-slate-900 truncate">
+                          {bu.name}
+                        </div>
+                        <div
+                          className="text-xs text-slate-500 tabular-nums ltr-isolate"
+                          dir="ltr"
+                        >
+                          {bu.phone}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={unblockingId === bu.id}
+                      onClick={async () => {
+                        setError("");
+                        setUnblockingId(bu.id);
+                        try {
+                          const list = await dbService.unblockUser(token, bu.id);
+                          setBlockedUsers(list);
+                        } catch (err: unknown) {
+                          setError(
+                            err instanceof Error ? err.message : t.errors.generic
+                          );
+                        } finally {
+                          setUnblockingId(null);
+                        }
+                      }}
+                      className="h-[32px] px-3 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                    >
+                      {s.unblock}
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
           </div>
         </div>
       )}
+
+      {/* 2C. ACTIVE DEVICES DEDICATED SCREEN */}
+      {subPage === "active_devices" && (() => {
+        const now = Date.now();
+        const currentId = getDeviceSessionId();
+        const revoked = new Set(prefs.revokedSessionIds || []);
+        const fallbackCurrent = {
+          ...getCurrentDeviceInfo(),
+          createdAt: user.createdAt,
+          lastActiveAt: now,
+        };
+        const rawList =
+          prefs.activeSessions && prefs.activeSessions.length > 0
+            ? prefs.activeSessions
+            : [fallbackCurrent];
+
+        // Deduplicate by ID and exclude revoked / logged-out sessions
+        const dedupedMap = new Map<string, (typeof rawList)[number]>();
+        for (const item of rawList) {
+          if (!item || !item.id) continue;
+          if (revoked.has(item.id) || item.isRevoked || item.status === "logged_out") {
+            continue;
+          }
+          const prev = dedupedMap.get(item.id);
+          if (!prev || (item.lastActiveAt || 0) >= (prev.lastActiveAt || 0)) {
+            dedupedMap.set(item.id, item);
+          }
+        }
+        if (!dedupedMap.has(currentId)) {
+          dedupedMap.set(currentId, fallbackCurrent);
+        }
+
+        const currentSession = dedupedMap.get(currentId) || fallbackCurrent;
+        const otherSessions = Array.from(dedupedMap.values())
+          .filter((sess) => sess.id !== currentId)
+          .sort((a, b) => (b.lastActiveAt || 0) - (a.lastActiveAt || 0));
+
+        const allActive = [currentSession, ...otherSessions];
+        const totalActiveCount = allActive.length;
+        const onlineCount = allActive.filter((sess) =>
+          isSessionOnline(sess, sess.id === currentId, now)
+        ).length;
+
+        const renderDeviceCard = (
+          sess: (typeof allActive)[number],
+          isThisDevice: boolean
+        ) => {
+          const isOnline = isSessionOnline(sess, isThisDevice, now);
+          const primaryModel =
+            (sess.deviceModel && sess.deviceModel.trim()) ||
+            (sess.deviceLabel ? sess.deviceLabel.split("·")[0].trim() : "") ||
+            sess.platform ||
+            "SUR Device";
+          const isDesktop = /Windows|macOS|Mac|Linux/i.test(
+            `${primaryModel} ${sess.platform} ${sess.osVersion || ""}`
+          );
+          const DevIcon = isDesktop ? Laptop : Smartphone;
+          const clientTypeLabel =
+            sess.clientType === "app" || /SUR App/i.test(sess.browser || "")
+              ? s.deviceAppClient
+              : sess.browser || s.deviceBrowserClient;
+          const metaLine = [
+            [clientTypeLabel, sess.appVersion].filter(Boolean).join(" "),
+            sess.osVersion || sess.platform,
+          ]
+            .filter(Boolean)
+            .join(" · ");
+
+          return (
+            <div
+              key={sess.id}
+              className={`p-2.5 rounded-xl border transition-colors ${
+                isThisDevice
+                  ? "bg-blue-50/55 border-blue-200/80"
+                  : "bg-slate-50/60 border-slate-200/75"
+              }`}
+            >
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <div className="relative shrink-0 mt-0.5">
+                    <div
+                      className={`w-9 h-9 rounded-xl flex items-center justify-center ${
+                        isThisDevice
+                          ? "bg-[#167BE0] text-white shadow-xs"
+                          : "bg-white text-[#167BE0] border border-blue-100"
+                      }`}
+                    >
+                      <DevIcon className="w-4.5 h-4.5" />
+                    </div>
+                    <span
+                      className={`absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 rounded-full border-2 border-white ${
+                        isOnline ? "bg-emerald-500" : "bg-slate-300"
+                      }`}
+                    />
+                  </div>
+
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[13px] font-bold text-slate-900 truncate">
+                        {primaryModel}
+                      </span>
+                      {isThisDevice && (
+                        <span className="px-1.5 py-0.5 rounded bg-[#167BE0] text-white text-[9.5px] font-bold tracking-wide leading-none">
+                          {s.thisDevice}
+                        </span>
+                      )}
+                    </div>
+
+                    {metaLine && (
+                      <div className="text-[11px] font-medium text-slate-600 truncate">
+                        {metaLine}
+                      </div>
+                    )}
+
+                    <div className="flex items-center gap-1.5 text-[11px]">
+                      <span
+                        className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+                          isOnline ? "bg-emerald-500" : "bg-slate-400"
+                        }`}
+                      />
+                      <span
+                        className={
+                          isOnline
+                            ? "font-semibold text-emerald-700"
+                            : "text-slate-500"
+                        }
+                      >
+                        {isThisDevice
+                          ? s.deviceOnlineStatus
+                          : isOnline
+                            ? s.deviceOnlineStatus
+                            : new Date(sess.lastActiveAt).toLocaleString(locale, {
+                                month: "short",
+                                day: "numeric",
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {!isThisDevice && (
+                  <button
+                    type="button"
+                    disabled={sessionBusyId === sess.id || loggingOutOthers}
+                    onClick={async () => {
+                      setError("");
+                      setSessionBusyId(sess.id);
+                      try {
+                        const updated = await authService.terminateSession(
+                          token,
+                          sess.id
+                        );
+                        onUserUpdated(updated);
+                        setSavedMsg(s.deviceLoggedOutToast);
+                        setTimeout(() => setSavedMsg(""), 1800);
+                      } catch (err: unknown) {
+                        setError(
+                          err instanceof Error
+                            ? err.message
+                            : t.errors.generic
+                        );
+                      } finally {
+                        setSessionBusyId(null);
+                      }
+                    }}
+                    className="h-[32px] px-2.5 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-600 text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors disabled:opacity-50"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>
+                      {sessionBusyId === sess.id ? "..." : s.logoutDevice}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        };
+
+        return (
+          <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-2.5 space-y-2 pb-safe">
+            <div className="max-w-lg mx-auto space-y-2">
+              {savedMsg && (
+                <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 shadow-2xs">
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>{savedMsg}</span>
+                </div>
+              )}
+              {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
+
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <p className="text-xs text-slate-500 leading-snug">{s.activeDevicesDesc}</p>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-50 border border-blue-100 text-[#167BE0] text-[10.5px] font-bold tabular-nums leading-tight">
+                      {totalActiveCount} {s.activeCountLabel}
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-100 text-emerald-700 text-[10.5px] font-bold tabular-nums leading-tight inline-flex items-center gap-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                      {onlineCount} {s.onlineCountLabel}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Current Device Card */}
+                {renderDeviceCard(currentSession, true)}
+
+                {/* Other Active Devices */}
+                {otherSessions.length > 0 ? (
+                  <div className="space-y-2 pt-0.5">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wide text-slate-500">
+                        {s.otherDevicesHeading} ({otherSessions.length})
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {otherSessions.map((sess) => renderDeviceCard(sess, false))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loggingOutOthers || Boolean(sessionBusyId)}
+                      onClick={async () => {
+                        setError("");
+                        setLoggingOutOthers(true);
+                        try {
+                          const updated = await authService.terminateOtherSessions(
+                            token
+                          );
+                          onUserUpdated(updated);
+                          setSavedMsg(s.allOtherDevicesLoggedOut);
+                          setTimeout(() => setSavedMsg(""), 1800);
+                        } catch (err: unknown) {
+                          setError(
+                            err instanceof Error ? err.message : t.errors.generic
+                          );
+                        } finally {
+                          setLoggingOutOthers(false);
+                        }
+                      }}
+                      className="w-full h-[36px] rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200/80 text-rose-600 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>
+                        {loggingOutOthers ? "..." : s.logoutAllOtherDevices}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600 leading-relaxed">
+                    {t.singleDevicePolicyNote}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 3. MY FILES (Photos | Voice | Videos | Documents) */}
       {subPage === "files" && (

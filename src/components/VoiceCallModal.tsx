@@ -206,6 +206,8 @@ export function VoiceCallModal({
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [rtcState, setRtcState] = useState<WebRtcConnectionState>("idle");
   const [permissionNotice, setPermissionNotice] = useState<string>("");
+  const [videoControlsVisible, setVideoControlsVisible] = useState(true);
+  const [controlsActivityTick, setControlsActivityTick] = useState(0);
 
   // Draggable floating PiP window position
   const [pipPos, setPipPos] = useState<{ x: number; y: number }>(() => {
@@ -652,6 +654,8 @@ export function VoiceCallModal({
     setHasRemoteVideo(false);
     setRtcState("idle");
     setPermissionNotice("");
+    setVideoControlsVisible(true);
+    setControlsActivityTick(0);
     setAudioOutput(initialAudioMode);
     // For outgoing calls on Android, engage MODE_IN_COMMUNICATION BEFORE getUserMedia
     // so Android hardware AEC & Noise Suppression bind cleanly to the call audio pipeline.
@@ -916,6 +920,37 @@ export function VoiceCallModal({
     stopAllMediaResources();
     onCloseRef.current(callerTimedOut);
   }, [peer, phase, ringElapsed, callId, stopAllMediaResources]);
+
+  const isVideoConnectingOrRinging =
+    phase === "incoming" ||
+    phase === "outgoing" ||
+    rtcState === "connecting" ||
+    rtcState === "reconnecting" ||
+    rtcState === "failed" ||
+    (!isDemoOrGroupPeer && rtcState === "idle");
+
+  const canAutoHideVideoControls =
+    isVideo &&
+    Boolean(peer) &&
+    !minimized &&
+    phase === "active" &&
+    !isVideoConnectingOrRinging &&
+    !filterTrayOpen &&
+    !audioSheetOpen &&
+    !quickReplyOpen;
+
+  // Auto-hide bottom video call control bar 3.5s after active call connects; keep visible while ringing/connecting/reconnecting/sheets open
+  useEffect(() => {
+    if (!canAutoHideVideoControls) {
+      setVideoControlsVisible(true);
+      return;
+    }
+    if (!videoControlsVisible) return;
+    const hideTimer = window.setTimeout(() => {
+      setVideoControlsVisible(false);
+    }, 3500);
+    return () => window.clearTimeout(hideTimer);
+  }, [canAutoHideVideoControls, videoControlsVisible, controlsActivityTick]);
 
   // Auto-minimize into floating PiP when user presses Home / switches away from app
   useEffect(() => {
@@ -1786,9 +1821,29 @@ export function VoiceCallModal({
   // =========================================================================
   const showSelfFullScreen =
     phase === "incoming" || phase === "outgoing" || swappedVideo;
+  const isVideoBarHidden = canAutoHideVideoControls && !videoControlsVisible;
+
+  const handleVideoControlsActivity = () => {
+    if (!canAutoHideVideoControls) return;
+    setVideoControlsVisible(true);
+    setControlsActivityTick((n) => n + 1);
+  };
+
+  const handleVideoSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!canAutoHideVideoControls) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("button, [data-keep-controls='true']")) return;
+    if (videoControlsVisible) {
+      setVideoControlsVisible(false);
+    } else {
+      setVideoControlsVisible(true);
+      setControlsActivityTick((n) => n + 1);
+    }
+  };
 
   return (
     <div
+      onClick={handleVideoSurfaceClick}
       className={`fixed inset-0 ${
         appLocked ? "z-[120]" : "z-50"
       } bg-slate-950 text-white flex flex-col justify-between overflow-hidden select-none`}
@@ -1884,7 +1939,11 @@ export function VoiceCallModal({
 
       {/* Measured Top & Bottom Contrast Scrims for 4.5:1 text legibility over live video */}
       <div className="absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-black/75 via-black/35 to-transparent pointer-events-none z-10" />
-      <div className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/85 via-black/45 to-transparent pointer-events-none z-10" />
+      <div
+        className={`absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-black/85 via-black/45 to-transparent pointer-events-none z-10 transition-opacity duration-500 ease-in-out ${
+          isVideoBarHidden ? "opacity-0" : "opacity-100"
+        }`}
+      />
 
       {/* TOP BAR */}
       <div className="relative z-20 px-4 pt-4 pt-safe">
@@ -2037,6 +2096,7 @@ export function VoiceCallModal({
       {/* ACTIVE VIDEO CALL CORNER SELF-VIEW (PiP Box) */}
       {phase === "active" && (
         <div
+          data-keep-controls="true"
           onClick={() => setSwappedVideo((v) => !v)}
           onDoubleClick={cycleSelfCorner}
           className={`absolute ${cornerPositionClass} z-20 w-28 h-40 sm:w-32 sm:h-44 rounded-2xl overflow-hidden border-2 border-white/40 shadow-[0_12px_32px_rgba(0,0,0,0.45)] bg-slate-900 cursor-pointer active:scale-95 transition-transform`}
@@ -2160,7 +2220,15 @@ export function VoiceCallModal({
           </div>
         ) : (
           /* Outgoing & Active Video Call Bottom Bar: Mute, Camera Off, Filter, Speaker, Red End Call */
-          <div className="w-full max-w-md mx-auto flex items-center justify-between gap-1.5 bg-black/45 backdrop-blur-md border border-white/15 rounded-3xl px-3 py-3">
+          <div
+            data-keep-controls="true"
+            onPointerDown={handleVideoControlsActivity}
+            className={`w-full max-w-md mx-auto flex items-center justify-between gap-1.5 bg-black/45 backdrop-blur-md border border-white/15 rounded-3xl px-3 py-3 transition-all duration-500 ease-in-out ${
+              isVideoBarHidden
+                ? "opacity-0 translate-y-6 pointer-events-none"
+                : "opacity-100 translate-y-0"
+            }`}
+          >
             <button
               type="button"
               onClick={() => setMuted((v) => !v)}

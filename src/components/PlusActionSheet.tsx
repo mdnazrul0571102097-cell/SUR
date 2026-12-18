@@ -38,6 +38,12 @@ interface PlusActionSheetProps {
   onClose: () => void;
   onRefreshContacts: () => Promise<void> | void;
   onSelectChat: (peerId: string) => void;
+  onGroupCreated?: (grp: {
+    id: string;
+    name: string;
+    avatar?: string;
+    memberCount: number;
+  }) => void;
   onUserUpdated?: (user: User) => void;
   onDeleteChat?: (peerId: string, isGroup?: boolean) => Promise<void> | void;
 }
@@ -56,6 +62,7 @@ export function PlusActionSheet({
   onClose,
   onRefreshContacts,
   onSelectChat,
+  onGroupCreated,
   onUserUpdated,
   onDeleteChat,
 }: PlusActionSheetProps) {
@@ -607,7 +614,6 @@ export function PlusActionSheet({
       if (onDeleteChat) {
         await onDeleteChat(deleteConfirmUser.id, false);
       } else {
-        await dbService.clearChatHistory(token, deleteConfirmUser.id);
         await dbService.deleteContact(token, deleteConfirmUser.id);
         onRefreshContacts();
       }
@@ -655,15 +661,24 @@ export function PlusActionSheet({
     setCreatingGroup(true);
     setActionError("");
     try {
+      const memberCount = Math.max(1, new Set([currentUser.id, ...selectedMemberIds]).size);
       const grp = await dbService.createGroup(
         token,
         groupName.trim(),
         selectedMemberIds,
         groupPhoto || undefined
       );
-      onRefreshContacts();
+      if (onGroupCreated) {
+        onGroupCreated({
+          id: grp.id,
+          name: grp.name,
+          avatar: grp.avatar || groupPhoto || "",
+          memberCount,
+        });
+      }
       resetAndClose();
       onSelectChat(grp.id);
+      void Promise.resolve(onRefreshContacts());
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : t.errors.generic);
     } finally {

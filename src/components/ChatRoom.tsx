@@ -393,9 +393,9 @@ export function ChatRoom({
   const [outboundTranslateEnabled, setOutboundTranslateEnabled] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(OUTBOUND_TRANSLATE_STORAGE_KEY);
-      return saved === null ? true : saved === "1";
+      return saved === "1";
     } catch {
-      return true;
+      return false;
     }
   });
   const [sendMenuOpen, setSendMenuOpen] = useState(false);
@@ -486,6 +486,7 @@ export function ChatRoom({
     loading?: boolean;
   } | null>(null);
   const [lightboxMenuOpen, setLightboxMenuOpen] = useState(false);
+  const [lightboxUiVisible, setLightboxUiVisible] = useState(true);
   const lightboxTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const sendTextLockRef = useRef(false);
 
@@ -498,6 +499,12 @@ export function ChatRoom({
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   const [forwardingToId, setForwardingToId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState("");
+  const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
+  const [deletingSelected, setDeletingSelected] = useState(false);
+  const suppressNextClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSelectionMode = selectedMsgIds.length > 0;
+  const selectedIdSet = useMemo(() => new Set(selectedMsgIds), [selectedMsgIds]);
 
   // Swipe-right-to-reply & long-press pointer tracking
   const [swipeState, setSwipeState] = useState<{ id: string; dx: number } | null>(null);
@@ -1250,6 +1257,7 @@ export function ChatRoom({
     setDeleteContactConfirmOpen(false);
     setReplyTo(null);
     setContextMenuMsg(null);
+    setSelectedMsgIds([]);
     setForwardMsg(null);
     if (pendingBatchRef.current) {
       pendingBatchRef.current.items.forEach((item) => {
@@ -1514,6 +1522,9 @@ export function ChatRoom({
         ? base64
         : `data:${mimeType};base64,${base64}`;
     const audio = new Audio(src);
+    audio.defaultPlaybackRate = 1;
+    audio.playbackRate = 1;
+    audio.volume = 1;
     audioPlayerRef.current = audio;
     setPlayingAudioId(playKey);
     audio.onended = () => {
@@ -2084,6 +2095,82 @@ export function ChatRoom({
     }
   };
 
+  const toggleSelectMessageIds = (ids: string[]) => {
+    const clean = ids.filter(Boolean);
+    if (clean.length === 0) return;
+    setSelectedMsgIds((prev) => {
+      const nextSet = new Set(prev);
+      const allSelected = clean.every((id) => nextSet.has(id));
+      if (allSelected) {
+        for (const id of clean) nextSet.delete(id);
+      } else {
+        for (const id of clean) nextSet.add(id);
+      }
+      return Array.from(nextSet);
+    });
+  };
+
+  const enterSelectionWithIds = (ids: string[]) => {
+    const clean = Array.from(new Set(ids.filter(Boolean)));
+    if (clean.length === 0) return;
+    setContextMenuMsg(null);
+    setMenuOpen(false);
+    setSelectedMsgIds((prev) => {
+      const nextSet = new Set(prev);
+      for (const id of clean) nextSet.add(id);
+      return Array.from(nextSet);
+    });
+    suppressNextClickRef.current = true;
+    if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
+    suppressClickTimerRef.current = setTimeout(() => {
+      suppressNextClickRef.current = false;
+      suppressClickTimerRef.current = null;
+    }, 650);
+  };
+
+  const handleDeleteSelectedMessages = async () => {
+    const idsToDelete = [...selectedMsgIds];
+    if (idsToDelete.length === 0 || deletingSelected) return;
+    setDeletingSelected(true);
+    setContextMenuMsg(null);
+    setSelectedMsgIds([]);
+
+    const idSet = new Set(idsToDelete);
+    if (lightboxMedia && idSet.has(lightboxMedia.msg.id)) {
+      setLightboxMenuOpen(false);
+      setLightboxUiVisible(true);
+      setLightboxMedia(null);
+    }
+    setMessageReactions((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const id of idsToDelete) {
+        if (next[id]) {
+          delete next[id];
+          changed = true;
+        }
+      }
+      if (changed) {
+        saveStoredMessageReactions(next);
+        return next;
+      }
+      return prev;
+    });
+
+    // Update UI immediately for snappy feedback
+    for (const id of idsToDelete) {
+      onDeleteMessage(peer.id, id);
+    }
+
+    try {
+      await dbService.deleteMessagesBatch(token, peer.id, idsToDelete);
+    } catch (err: unknown) {
+      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setDeletingSelected(false);
+    }
+  };
+
   const handleForwardToPeer = async (targetPeerId: string) => {
     if (!forwardMsg || forwardingToId) return;
     setForwardingToId(targetPeerId);
@@ -2166,7 +2253,8 @@ export function ChatRoom({
 
   const handleRowPointerDown = (
     e: React.PointerEvent<HTMLDivElement>,
-    msg: Message
+    msg: Message,
+    selectIds?: string[]
   ) => {
     if (msg.type === "missed_call") return;
     // Do not intercept interactive clicks if user taps a button/link immediately
@@ -2180,7 +2268,7 @@ export function ChatRoom({
     const timer = setTimeout(() => {
       if (pointerGestureRef.current && !pointerGestureRef.current.swiping) {
         pointerGestureRef.current.longPressFired = true;
-        setContextMenuMsg(msg);
+        enterSelectionWithIds(selectIds && selectIds.length > 0 ? selectIds : [msg.id]);
         if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
           try {
             navigator.vibrate(30);
@@ -2215,6 +2303,8 @@ export function ChatRoom({
       }
     }
 
+    if (isSelectionMode) return;
+
     if (dx > 12 && dx > Math.abs(dy) * 1.2) {
       g.swiping = true;
       g.dx = Math.min(72, dx);
@@ -2232,7 +2322,14 @@ export function ChatRoom({
       clearTimeout(g.timer);
       g.timer = null;
     }
-    if (g.swiping && g.dx >= 44) {
+    if (g.longPressFired) {
+      suppressNextClickRef.current = true;
+      if (suppressClickTimerRef.current) clearTimeout(suppressClickTimerRef.current);
+      suppressClickTimerRef.current = setTimeout(() => {
+        suppressNextClickRef.current = false;
+        suppressClickTimerRef.current = null;
+      }, 420);
+    } else if (!isSelectionMode && g.swiping && g.dx >= 44) {
       triggerStartReply(g.msg);
     }
     pointerGestureRef.current = null;
@@ -2897,6 +2994,7 @@ export function ChatRoom({
       const preferredTypes = [
         "audio/webm;codecs=opus",
         "audio/webm",
+        "audio/mp4;codecs=mp4a.40.2",
         "audio/mp4",
         "audio/ogg;codecs=opus",
       ];
@@ -2905,7 +3003,7 @@ export function ChatRoom({
 
       const options: MediaRecorderOptions = {};
       if (mimeType) options.mimeType = mimeType;
-      // Adaptive Opus voice bitrate so voice stays crisp yet lightweight on 2G/weak mobile networks
+      // Stable Opus voice bitrate for crisp, natural speech without pumping artifacts
       options.audioBitsPerSecond = getAdaptiveVoiceBitrate(lowDataMode);
 
       const recorder = new MediaRecorder(stream, options);
@@ -2974,7 +3072,16 @@ export function ChatRoom({
         isStandaloneNative() && !canUseNativeAudioSource
           ? startLiveSpeechCapture(currentUser.preferredLanguage || language)
           : null;
-      recorder.start(250);
+      // Brief pre-roll so the hardware microphone pipeline stabilizes before the first syllable
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      if (cancelRecordingRef.current) {
+        recordingCleanupRef.current?.();
+        recordingCleanupRef.current = null;
+        speechCapturerRef.current?.abort();
+        speechCapturerRef.current = null;
+        return;
+      }
+      recorder.start(200);
       setRecording(true);
 
       recordTimerRef.current = setInterval(() => {
@@ -3081,6 +3188,7 @@ export function ChatRoom({
   );
   useBackHandler(contactPickerOpen, () => setContactPickerOpen(false), 50);
   useBackHandler(Boolean(contextMenuMsg), () => setContextMenuMsg(null), 50);
+  useBackHandler(isSelectionMode, () => setSelectedMsgIds([]), 55);
   useBackHandler(Boolean(forwardMsg), () => setForwardMsg(null), 50);
   useBackHandler(cameraModalOpen, () => setCameraModalOpen(false), 60);
   useBackHandler(Boolean(pendingBatch), handleClosePendingBatch, 60);
@@ -3089,6 +3197,7 @@ export function ChatRoom({
     Boolean(lightboxMedia),
     () => {
       setLightboxMenuOpen(false);
+      setLightboxUiVisible(true);
       setLightboxMedia(null);
     },
     65
@@ -3375,11 +3484,13 @@ export function ChatRoom({
   };
 
   const handleConfirmDeleteContact = async () => {
+    const targetId = peer.id;
     setMenuActionLoading(true);
     try {
-      await dbService.deleteContact(token, peer.id);
+      const deleteTask = dbService.deleteContact(token, targetId);
       setDeleteContactConfirmOpen(false);
-      onContactDeleted?.(peer.id);
+      onContactDeleted?.(targetId);
+      await deleteTask;
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.errors.generic);
     } finally {
@@ -3760,6 +3871,55 @@ export function ChatRoom({
             : "bg-[#167BE0]"
         }`}
       >
+        {isSelectionMode ? (
+          <div className="h-[58px] px-2.5 sm:px-4 flex items-center justify-between gap-2 text-white">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setSelectedMsgIds([])}
+                aria-label={t.profilePage.sections.cancelLabel}
+                className="h-10 px-2.5 rounded-full hover:bg-white/15 active:scale-95 inline-flex items-center gap-1.5 text-sm font-semibold transition-all shrink-0"
+              >
+                <X className="w-5 h-5" />
+                <span>{t.profilePage.sections.cancelLabel}</span>
+              </button>
+              <span className="font-display font-bold text-[16px] tabular-nums truncate">
+                {selectedMsgIds.length}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {selectedMsgIds.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const onlyId = selectedMsgIds[0];
+                    const found = messages.find((m) => m.id === onlyId);
+                    if (found) setContextMenuMsg(found);
+                  }}
+                  aria-label={t.chatRoom.moreOptionsAria}
+                  className="w-10 h-10 rounded-full hover:bg-white/15 active:scale-95 text-white flex items-center justify-center transition-all"
+                >
+                  <MoreVertical className="w-5 h-5" />
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deletingSelected}
+                onClick={() => void handleDeleteSelectedMessages()}
+                aria-label={t.chatRoom.actionDelete}
+                className="h-10 px-3 rounded-full bg-rose-500/90 hover:bg-rose-600 disabled:opacity-60 active:scale-95 text-white text-sm font-semibold inline-flex items-center gap-1.5 shadow-xs transition-all"
+              >
+                {deletingSelected ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Trash2 className="w-4 h-4" />
+                )}
+                <span>{t.chatRoom.actionDelete}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="h-[58px] px-2.5 sm:px-4 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
@@ -3899,6 +4059,7 @@ export function ChatRoom({
           </button>
         </div>
         </div>
+        )}
 
         {/* 3-Dot Dropdown Menu */}
         {menuOpen && (
@@ -4334,6 +4495,9 @@ export function ChatRoom({
             const albumReplyThumb = resolveReplyThumb(firstMsg.replyTo);
             const currentSwipeDx = swipeState?.id === firstMsg.id ? swipeState.dx : 0;
 
+            const albumAllIds = albumMsgs.map((m) => m.id);
+            const albumHasSelected = albumAllIds.some((id) => selectedIdSet.has(id));
+
             return (
               <div
                 key={`album_${entry.id}`}
@@ -4342,16 +4506,31 @@ export function ChatRoom({
                     messageNodeRefs.current[item.id] = el;
                   }
                 }}
-                onPointerDown={(e) => handleRowPointerDown(e, firstMsg)}
+                onPointerDown={(e) => handleRowPointerDown(e, firstMsg, albumAllIds)}
                 onPointerMove={handleRowPointerMove}
                 onPointerUp={handleRowPointerUp}
                 onPointerCancel={handleRowPointerUp}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  setContextMenuMsg(firstMsg);
+                  enterSelectionWithIds(albumAllIds);
+                }}
+                onClickCapture={(e) => {
+                  if (suppressNextClickRef.current) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    suppressNextClickRef.current = false;
+                    return;
+                  }
+                  if (isSelectionMode && !(e.target as HTMLElement | null)?.closest("[data-album-tile-id]")) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleSelectMessageIds(albumAllIds);
+                  }
                 }}
                 style={{ touchAction: "pan-y" }}
-                className={`relative select-none ${rowSpacingClass}`}
+                className={`relative select-none rounded-xl transition-colors ${rowSpacingClass} ${
+                  albumHasSelected ? "bg-[#167BE0]/14 px-1 -mx-1 py-0.5" : ""
+                }`}
               >
                 {currentSwipeDx > 8 && (
                   <div
@@ -4446,12 +4625,22 @@ export function ChatRoom({
                                 ? "col-span-2 h-[148px]"
                                 : "h-[126px]";
 
+                          const tileSelected = selectedIdSet.has(tileMsg.id);
                           return (
                             <button
                               key={tileMsg.id}
                               type="button"
-                              onClick={() => void openAlbumLightbox(albumMsgs, tileIdx)}
-                              className={`relative w-full ${tileHeightClass} overflow-hidden bg-slate-900/15 group focus:outline-none`}
+                              data-album-tile-id={tileMsg.id}
+                              onClick={() => {
+                                if (isSelectionMode) {
+                                  toggleSelectMessageIds([tileMsg.id]);
+                                  return;
+                                }
+                                void openAlbumLightbox(albumMsgs, tileIdx);
+                              }}
+                              className={`relative w-full ${tileHeightClass} overflow-hidden bg-slate-900/15 group focus:outline-none ${
+                                tileSelected ? "ring-2 ring-inset ring-[#167BE0]" : ""
+                              }`}
                             >
                               {tileSrc ? (
                                 tileMsg.type === "video" ? (
@@ -4495,6 +4684,18 @@ export function ChatRoom({
                               {isLastWithMore && (
                                 <span className="absolute inset-0 bg-black/55 backdrop-blur-[1px] flex items-center justify-center text-white text-xl font-bold tracking-tight">
                                   +{extraCount}
+                                </span>
+                              )}
+
+                              {isSelectionMode && (
+                                <span
+                                  className={`pointer-events-none absolute top-1.5 end-1.5 w-5.5 h-5.5 rounded-full border-2 flex items-center justify-center shadow-xs transition-colors ${
+                                    tileSelected
+                                      ? "bg-[#167BE0] border-white text-white"
+                                      : "bg-black/35 border-white/90 text-transparent"
+                                  }`}
+                                >
+                                  <Check className="w-3 h-3" strokeWidth={3} />
                                 </span>
                               )}
                             </button>
@@ -4714,6 +4915,8 @@ export function ChatRoom({
                 voiceTr.voiceGender === voiceGender
             );
 
+            const isSelected = selectedIdSet.has(msg.id);
+
             return (
               <div
                 key={msg.id}
@@ -4726,11 +4929,37 @@ export function ChatRoom({
                 onPointerCancel={handleRowPointerUp}
                 onContextMenu={(e) => {
                   e.preventDefault();
-                  setContextMenuMsg(msg);
+                  enterSelectionWithIds([msg.id]);
+                }}
+                onClickCapture={(e) => {
+                  if (suppressNextClickRef.current) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    suppressNextClickRef.current = false;
+                    return;
+                  }
+                  if (isSelectionMode) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    toggleSelectMessageIds([msg.id]);
+                  }
                 }}
                 style={{ touchAction: "pan-y" }}
-                className={`relative select-none ${rowSpacingClass}`}
+                className={`relative select-none rounded-xl transition-colors ${rowSpacingClass} ${
+                  isSelected ? "bg-[#167BE0]/14 px-1 -mx-1 py-0.5" : ""
+                }`}
               >
+                {isSelectionMode && (
+                  <span
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 start-1 z-10 w-5.5 h-5.5 rounded-full border-2 flex items-center justify-center shadow-xs transition-colors ${
+                      isSelected
+                        ? "bg-[#167BE0] border-[#167BE0] text-white"
+                        : "bg-white/90 border-slate-300 text-transparent"
+                    }`}
+                  >
+                    <Check className="w-3 h-3" strokeWidth={3} />
+                  </span>
+                )}
                 {currentSwipeDx > 8 && (
                   <div
                     className="absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-sm pointer-events-none"
@@ -4745,7 +4974,9 @@ export function ChatRoom({
                     transform: currentSwipeDx > 0 ? `translateX(${currentSwipeDx}px)` : undefined,
                     transition: currentSwipeDx > 0 ? "none" : "transform 160ms ease-out",
                   }}
-                  className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
+                  className={`flex flex-col ${isMine ? "items-end" : "items-start"} ${
+                    isSelectionMode && !isMine ? "ps-8" : ""
+                  }`}
                 >
                   {(msg.forwarded || msg.replyTo) && (
                     <div className="mb-1 flex flex-col gap-1 max-w-[82%] sm:max-w-[68%]">
@@ -4856,7 +5087,10 @@ export function ChatRoom({
                         <div className="flex items-center justify-between gap-2 min-w-0">
                           {/* Waveform Bars */}
                           <div className="flex-1 min-w-0 flex items-center justify-between gap-[2.5px] h-5 overflow-hidden">
-                            {WAVE_BARS.slice(0, 14).map((h, idx) => (
+                            {(outboundTranslateEnabled
+                              ? WAVE_BARS.slice(0, 14)
+                              : [...WAVE_BARS, ...WAVE_BARS.slice(2, 8)]
+                            ).map((h, idx) => (
                               <span
                                 key={idx}
                                 style={{ height: `${h}%` }}
@@ -5010,6 +5244,8 @@ export function ChatRoom({
             Boolean(msg.text) &&
             !hasHeaderMetaInBubble;
 
+          const isSelected = selectedIdSet.has(msg.id);
+
           return (
             <div
               key={msg.id}
@@ -5022,11 +5258,37 @@ export function ChatRoom({
               onPointerCancel={handleRowPointerUp}
               onContextMenu={(e) => {
                 e.preventDefault();
-                setContextMenuMsg(msg);
+                enterSelectionWithIds([msg.id]);
+              }}
+              onClickCapture={(e) => {
+                if (suppressNextClickRef.current) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  suppressNextClickRef.current = false;
+                  return;
+                }
+                if (isSelectionMode) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  toggleSelectMessageIds([msg.id]);
+                }
               }}
               style={{ touchAction: "pan-y" }}
-              className={`relative select-none ${rowSpacingClass}`}
+              className={`relative select-none rounded-xl transition-colors ${rowSpacingClass} ${
+                isSelected ? "bg-[#167BE0]/14 px-1 -mx-1 py-0.5" : ""
+              }`}
             >
+              {isSelectionMode && (
+                <span
+                  className={`pointer-events-none absolute top-1/2 -translate-y-1/2 start-1 z-10 w-5.5 h-5.5 rounded-full border-2 flex items-center justify-center shadow-xs transition-colors ${
+                    isSelected
+                      ? "bg-[#167BE0] border-[#167BE0] text-white"
+                      : "bg-white/90 border-slate-300 text-transparent"
+                  }`}
+                >
+                  <Check className="w-3 h-3" strokeWidth={3} />
+                </span>
+              )}
               {currentSwipeDx > 8 && (
                 <div
                   className="absolute start-0 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-sm pointer-events-none"
@@ -5041,7 +5303,9 @@ export function ChatRoom({
                   transform: currentSwipeDx > 0 ? `translateX(${currentSwipeDx}px)` : undefined,
                   transition: currentSwipeDx > 0 ? "none" : "transform 160ms ease-out",
                 }}
-                className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
+                className={`flex flex-col ${isMine ? "items-end" : "items-start"} ${
+                  isSelectionMode && !isMine ? "ps-8" : ""
+                }`}
               >
                 <div
                   className={`max-w-[85%] sm:max-w-[72%] ${
@@ -8498,71 +8762,177 @@ export function ChatRoom({
         const albumItems = lightboxMedia.albumItems || [];
         const isAlbum = albumItems.length > 1;
         const albumIdx = lightboxMedia.albumIndex ?? 0;
+        const isVideoLightbox = lightboxMedia.kind === "video";
+        const showChrome = lightboxUiVisible || lightboxMenuOpen || isVideoLightbox;
 
         return (
           <div
-            className="fixed inset-0 z-50 bg-black/95 flex flex-col"
+            className="fixed inset-0 z-[70] bg-black overflow-hidden select-none"
             onClick={() => {
               setLightboxMenuOpen(false);
+              setLightboxUiVisible(true);
               setLightboxMedia(null);
             }}
           >
+            {/* Edge-to-edge Full-Screen Media Canvas (Zero cropping, full width/height fit) */}
+            <div
+              className={`absolute inset-0 w-full h-full flex items-center justify-center ${
+                isVideoLightbox
+                  ? isAlbum
+                    ? "px-0 pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+7.75rem)]"
+                    : "px-0 pt-[calc(env(safe-area-inset-top,0px)+3.5rem)] pb-[calc(env(safe-area-inset-bottom,0px)+4rem)]"
+                  : "p-0"
+              }`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (lightboxMenuOpen) {
+                  setLightboxMenuOpen(false);
+                  return;
+                }
+                if (!isVideoLightbox) {
+                  setLightboxUiVisible((v) => !v);
+                }
+              }}
+              onTouchStart={(e) => {
+                if (!isAlbum || e.touches.length !== 1) return;
+                lightboxTouchStartRef.current = {
+                  x: e.touches[0].clientX,
+                  y: e.touches[0].clientY,
+                };
+              }}
+              onTouchEnd={(e) => {
+                if (!isAlbum || !lightboxTouchStartRef.current || e.changedTouches.length !== 1) return;
+                const dx = e.changedTouches[0].clientX - lightboxTouchStartRef.current.x;
+                const dy = e.changedTouches[0].clientY - lightboxTouchStartRef.current.y;
+                lightboxTouchStartRef.current = null;
+                if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                  if (dx < 0 && albumIdx < albumItems.length - 1) {
+                    navigateAlbumLightbox(albumIdx + 1);
+                  } else if (dx > 0 && albumIdx > 0) {
+                    navigateAlbumLightbox(albumIdx - 1);
+                  }
+                }
+              }}
+            >
+              {isAlbum && albumIdx > 0 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigateAlbumLightbox(albumIdx - 1);
+                  }}
+                  aria-label="Previous"
+                  className={`absolute start-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs transition-opacity duration-200 ${
+                    showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
+                  }`}
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
+
+              {lightboxMedia.loading || !lightboxMedia.src ? (
+                <div className="flex flex-col items-center gap-2 text-white/80">
+                  <Loader2 className="w-8 h-8 animate-spin" />
+                </div>
+              ) : lightboxMedia.kind === "image" ? (
+                <img
+                  key={lightboxMedia.msg.id}
+                  src={lightboxMedia.src}
+                  alt={lightboxMedia.msg.fileName || t.chatRoom.photoLabel}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <video
+                  key={lightboxMedia.msg.id}
+                  src={lightboxMedia.src}
+                  controls
+                  autoPlay
+                  playsInline
+                  onClick={(e) => e.stopPropagation()}
+                  className="w-full h-full object-contain"
+                />
+              )}
+
+              {isAlbum && albumIdx < albumItems.length - 1 && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    navigateAlbumLightbox(albumIdx + 1);
+                  }}
+                  aria-label="Next"
+                  className={`absolute end-2 top-1/2 -translate-y-1/2 z-10 w-9 h-9 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs transition-opacity duration-200 ${
+                    showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
+                  }`}
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+
+            {/* Translucent Floating Header */}
             <header
-              className="relative h-14 px-3 flex items-center justify-between text-white shrink-0 pt-safe"
+              className={`absolute top-0 inset-x-0 z-20 px-3 pt-safe pb-3 bg-gradient-to-b from-black/85 via-black/55 to-transparent transition-opacity duration-200 ${
+                showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
+              }`}
               onClick={(e) => e.stopPropagation()}
             >
-              <button
-                type="button"
-                onClick={() => {
-                  setLightboxMenuOpen(false);
-                  setLightboxMedia(null);
-                }}
-                aria-label={t.profilePage.sections.closeLabel}
-                className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
-              >
-                <X className="w-5 h-5" />
-              </button>
-
-              <div className="text-center min-w-0 px-2">
-                <div className="text-xs font-semibold text-white truncate max-w-[180px] tabular-nums">
-                  {isAlbum
-                    ? `${albumIdx + 1} / ${albumItems.length}`
-                    : lightboxMedia.kind === "video"
-                      ? t.chatRoom.videoLabel
-                      : t.chatRoom.photoLabel}
-                </div>
-                <div className="text-[10px] text-slate-300 uppercase">
-                  {lightboxMedia.msg.mediaQuality === "hd"
-                    ? t.chatRoom.qualityHd
-                    : t.chatRoom.qualityNormal}
-                  {lightboxMedia.msg.fileSize
-                    ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}`
-                    : ""}
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="min-h-12 pt-1 flex items-center justify-between text-white">
                 <button
                   type="button"
-                  onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
-                  aria-label={t.chatRoom.downloadFile}
-                  title={t.chatRoom.downloadFile}
-                  className="w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm"
+                  onClick={() => {
+                    setLightboxMenuOpen(false);
+                    setLightboxUiVisible(true);
+                    setLightboxMedia(null);
+                  }}
+                  aria-label={t.profilePage.sections.closeLabel}
+                  className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center"
                 >
-                  <Download className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setLightboxMenuOpen((v) => !v)}
-                  aria-label={t.chatRoom.mediaActionsAria}
-                  className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
-                >
-                  <MoreVertical className="w-5 h-5" />
-                </button>
+
+                <div className="text-center min-w-0 px-2">
+                  <div className="text-xs font-semibold text-white truncate max-w-[180px] tabular-nums drop-shadow-sm">
+                    {isAlbum
+                      ? `${albumIdx + 1} / ${albumItems.length}`
+                      : lightboxMedia.kind === "video"
+                        ? t.chatRoom.videoLabel
+                        : t.chatRoom.photoLabel}
+                  </div>
+                  <div className="text-[10px] text-slate-200 uppercase drop-shadow-sm">
+                    {lightboxMedia.msg.mediaQuality === "hd"
+                      ? t.chatRoom.qualityHd
+                      : t.chatRoom.qualityNormal}
+                    {lightboxMedia.msg.fileSize
+                      ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}`
+                      : ""}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
+                    aria-label={t.chatRoom.downloadFile}
+                    title={t.chatRoom.downloadFile}
+                    className="w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm"
+                  >
+                    <Download className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setLightboxMenuOpen((v) => !v)}
+                    aria-label={t.chatRoom.mediaActionsAria}
+                    className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center"
+                  >
+                    <MoreVertical className="w-5 h-5" />
+                  </button>
+                </div>
               </div>
 
               {lightboxMenuOpen && (
-                <div className="absolute end-3 top-14 z-20 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden">
+                <div className="absolute end-3 top-[calc(env(safe-area-inset-top,0px)+3.5rem)] z-30 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden">
                   <button
                     type="button"
                     onClick={() => {
@@ -8608,169 +8978,92 @@ export function ChatRoom({
               )}
             </header>
 
+            {/* Translucent Floating Bottom Bar (Album Filmstrip + 30-Day Notice) */}
             <div
-              className="relative flex-1 flex items-center justify-center p-4 min-h-0"
-              onClick={(e) => {
-                e.stopPropagation();
-                if (lightboxMenuOpen) setLightboxMenuOpen(false);
-              }}
-              onTouchStart={(e) => {
-                if (!isAlbum || e.touches.length !== 1) return;
-                lightboxTouchStartRef.current = {
-                  x: e.touches[0].clientX,
-                  y: e.touches[0].clientY,
-                };
-              }}
-              onTouchEnd={(e) => {
-                if (!isAlbum || !lightboxTouchStartRef.current || e.changedTouches.length !== 1) return;
-                const dx = e.changedTouches[0].clientX - lightboxTouchStartRef.current.x;
-                const dy = e.changedTouches[0].clientY - lightboxTouchStartRef.current.y;
-                lightboxTouchStartRef.current = null;
-                if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) * 1.2) {
-                  if (dx < 0 && albumIdx < albumItems.length - 1) {
-                    navigateAlbumLightbox(albumIdx + 1);
-                  } else if (dx > 0 && albumIdx > 0) {
-                    navigateAlbumLightbox(albumIdx - 1);
-                  }
-                }
-              }}
-            >
-              {isAlbum && albumIdx > 0 && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    navigateAlbumLightbox(albumIdx - 1);
-                  }}
-                  aria-label="Previous"
-                  className="absolute start-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs"
-                >
-                  <ChevronLeft className="w-5 h-5" />
-                </button>
-              )}
-
-              {lightboxMedia.loading || !lightboxMedia.src ? (
-                <div className="flex flex-col items-center gap-2 text-white/80">
-                  <Loader2 className="w-8 h-8 animate-spin" />
-                </div>
-              ) : lightboxMedia.kind === "image" ? (
-                <img
-                  key={lightboxMedia.msg.id}
-                  src={lightboxMedia.src}
-                  alt={lightboxMedia.msg.fileName || t.chatRoom.photoLabel}
-                  referrerPolicy="no-referrer"
-                  className="max-h-full max-w-full rounded-xl object-contain"
-                />
-              ) : (
-                <video
-                  key={lightboxMedia.msg.id}
-                  src={lightboxMedia.src}
-                  controls
-                  autoPlay
-                  playsInline
-                  className="max-h-full max-w-full rounded-xl object-contain"
-                />
-              )}
-
-              {isAlbum && albumIdx < albumItems.length - 1 && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    navigateAlbumLightbox(albumIdx + 1);
-                  }}
-                  aria-label="Next"
-                  className="absolute end-3 top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-black/50 hover:bg-black/75 text-white flex items-center justify-center backdrop-blur-xs"
-                >
-                  <ChevronRight className="w-5 h-5" />
-                </button>
-              )}
-            </div>
-
-            {/* Album Filmstrip Thumbnail Switcher */}
-            {isAlbum && (
-              <div
-                className="px-3 py-2 bg-black/75 border-t border-white/10 flex items-center justify-center gap-2 overflow-x-auto no-scrollbar shrink-0"
-                onClick={(e) => e.stopPropagation()}
-              >
-                {albumItems.map((it, idx) => {
-                  const thumbSrc = getMediaDataUrl(it);
-                  const isActive = idx === albumIdx;
-                  return (
-                    <button
-                      key={it.id}
-                      type="button"
-                      onClick={() => navigateAlbumLightbox(idx)}
-                      className={`relative w-12 h-12 rounded-lg overflow-hidden shrink-0 border-2 transition-all ${
-                        isActive
-                          ? "border-[#167BE0] scale-105 opacity-100"
-                          : "border-transparent opacity-60 hover:opacity-90"
-                      }`}
-                    >
-                      {thumbSrc ? (
-                        it.type === "video" ? (
-                          <video
-                            src={thumbSrc}
-                            muted
-                            playsInline
-                            preload="metadata"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <img
-                            src={thumbSrc}
-                            alt=""
-                            className="w-full h-full object-cover"
-                          />
-                        )
-                      ) : (
-                        <span className="w-full h-full bg-slate-800 text-white/70 flex items-center justify-center">
-                          {it.type === "video" ? (
-                            <Video className="w-4 h-4" />
-                          ) : (
-                            <ImageIcon className="w-4 h-4" />
-                          )}
-                        </span>
-                      )}
-                      {it.type === "video" && (
-                        <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
-                          <Play className="w-3.5 h-3.5 fill-current" />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* 30-Day Media Retention Notice + Quick Save Bar */}
-            <div
-              className="px-4 py-2.5 pb-safe bg-black/75 border-t border-white/10 flex items-center justify-between gap-3 text-white shrink-0"
+              className={`absolute bottom-0 inset-x-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent pt-3 pb-safe transition-opacity duration-200 ${
+                showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
+              }`}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center gap-2 min-w-0 text-xs text-slate-200">
-                <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span className="truncate">
-                  {(() => {
-                    const expAt =
-                      lightboxMedia.msg.expiresAt ??
-                      lightboxMedia.msg.createdAt + 30 * 24 * 60 * 60 * 1000;
-                    const daysLeft = Math.max(
-                      1,
-                      Math.ceil((expAt - Date.now()) / (24 * 60 * 60 * 1000))
+              {/* Album Filmstrip Thumbnail Switcher */}
+              {isAlbum && (
+                <div className="px-3 pb-2 flex items-center justify-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {albumItems.map((it, idx) => {
+                    const thumbSrc = getMediaDataUrl(it);
+                    const isActive = idx === albumIdx;
+                    return (
+                      <button
+                        key={it.id}
+                        type="button"
+                        onClick={() => navigateAlbumLightbox(idx)}
+                        className={`relative w-11 h-11 rounded-lg overflow-hidden shrink-0 border-2 transition-all ${
+                          isActive
+                            ? "border-[#167BE0] scale-105 opacity-100"
+                            : "border-white/15 opacity-65 hover:opacity-95"
+                        }`}
+                      >
+                        {thumbSrc ? (
+                          it.type === "video" ? (
+                            <video
+                              src={thumbSrc}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <img
+                              src={thumbSrc}
+                              alt=""
+                              className="w-full h-full object-cover"
+                            />
+                          )
+                        ) : (
+                          <span className="w-full h-full bg-slate-800 text-white/70 flex items-center justify-center">
+                            {it.type === "video" ? (
+                              <Video className="w-4 h-4" />
+                            ) : (
+                              <ImageIcon className="w-4 h-4" />
+                            )}
+                          </span>
+                        )}
+                        {it.type === "video" && (
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/25 text-white">
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                          </span>
+                        )}
+                      </button>
                     );
-                    return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
-                  })()}
-                </span>
+                  })}
+                </div>
+              )}
+
+              {/* 30-Day Media Retention Notice + Quick Save Bar */}
+              <div className="px-3.5 py-2 flex items-center justify-between gap-3 text-white">
+                <div className="flex items-center gap-2 min-w-0 text-xs text-slate-100 drop-shadow-sm">
+                  <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="truncate">
+                    {(() => {
+                      const expAt =
+                        lightboxMedia.msg.expiresAt ??
+                        lightboxMedia.msg.createdAt + 30 * 24 * 60 * 60 * 1000;
+                      const daysLeft = Math.max(
+                        1,
+                        Math.ceil((expAt - Date.now()) / (24 * 60 * 60 * 1000))
+                      );
+                      return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
+                    })()}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
+                  className="px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 shadow-sm"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t.chatRoom.downloadFile}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
-                className="px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{t.chatRoom.downloadFile}</span>
-              </button>
             </div>
           </div>
         );

@@ -139,14 +139,21 @@ function mergeServerAndPendingMessages(
   return [...dedupedServer, ...remainingPending];
 }
 
-function readCachedContacts(userId: string): ContactItem[] {
+function readCachedContacts(userId: string, deletedIds?: string[]): ContactItem[] {
   try {
     const raw = localStorage.getItem(`${CONTACTS_CACHE_PREFIX}${userId}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ContactItem[];
     if (!Array.isArray(parsed)) return [];
+    const deletedSet = new Set(deletedIds || []);
     return parsed
-      .filter((c) => c && c.user && typeof c.user.id === "string" && c.user.id.trim().length > 0)
+      .filter((c) => {
+        if (!c || !c.user || typeof c.user.id !== "string" || !c.user.id.trim()) {
+          return false;
+        }
+        const cid = c.user.id.trim();
+        return !deletedSet.has(cid) && !dbService.isContactDeleted(userId, cid);
+      })
       .map((c) => ({
         ...c,
         user: {
@@ -204,7 +211,12 @@ export default function App() {
   const [restoringSession, setRestoringSession] = useState(!initialCachedSession);
   const [activeTab, setActiveTab] = useState<TabKey>("chats");
   const [contacts, setContacts] = useState<ContactItem[]>(() =>
-    initialCachedSession ? readCachedContacts(initialCachedSession.user.id) : []
+    initialCachedSession
+      ? readCachedContacts(
+          initialCachedSession.user.id,
+          initialCachedSession.user.preferences?.deletedContactIds
+        )
+      : []
   );
   const [activePeerId, setActivePeerId] = useState<string | null>(null);
   const [messagesByPeer, setMessagesByPeer] = useState<Record<string, Message[]>>({});
@@ -593,9 +605,15 @@ export default function App() {
   const loadContacts = useCallback(async (token: string) => {
     try {
       const list = await dbService.fetchContacts(token);
-      setContacts(list);
       const uid = sessionRef.current?.user.id;
-      if (uid) writeCachedContacts(uid, list);
+      const deletedSet = new Set(prefsRef.current?.deletedContactIds || []);
+      const filtered = uid
+        ? list.filter(
+            (c) => !deletedSet.has(c.user.id) && !dbService.isContactDeleted(uid, c.user.id)
+          )
+        : list;
+      setContacts(filtered);
+      if (uid) writeCachedContacts(uid, filtered);
     } catch {
       // Retain cached list on weak network
     }
@@ -759,6 +777,10 @@ export default function App() {
       },
       onConversationAdded: (peerId) => {
         if (!peerId || peerId === uid) return;
+        const isDeleted =
+          (prefsRef.current?.deletedContactIds || []).includes(peerId) ||
+          dbService.isContactDeleted(uid, peerId);
+        if (isDeleted) return;
         const alreadyKnown = contactsRef.current.some((c) => c.user.id === peerId);
         if (!alreadyKnown && !peerId.startsWith("grp_")) {
           void dbService
@@ -797,14 +819,17 @@ export default function App() {
         setContacts((prev) => {
           const found = prev.some((c) => c.user.id === peerId);
           if (!found) {
-            if (!msg.isGroup && peerId !== uid) {
+            const isDeleted =
+              (prefsRef.current?.deletedContactIds || []).includes(peerId) ||
+              dbService.isContactDeleted(uid, peerId);
+            if (!isDeleted && !msg.isGroup && peerId !== uid) {
               void dbService
                 .addContact(token, peerId)
                 .catch(() => {})
                 .finally(() => {
                   void loadContacts(token);
                 });
-            } else {
+            } else if (!isDeleted) {
               void loadContacts(token);
             }
             return prev;
@@ -1428,7 +1453,12 @@ export default function App() {
     setMessagesByPeer({});
     setCallState(null);
     setSession(authSession);
-    setContacts(readCachedContacts(authSession.user.id));
+    setContacts(
+      readCachedContacts(
+        authSession.user.id,
+        authSession.user.preferences?.deletedContactIds
+      )
+    );
     setLanguage(authSession.user.preferredLanguage || language);
     setActiveTab("chats");
     setActivePeerId(null);
@@ -1598,8 +1628,30 @@ export default function App() {
   const handleDeleteChatFromList = useCallback(
     async (peerId: string) => {
       if (!session) return;
-      await dbService.clearChatHistory(session.token, peerId);
-      await dbService.deleteContact(session.token, peerId);
+      const deleteTask = dbService.deleteContact(session.token, peerId).catch(() => {});
+      const prevPrefs = prefsRef.current || session.user.preferences || DEFAULT_PREFERENCES;
+      const syncTimers = { ...(prevPrefs.autoDeleteTimers || {}) };
+      delete syncTimers[peerId];
+      const syncDeleted = Array.from(
+        new Set([...(prevPrefs.deletedContactIds || []), peerId])
+      );
+      prefsRef.current = {
+        ...prevPrefs,
+        deletedContactIds: syncDeleted,
+        pinnedConversationIds: (prevPrefs.pinnedConversationIds || []).filter(
+          (id) => id !== peerId
+        ),
+        mutedConversationIds: (prevPrefs.mutedConversationIds || []).filter(
+          (id) => id !== peerId
+        ),
+        privacyConversationIds: (prevPrefs.privacyConversationIds || []).filter(
+          (id) => id !== peerId
+        ),
+        hiddenConversationIds: (prevPrefs.hiddenConversationIds || []).filter(
+          (id) => id !== peerId
+        ),
+        autoDeleteTimers: syncTimers,
+      };
       setSession((prev) => {
         if (!prev) return null;
         const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
@@ -1632,14 +1684,19 @@ export default function App() {
           },
         };
       });
-      setContacts((prev) => prev.filter((c) => c.user.id !== peerId));
+      setContacts((prev) => {
+        const next = prev.filter((c) => c.user.id !== peerId);
+        writeCachedContacts(session.user.id, next);
+        return next;
+      });
       setMessagesByPeer((prev) => {
         const next = { ...prev };
         delete next[peerId];
         return next;
       });
       setActivePeerId((cur) => (cur === peerId ? null : cur));
-      loadContacts(session.token);
+      await deleteTask;
+      void loadContacts(session.token);
     },
     [session, loadContacts]
   );
@@ -1931,6 +1988,30 @@ export default function App() {
                 handleOpenChat(peerId);
               }}
               onContactDeleted={(peerId) => {
+                const prevPrefs =
+                  prefsRef.current || session.user.preferences || DEFAULT_PREFERENCES;
+                const syncTimers = { ...(prevPrefs.autoDeleteTimers || {}) };
+                delete syncTimers[peerId];
+                const syncDeleted = Array.from(
+                  new Set([...(prevPrefs.deletedContactIds || []), peerId])
+                );
+                prefsRef.current = {
+                  ...prevPrefs,
+                  deletedContactIds: syncDeleted,
+                  pinnedConversationIds: (prevPrefs.pinnedConversationIds || []).filter(
+                    (id) => id !== peerId
+                  ),
+                  mutedConversationIds: (prevPrefs.mutedConversationIds || []).filter(
+                    (id) => id !== peerId
+                  ),
+                  privacyConversationIds: (prevPrefs.privacyConversationIds || []).filter(
+                    (id) => id !== peerId
+                  ),
+                  hiddenConversationIds: (prevPrefs.hiddenConversationIds || []).filter(
+                    (id) => id !== peerId
+                  ),
+                  autoDeleteTimers: syncTimers,
+                };
                 setSession((prev) => {
                   if (!prev) return null;
                   const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
@@ -1963,14 +2044,18 @@ export default function App() {
                     },
                   };
                 });
-                setContacts((prev) => prev.filter((c) => c.user.id !== peerId));
+                setContacts((prev) => {
+                  const next = prev.filter((c) => c.user.id !== peerId);
+                  writeCachedContacts(session.user.id, next);
+                  return next;
+                });
                 setMessagesByPeer((prev) => {
                   const next = { ...prev };
                   delete next[peerId];
                   return next;
                 });
                 setActivePeerId((cur) => (cur === peerId ? null : cur));
-                loadContacts(session.token);
+                void loadContacts(session.token);
               }}
             />
           </Suspense>
@@ -2005,6 +2090,42 @@ export default function App() {
           language={language}
           onClose={() => setPlusMenuOpen(false)}
           onRefreshContacts={() => loadContacts(session.token)}
+          onGroupCreated={(grp) => {
+            const now = Date.now();
+            const optimisticGroup: ContactItem = {
+              user: {
+                id: grp.id,
+                name: grp.name,
+                phone: `${grp.memberCount} members`,
+                countryCode: "",
+                avatar: grp.avatar || "",
+                status: `${grp.memberCount} members`,
+                preferredLanguage: "en",
+                createdAt: now,
+                lastSeenAt: now,
+              },
+              isGroup: true,
+              memberCount: grp.memberCount,
+              lastMessage: {
+                id: `init_${grp.id}`,
+                senderId: session.user.id,
+                receiverId: grp.id,
+                senderName: session.user.name,
+                isGroup: true,
+                type: "text",
+                text: `${session.user.name} created "${grp.name}"`,
+                status: "delivered",
+                createdAt: now,
+              },
+              unreadCount: 0,
+            };
+            setContacts((prev) => {
+              const filtered = prev.filter((c) => c.user.id !== grp.id);
+              const next = [optimisticGroup, ...filtered];
+              writeCachedContacts(session.user.id, next);
+              return next;
+            });
+          }}
           onSelectChat={handleOpenChat}
           onUserUpdated={handleUserUpdated}
           onDeleteChat={handleDeleteChatFromList}
@@ -2107,7 +2228,12 @@ export default function App() {
               pendingQueueRef.current = [];
               setMessagesByPeer({});
               setActivePeerId(null);
-              setContacts(readCachedContacts(nextUser.id));
+              setContacts(
+                readCachedContacts(
+                  nextUser.id,
+                  nextUser.preferences?.deletedContactIds
+                )
+              );
               setIsAppLocked(false);
               setHiddenFolderOpen(false);
               setHiddenBarRevealed(false);

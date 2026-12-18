@@ -79,6 +79,42 @@ const AUTO_DELETE_MS: Partial<Record<AutoDeleteDuration, number>> = {
   "30d": 30 * 24 * 60 * 60 * 1000,
 };
 
+const DELETED_CONTACTS_CACHE_PREFIX = "sur_deleted_contacts_v1_";
+
+function readLocalDeletedContacts(uid: string): string[] {
+  if (!uid || typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(`${DELETED_CONTACTS_CACHE_PREFIX}${uid}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function addLocalDeletedContact(uid: string, targetUserId: string): void {
+  if (!uid || !targetUserId || typeof localStorage === "undefined") return;
+  try {
+    const next = Array.from(new Set([...readLocalDeletedContacts(uid), targetUserId]));
+    localStorage.setItem(`${DELETED_CONTACTS_CACHE_PREFIX}${uid}`, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+function removeLocalDeletedContact(uid: string, targetUserId: string): void {
+  if (!uid || !targetUserId || typeof localStorage === "undefined") return;
+  try {
+    const next = readLocalDeletedContacts(uid).filter((id) => id !== targetUserId);
+    localStorage.setItem(`${DELETED_CONTACTS_CACHE_PREFIX}${uid}`, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
 function notifyBlockedUsersChanged(): void {
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(BLOCKED_USERS_CHANGED_EVENT));
@@ -551,7 +587,10 @@ class SurDatabaseService {
         ? ((settingsRes.value.data() as { preferences?: Partial<UserPreferences> })
             .preferences || {})
         : {};
-    const deletedSet = new Set(settingsPrefs.deletedContactIds || []);
+    const deletedSet = new Set([
+      ...(settingsPrefs.deletedContactIds || []),
+      ...readLocalDeletedContacts(uid),
+    ]);
     const pinnedSet = new Set(settingsPrefs.pinnedConversationIds || []);
 
     const peerLastMessage = new Map<string, ConversationDoc["lastMessage"]>();
@@ -607,6 +646,7 @@ class SurDatabaseService {
         peer = getDemoUserById(peerId);
       }
       if (!peer) return;
+      if (deletedSet.has(peer.id || peerId)) return;
 
       const convId = getConversationId(uid, peerId);
       const existingConv = convsById.get(convId);
@@ -827,6 +867,7 @@ class SurDatabaseService {
     if (contactUserId === uid) return null;
 
     try {
+      removeLocalDeletedContact(uid, contactUserId);
       const targetSnap = await getDoc(doc(firebaseDb, "users", contactUserId));
       const demoTarget = getDemoUserById(contactUserId);
       if (!targetSnap.exists() && !demoTarget) return null;
@@ -886,55 +927,87 @@ class SurDatabaseService {
     }
   }
 
+  isContactDeleted(uid: string, peerId: string): boolean {
+    if (!uid || !peerId) return false;
+    return readLocalDeletedContacts(uid).includes(peerId);
+  }
+
   async deleteContact(token: string, targetUserId: string): Promise<void> {
+    if (!targetUserId) return;
     if (token.startsWith("local_tok_")) {
       localStore.deleteContact(token, targetUserId);
       return;
     }
     const uid = requireFirebaseUid();
+    // Synchronously mark deleted locally so concurrent realtime listeners or refreshes never resurrect it
+    addLocalDeletedContact(uid, targetUserId);
     knownConversationIds.delete(getConversationId(uid, targetUserId));
-    try {
-      await deleteDoc(doc(firebaseDb, "users", uid, "contacts", targetUserId));
-    } catch {
+
+    // Delete contact doc & clear 1-to-1 chat history in parallel so slow/failing history deletes never block contact deletion
+    const contactCleanup = deleteDoc(
+      doc(firebaseDb, "users", uid, "contacts", targetUserId)
+    ).catch(() => {
       // Contact doc might not exist yet for demo/conversation-only peers
-    }
-    try {
-      const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
-      const sSnap = await getDoc(settingsRef);
-      const existingPrefs = sSnap.exists()
-        ? ((sSnap.data() as { preferences?: Partial<UserPreferences> }).preferences || {})
-        : {};
-      const nextTimers = { ...(existingPrefs.autoDeleteTimers || {}) };
-      delete nextTimers[targetUserId];
-      await setDoc(
-        settingsRef,
-        {
-          preferences: stripUndefinedDeep({
-            ...existingPrefs,
-            deletedContactIds: Array.from(
-              new Set([...(existingPrefs.deletedContactIds || []), targetUserId])
-            ),
-            pinnedConversationIds: (existingPrefs.pinnedConversationIds || []).filter(
-              (id) => id !== targetUserId
-            ),
-            mutedConversationIds: (existingPrefs.mutedConversationIds || []).filter(
-              (id) => id !== targetUserId
-            ),
-            privacyConversationIds: (existingPrefs.privacyConversationIds || []).filter(
-              (id) => id !== targetUserId
-            ),
-            hiddenConversationIds: (existingPrefs.hiddenConversationIds || []).filter(
-              (id) => id !== targetUserId
-            ),
-            autoDeleteTimers: nextTimers,
-          }),
-          updatedAt: Date.now(),
-        },
-        { merge: true }
-      );
-    } catch {
-      // Best-effort settings update
-    }
+    });
+    const historyCleanup = !targetUserId.startsWith("grp_")
+      ? this.clearChatHistory(token, targetUserId).catch(() => {})
+      : Promise.resolve();
+
+    const settingsSync = (async () => {
+      try {
+        const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+        const sSnap = await withNetworkTimeout(
+          getDoc(settingsRef),
+          4_000,
+          "Load settings"
+        );
+        const existingPrefs = sSnap.exists()
+          ? ((sSnap.data() as { preferences?: Partial<UserPreferences> }).preferences || {})
+          : {};
+        const nextTimers = { ...(existingPrefs.autoDeleteTimers || {}) };
+        delete nextTimers[targetUserId];
+        const mergedDeleted = Array.from(
+          new Set([
+            ...(existingPrefs.deletedContactIds || []),
+            ...readLocalDeletedContacts(uid),
+            targetUserId,
+          ])
+        );
+        await withNetworkTimeout(
+          setDoc(
+            settingsRef,
+            {
+              preferences: stripUndefinedDeep({
+                ...existingPrefs,
+                deletedContactIds: mergedDeleted,
+                pinnedConversationIds: (existingPrefs.pinnedConversationIds || []).filter(
+                  (id) => id !== targetUserId
+                ),
+                mutedConversationIds: (existingPrefs.mutedConversationIds || []).filter(
+                  (id) => id !== targetUserId
+                ),
+                privacyConversationIds: (existingPrefs.privacyConversationIds || []).filter(
+                  (id) => id !== targetUserId
+                ),
+                hiddenConversationIds: (existingPrefs.hiddenConversationIds || []).filter(
+                  (id) => id !== targetUserId
+                ),
+                autoDeleteTimers: nextTimers,
+              }),
+              updatedAt: Date.now(),
+            },
+            { merge: true }
+          ),
+          4_000,
+          "Save deleted contact"
+        );
+      } catch {
+        // Local deleted-contact cache still prevents resurrection offline or during transient rules/network issues
+      }
+    })();
+
+    await Promise.allSettled([contactCleanup, settingsSync]);
+    void historyCleanup;
   }
 
   async reportUser(
@@ -1182,10 +1255,22 @@ class SurDatabaseService {
       return localStore.createGroup(token, name, memberIds, avatar);
     }
     const uid = requireFirebaseUid();
-    const mySnap = await getDoc(doc(firebaseDb, "users", uid));
-    const myName = mySnap.exists() ? (mySnap.data() as User).name : "SUR User";
+    let myName = firebaseAuth.currentUser?.displayName || "SUR User";
+    try {
+      const mySnap = await getDoc(doc(firebaseDb, "users", uid));
+      if (mySnap.exists()) {
+        const fetchedName = ((mySnap.data() as User).name || "").trim();
+        if (fetchedName) myName = fetchedName;
+      }
+    } catch {
+      // Keep displayName / default fallback if profile read is slow or blocked
+    }
+    myName = myName.slice(0, 60) || "SUR User";
     const groupId = makeId("grp");
-    const uniqueMembers = Array.from(new Set([uid, ...memberIds])).slice(0, 100);
+    const sanitizedMemberIds = (memberIds || []).filter(
+      (id): id is string => typeof id === "string" && id.trim().length > 0 && id.trim().length <= 128
+    );
+    const uniqueMembers = Array.from(new Set([uid, ...sanitizedMemberIds])).slice(0, 100);
     const cleanName = name.trim().slice(0, 60) || "SUR Group";
     const cleanAvatar = (avatar || "").trim();
     const now = Date.now();
@@ -1219,10 +1304,15 @@ class SurDatabaseService {
         lastMessage: toLastMessageSummary(firstMsg),
         updatedAt: now,
       });
-      await setDoc(
-        doc(firebaseDb, "conversations", groupId, "messages", firstMsg.id),
-        firstMsg
-      );
+      markConversationKnown(groupId);
+      try {
+        await setDoc(
+          doc(firebaseDb, "conversations", groupId, "messages", firstMsg.id),
+          firstMsg
+        );
+      } catch {
+        // Non-fatal if initial welcome message hits a transient rules read race right after creating the conversation
+      }
       if (cleanAvatar) {
         saveGroupPhoto(groupId, cleanAvatar);
       }
@@ -2181,6 +2271,82 @@ class SurDatabaseService {
         OperationType.DELETE,
         `conversations/${convId}/messages/${messageId}`
       );
+    }
+  }
+
+  async deleteMessagesBatch(
+    token: string,
+    peerId: string,
+    messageIds: string[]
+  ): Promise<void> {
+    const uniqueIds = Array.from(
+      new Set(messageIds.filter((id) => typeof id === "string" && id.trim().length > 0))
+    );
+    if (uniqueIds.length === 0) return;
+
+    if (token.startsWith("local_tok_")) {
+      for (const id of uniqueIds) {
+        localStore.deleteMessage(token, id);
+      }
+      return;
+    }
+
+    const uid = requireFirebaseUid();
+    const convId = getConversationId(uid, peerId);
+    const storagePaths: (string | undefined)[] = [];
+
+    try {
+      const results = await Promise.allSettled(
+        uniqueIds.map(async (messageId) => {
+          const targetConvId = messageConvIndex.get(messageId) || convId;
+          const msgRef = doc(firebaseDb, "conversations", targetConvId, "messages", messageId);
+          const snap = await getDoc(msgRef);
+          if (snap.exists()) {
+            const rec = snap.data() as FirestoreMessageRecord;
+            storagePaths.push(rec.mediaStoragePath);
+            await deleteDoc(msgRef);
+          }
+        })
+      );
+
+      for (const sp of storagePaths) {
+        if (sp) {
+          void deleteStorageObjectSafe(sp);
+        }
+      }
+
+      const firstErr = results.find((r) => r.status === "rejected") as
+        | PromiseRejectedResult
+        | undefined;
+
+      try {
+        const latestSnap = await getDocs(
+          query(
+            collection(firebaseDb, "conversations", convId, "messages"),
+            orderBy("createdAt", "desc"),
+            limit(1)
+          )
+        );
+        const nextLast = latestSnap.empty
+          ? null
+          : toLastMessageSummary(latestSnap.docs[0].data() as Message);
+        await updateDoc(doc(firebaseDb, "conversations", convId), {
+          lastMessage: nextLast,
+          updatedAt: Date.now(),
+        });
+      } catch {
+        // Ignore if conversation doc was already removed or empty
+      }
+
+      if (firstErr && results.every((r) => r.status === "rejected")) {
+        handleFirestoreError(
+          firstErr.reason,
+          OperationType.DELETE,
+          `conversations/${convId}/messages`
+        );
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `conversations/${convId}/messages`);
     }
   }
 

@@ -84,20 +84,13 @@ export function subscribeNetworkQuality(onChange: () => void): () => void {
  * Works across Android WebView, Chrome, Safari, and Firefox.
  */
 export function buildCleanAudioConstraints(weakNet: boolean): MediaTrackConstraints {
-  const base: MediaTrackConstraints & Record<string, unknown> = {
-    echoCancellation: { ideal: true },
+  const base: MediaTrackConstraints = {
+    echoCancellation: true,
     noiseSuppression: { ideal: true },
-    autoGainControl: { ideal: true },
+    autoGainControl: { ideal: false },
     channelCount: { ideal: 1 },
-    sampleRate: { ideal: weakNet ? 16000 : 24000 },
+    sampleRate: { ideal: weakNet ? 24000 : 48000 },
     sampleSize: { ideal: 16 },
-    // Chromium / Android WebView extra hardware voice-isolation hints (ignored safely elsewhere)
-    googEchoCancellation: true,
-    googAutoGainControl: true,
-    googNoiseSuppression: true,
-    googNoiseSuppression2: true,
-    googHighpassFilter: true,
-    googTypingNoiseDetection: true,
   };
   return base;
 }
@@ -173,15 +166,15 @@ export function enforceCallAudioTrackProcessing(stream: MediaStream | null): voi
 }
 
 /**
- * Adaptive Opus voice-note bitrate so voice stays crisp yet tiny on slow mobile networks.
- * - Ultra-weak (2G/slow-2G): 14 kbps (~1.75 KB/sec)
- * - Weak / Low-Data Mode:    18 kbps (~2.25 KB/sec)
- * - Fast Wi-Fi / 4G-5G:      28 kbps (~3.5 KB/sec)
+ * Adaptive Opus voice-note bitrate for natural, clear speech without artifacts.
+ * - Ultra-weak (2G/slow-2G): 24 kbps (~3 KB/sec)
+ * - Weak / Low-Data Mode:    32 kbps (~4 KB/sec)
+ * - Fast Wi-Fi / 4G-5G:      48 kbps (~6 KB/sec)
  */
 export function getAdaptiveVoiceBitrate(lowDataMode: boolean): number {
-  if (isUltraWeakNetwork()) return 14000;
-  if (isWeakNetworkConnection(lowDataMode)) return 18000;
-  return 28000;
+  if (isUltraWeakNetwork()) return 24000;
+  if (isWeakNetworkConnection(lowDataMode)) return 32000;
+  return 48000;
 }
 
 /**
@@ -435,7 +428,8 @@ export function enhanceVoiceStreamClarity(
 }
 
 /**
- * Acquires a noise-reduced, voice-isolated microphone stream with graceful fallbacks.
+ * Acquires a natural, echo-cancelled microphone stream for voice messages
+ * without aggressive noise gating or AGC gain pumping.
  */
 export async function acquireCleanVoiceRecordingStream(
   lowDataMode: boolean
@@ -451,14 +445,34 @@ export async function acquireCleanVoiceRecordingStream(
       rawStream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
+          noiseSuppression: { ideal: true },
+          autoGainControl: { ideal: false },
+          channelCount: { ideal: 1 },
         },
       });
     } catch {
       rawStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     }
   }
-  return enhanceVoiceStreamClarity(rawStream, weakNet);
+  for (const track of rawStream.getAudioTracks()) {
+    try {
+      if ("contentHint" in track) {
+        track.contentHint = "speech";
+      }
+    } catch {
+      // Ignore read-only contentHint on older WebViews
+    }
+  }
+  return {
+    stream: rawStream,
+    cleanup: () => {
+      rawStream.getTracks().forEach((tr) => {
+        try {
+          tr.stop();
+        } catch {
+          // Ignore
+        }
+      });
+    },
+  };
 }
