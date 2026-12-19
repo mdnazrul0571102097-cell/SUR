@@ -22,6 +22,12 @@ final class SurCallPrefs {
     private static final String KEY_TOKEN_UPDATED_AT = "token_updated_at";
     private static final String KEY_ACTIVE_INCOMING_CALL_ID = "active_incoming_call_id";
     private static final String KEY_HANDLED_CALL_IDS = "handled_call_ids";
+    private static final String KEY_MSG_SOUND = "msg_sound";
+    private static final String KEY_MSG_VIBRATE = "msg_vibrate";
+    private static final String KEY_MSG_TONE = "msg_tone";
+    private static final String KEY_MUTED_IDS = "muted_ids";
+    private static final String KEY_LAST_MSG_CHECKED_AT = "last_msg_checked_at";
+    private static final String KEY_NOTIFIED_MSG_IDS = "notified_msg_ids";
 
     private SurCallPrefs() {}
 
@@ -160,6 +166,74 @@ final class SurCallPrefs {
         if (sb.length() > 0) sb.append(',');
         sb.append(callId);
         prefs(ctx).edit().putString(KEY_HANDLED_CALL_IDS, sb.toString()).apply();
+    }
+
+    static void saveMessagePrefs(
+        Context ctx,
+        boolean msgSoundEnabled,
+        boolean msgVibrationEnabled,
+        String messageTone,
+        String mutedIdsCsv
+    ) {
+        if (ctx == null) return;
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        ed.putBoolean(KEY_MSG_SOUND, msgSoundEnabled);
+        ed.putBoolean(KEY_MSG_VIBRATE, msgVibrationEnabled);
+        ed.putString(
+            KEY_MSG_TONE,
+            messageTone != null && !messageTone.trim().isEmpty() ? messageTone.trim() : "sur_note"
+        );
+        ed.putString(KEY_MUTED_IDS, mutedIdsCsv != null ? mutedIdsCsv : "");
+        ed.apply();
+    }
+
+    static boolean isMessageSoundEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_MSG_SOUND, true);
+    }
+
+    static boolean isMessageVibrationEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_MSG_VIBRATE, true);
+    }
+
+    static String getMessageTone(Context ctx) {
+        return prefs(ctx).getString(KEY_MSG_TONE, "sur_note");
+    }
+
+    static boolean isMutedConversation(Context ctx, String peerId) {
+        if (peerId == null || peerId.isEmpty()) return false;
+        return parseCsvSet(prefs(ctx).getString(KEY_MUTED_IDS, "")).contains(peerId);
+    }
+
+    static long getLastMsgCheckedAt(Context ctx) {
+        return prefs(ctx).getLong(KEY_LAST_MSG_CHECKED_AT, 0L);
+    }
+
+    static void setLastMsgCheckedAt(Context ctx, long timestampMs) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putLong(KEY_LAST_MSG_CHECKED_AT, timestampMs).apply();
+    }
+
+    static synchronized boolean isMessageNotified(Context ctx, String msgId) {
+        if (ctx == null || msgId == null || msgId.isEmpty()) return false;
+        return parseCsvSet(prefs(ctx).getString(KEY_NOTIFIED_MSG_IDS, "")).contains(msgId);
+    }
+
+    static synchronized void markMessageNotified(Context ctx, String msgId) {
+        if (ctx == null || msgId == null || msgId.isEmpty()) return;
+        String current = prefs(ctx).getString(KEY_NOTIFIED_MSG_IDS, "");
+        String[] parts = current.isEmpty() ? new String[0] : current.split(",");
+        StringBuilder sb = new StringBuilder();
+        int start = Math.max(0, parts.length - 60);
+        for (int i = start; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (!p.isEmpty() && !p.equals(msgId)) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(p);
+            }
+        }
+        if (sb.length() > 0) sb.append(',');
+        sb.append(msgId);
+        prefs(ctx).edit().putString(KEY_NOTIFIED_MSG_IDS, sb.toString()).apply();
     }
 
     private static Set<String> parseCsvSet(String csv) {

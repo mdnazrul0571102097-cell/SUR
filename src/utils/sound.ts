@@ -287,8 +287,10 @@ export function installAudioAutoplayUnlock(): void {
 }
 
 function getNativeRingtonePlugin(): {
-  startIncomingRingtone?: () => Promise<void> | void;
+  startIncomingRingtone?: (opts?: { sound?: boolean; vibrate?: boolean }) => Promise<void> | void;
   stopIncomingRingtone?: () => Promise<void> | void;
+  startOutgoingRingback?: () => Promise<void> | void;
+  stopOutgoingRingback?: () => Promise<void> | void;
 } | null {
   try {
     const cap = (
@@ -296,8 +298,10 @@ function getNativeRingtonePlugin(): {
         Capacitor?: {
           Plugins?: {
             SurBack?: {
-              startIncomingRingtone?: () => Promise<void> | void;
+              startIncomingRingtone?: (opts?: { sound?: boolean; vibrate?: boolean }) => Promise<void> | void;
               stopIncomingRingtone?: () => Promise<void> | void;
+              startOutgoingRingback?: () => Promise<void> | void;
+              stopOutgoingRingback?: () => Promise<void> | void;
             };
           };
         };
@@ -331,7 +335,9 @@ export function stopAllAppSounds(): void {
   }
   activeSoundStoppers.clear();
   try {
-    void getNativeRingtonePlugin()?.stopIncomingRingtone?.();
+    const native = getNativeRingtonePlugin();
+    void native?.stopIncomingRingtone?.();
+    void native?.stopOutgoingRingback?.();
   } catch {
     // Ignore native ringtone stop errors
   }
@@ -645,10 +651,11 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
   let stopCurrent = () => {};
   let pauseTimer: ReturnType<typeof setTimeout> | null = null;
   let active = true;
+  let webFallbackStarted = false;
 
   const dialPulse: ToneStep[] = [
-    { freq: 440, startSec: 0.0, durationSec: 1.35, type: "sine", gain: 0.085 },
-    { freq: 480, startSec: 0.0, durationSec: 1.35, type: "sine", gain: 0.075 },
+    { freq: 440, startSec: 0.0, durationSec: 1.4, type: "sine", gain: 0.28 },
+    { freq: 480, startSec: 0.0, durationSec: 1.4, type: "sine", gain: 0.24 },
   ];
 
   const playCycle = () => {
@@ -662,19 +669,92 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
     });
   };
 
-  playCycle();
+  const startWebFallback = () => {
+    if (!active || webFallbackStarted) return;
+    webFallbackStarted = true;
+    playCycle();
+  };
+
+  const nativePlugin = getNativeRingtonePlugin();
+  let triedNative = false;
+  if (nativePlugin?.startOutgoingRingback) {
+    triedNative = true;
+    try {
+      Promise.resolve(nativePlugin.startOutgoingRingback()).catch(() => {
+        startWebFallback();
+      });
+    } catch {
+      startWebFallback();
+    }
+  } else {
+    startWebFallback();
+  }
 
   return registerSoundStopper(() => {
     active = false;
     if (pauseTimer) clearTimeout(pauseTimer);
     stopCurrent();
+    if (triedNative) {
+      try {
+        Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+  });
+}
+
+function playLoopingAudioUrl(
+  src: string,
+  volume: number,
+  onFallback: () => () => void
+): () => void {
+  if (typeof Audio === "undefined") {
+    return onFallback();
+  }
+
+  let stopped = false;
+  let fallbackStop: (() => void) | null = null;
+  const audio = new Audio(src);
+  audio.volume = volume;
+  audio.loop = true;
+  audio.preload = "auto";
+
+  const triggerFallback = () => {
+    if (stopped || fallbackStop) return;
+    audio.onerror = null;
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore cleanup errors
+    }
+    fallbackStop = onFallback();
+  };
+
+  audio.onerror = triggerFallback;
+  audio.play().catch(triggerFallback);
+
+  return registerSoundStopper(() => {
+    stopped = true;
+    audio.onerror = null;
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore cleanup errors
+    }
+    if (fallbackStop) {
+      fallbackStop();
+      fallbackStop = null;
+    }
   });
 }
 
 /**
- * Plays the receiver's chosen SUR incoming call ringtone + vibration loudly on the
+ * Plays the receiver's chosen SUR incoming call ringtone + vibration on the
  * callee's device while an incoming call is ringing.
- * Caller stops cleanly at CALL_RING_TIMEOUT_SEC (30 seconds) or immediately upon accept/decline.
+ * Loops the ringtone naturally with ZERO artificial pause until 30s timeout or accept/decline.
  */
 export function startCallRingback(
   ringtoneId: CallRingtoneId,
@@ -682,65 +762,111 @@ export function startCallRingback(
   vibrationEnabled: boolean
 ): () => void {
   let stopCurrent = () => {};
-  let pauseTimer: ReturnType<typeof setTimeout> | null = null;
+  let vibrationTimer: ReturnType<typeof setInterval> | null = null;
   let active = true;
   let usedNativeBackup = false;
 
-  const pauseBetweenRingsMs = 1700;
-
-  const scheduleNextCycle = () => {
-    if (!active) return;
-    pauseTimer = setTimeout(() => {
-      playCycle();
-    }, pauseBetweenRingsMs);
-  };
-
-  const playCycle = () => {
-    if (!active) return;
-    if (vibrationEnabled) {
-      triggerVibration(true, [240, 180, 240, 180, 240]);
+  const stopVibrationLoop = () => {
+    if (vibrationTimer) {
+      clearInterval(vibrationTimer);
+      vibrationTimer = null;
     }
-    if (callSoundEnabled) {
-      stopCurrent();
-      stopCurrent = playRingtonePreview(ringtoneId, () => {
-        if (active) scheduleNextCycle();
-      });
-    } else {
-      pauseTimer = setTimeout(() => {
-        playCycle();
-      }, 2500);
-    }
-  };
-
-  // If HTMLAudio fails due to WebView autoplay block on older Android devices, fall back to native Android ringtone
-  if (callSoundEnabled) {
-    const ctx = getSharedAudioContext();
-    const nativePlugin = getNativeRingtonePlugin();
-    if (nativePlugin?.startIncomingRingtone && (!ctx || ctx.state === "suspended")) {
-      usedNativeBackup = true;
-      void nativePlugin.startIncomingRingtone();
-      if (vibrationEnabled) {
-        const vibTick = () => {
-          if (!active) return;
-          triggerVibration(true, [240, 180, 240]);
-          pauseTimer = setTimeout(vibTick, 2400);
-        };
-        vibTick();
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(0);
       }
-    } else {
-      playCycle();
+    } catch {
+      // Ignore
     }
+  };
+
+  const startWebVibrationLoop = () => {
+    if (!vibrationEnabled || vibrationTimer) return;
+    triggerVibration(true, [420, 280, 420]);
+    vibrationTimer = setInterval(() => {
+      if (!active) return;
+      triggerVibration(true, [420, 280, 420]);
+    }, 2020);
+  };
+
+  const startSynthLoop = (id: Exclude<CallRingtoneId, "custom">) => {
+    if (!active) return;
+    const steps = RINGTONE_PATTERNS[id] || RINGTONE_PATTERNS.sur_chime;
+    const loopOnce = () => {
+      if (!active) return;
+      stopCurrent();
+      stopCurrent = playSynthSteps(steps, () => {
+        if (active) loopOnce();
+      });
+    };
+    loopOnce();
+    return () => {
+      stopCurrent();
+    };
+  };
+
+  const startContinuousRingtone = () => {
+    if (!active || !callSoundEnabled) return;
+    const builtinId: Exclude<CallRingtoneId, "custom"> =
+      ringtoneId === "custom" ? "sur_chime" : ringtoneId;
+    const builtinUrl = BUILTIN_RINGTONE_URLS[builtinId] || surDefaultRingtoneUrl;
+
+    if (ringtoneId === "custom") {
+      const syncUrl = getCustomToneUrlSync("call");
+      if (syncUrl) {
+        stopCurrent = playLoopingAudioUrl(syncUrl, 0.9, () =>
+          playLoopingAudioUrl(surDefaultRingtoneUrl, 0.9, () =>
+            startSynthLoop("sur_chime") ?? (() => {})
+          )
+        );
+        return;
+      }
+      void getCustomToneUrl("call").then((asyncUrl) => {
+        if (!active) return;
+        const target = asyncUrl || surDefaultRingtoneUrl;
+        stopCurrent = playLoopingAudioUrl(target, 0.9, () =>
+          playLoopingAudioUrl(surDefaultRingtoneUrl, 0.9, () =>
+            startSynthLoop("sur_chime") ?? (() => {})
+          )
+        );
+      });
+      return;
+    }
+
+    stopCurrent = playLoopingAudioUrl(builtinUrl, 0.9, () =>
+      startSynthLoop(builtinId) ?? (() => {})
+    );
+  };
+
+  // On Android native when WebView audio context is suspended, delegate BOTH sound & vibration
+  // to the single native Ringtone/Vibrator engine so nothing ever double-plays.
+  const ctx = getSharedAudioContext();
+  const nativePlugin = getNativeRingtonePlugin();
+  if (nativePlugin?.startIncomingRingtone && (!ctx || ctx.state === "suspended")) {
+    usedNativeBackup = true;
+    void Promise.resolve(
+      nativePlugin.startIncomingRingtone({
+        sound: callSoundEnabled,
+        vibrate: vibrationEnabled,
+      })
+    ).catch(() => {
+      if (!active) return;
+      usedNativeBackup = false;
+      startContinuousRingtone();
+      startWebVibrationLoop();
+    });
   } else {
-    playCycle();
+    startContinuousRingtone();
+    startWebVibrationLoop();
   }
 
   return registerSoundStopper(() => {
     active = false;
-    if (pauseTimer) clearTimeout(pauseTimer);
+    stopVibrationLoop();
     stopCurrent();
     if (usedNativeBackup) {
       try {
-        void getNativeRingtonePlugin()?.stopIncomingRingtone?.();
+        void nativePlugin?.stopIncomingRingtone?.();
       } catch {
         // Ignore
       }

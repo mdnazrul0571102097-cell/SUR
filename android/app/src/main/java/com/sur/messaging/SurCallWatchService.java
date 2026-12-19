@@ -25,6 +25,7 @@ public class SurCallWatchService extends Service {
 
     private ScheduledExecutorService scheduler;
     private String currentRingingCallId = "";
+    private int pollTick = 0;
 
     static void ensureRunning(Context ctx) {
         if (ctx == null) return;
@@ -117,11 +118,19 @@ public class SurCallWatchService extends Service {
         if (scheduler != null && !scheduler.isShutdown()) return;
         scheduler = Executors.newSingleThreadScheduledExecutor();
         scheduler.scheduleWithFixedDelay(
-            this::pollFirestoreForRingingCall,
+            this::runBackgroundPollTick,
             3L,
             POLL_INTERVAL_SEC,
             TimeUnit.SECONDS
         );
+    }
+
+    private void runBackgroundPollTick() {
+        pollFirestoreForRingingCall();
+        pollTick++;
+        if (pollTick % 2 == 0) {
+            pollFirestoreForNewMessages();
+        }
     }
 
     private void pollFirestoreForRingingCall() {
@@ -272,9 +281,203 @@ public class SurCallWatchService extends Service {
         }
     }
 
+    private void pollFirestoreForNewMessages() {
+        try {
+            String uid = SurCallPrefs.getUid(this);
+            String projectId = SurCallPrefs.getProjectId(this);
+            if (uid.isEmpty() || projectId.isEmpty()) return;
+
+            // Avoid duplicate OS notifications while the app is open in foreground
+            if (SurBackPlugin.isAppCurrentlyForeground()) return;
+
+            String idToken = SurCallNotificationHelper.ensureValidFirebaseIdToken(this);
+            if (idToken.isEmpty()) return;
+
+            String endpoint =
+                "https://firestore.googleapis.com/v1/projects/"
+                    + projectId
+                    + "/databases/(default)/documents:runQuery";
+            URL url = new URL(endpoint);
+            HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+            try {
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Authorization", "Bearer " + idToken);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                conn.setDoOutput(true);
+
+                // Single-field query on participantIds array-contains uid (zero composite index required)
+                JSONObject structuredQuery = new JSONObject();
+                structuredQuery.put(
+                    "from",
+                    new JSONArray().put(new JSONObject().put("collectionId", "conversations"))
+                );
+                structuredQuery.put(
+                    "where",
+                    new JSONObject().put(
+                        "fieldFilter",
+                        new JSONObject()
+                            .put("field", new JSONObject().put("fieldPath", "participantIds"))
+                            .put("op", "ARRAY_CONTAINS")
+                            .put("value", new JSONObject().put("stringValue", uid))
+                    )
+                );
+                structuredQuery.put("limit", 25);
+
+                JSONObject body = new JSONObject().put("structuredQuery", structuredQuery);
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bytes);
+                }
+
+                int code = conn.getResponseCode();
+                if (code == 401) {
+                    SurCallPrefs.updateTokens(this, "", "");
+                    return;
+                }
+                if (code != 200) return;
+
+                String resp = SurCallNotificationHelper.readStream(conn.getInputStream());
+                if (resp.isEmpty()) return;
+
+                JSONArray results = new JSONArray(resp);
+                long lastChecked = SurCallPrefs.getLastMsgCheckedAt(this);
+                long maxSeenAt = lastChecked;
+                boolean isFirstBaseline = (lastChecked <= 0L);
+
+                boolean msgSound = SurCallPrefs.isMessageSoundEnabled(this);
+                boolean msgVibrate = SurCallPrefs.isMessageVibrationEnabled(this);
+                String msgTone = SurCallPrefs.getMessageTone(this);
+
+                for (int i = 0; i < results.length(); i++) {
+                    JSONObject row = results.optJSONObject(i);
+                    if (row == null || !row.has("document")) continue;
+                    JSONObject docObj = row.optJSONObject("document");
+                    if (docObj == null) continue;
+                    JSONObject fields = docObj.optJSONObject("fields");
+                    if (fields == null) continue;
+
+                    JSONObject lastMsgField = fields.optJSONObject("lastMessage");
+                    if (lastMsgField == null) continue;
+                    JSONObject mapValue = lastMsgField.optJSONObject("mapValue");
+                    if (mapValue == null) continue;
+                    JSONObject msgFields = mapValue.optJSONObject("fields");
+                    if (msgFields == null) continue;
+
+                    long createdAt = readNum(msgFields, "createdAt");
+                    if (createdAt > maxSeenAt) {
+                        maxSeenAt = createdAt;
+                    }
+                    if (isFirstBaseline) continue;
+
+                    String msgId = readStr(msgFields, "id");
+                    String senderId = readStr(msgFields, "senderId");
+                    if (msgId.isEmpty() || senderId.isEmpty() || senderId.equals(uid)) continue;
+                    if (createdAt <= lastChecked) continue;
+                    if (SurCallPrefs.isMessageNotified(this, msgId)) continue;
+
+                    boolean isGroup = readBool(fields, "isGroup");
+                    String convId = readStr(fields, "id");
+                    String peerId = isGroup ? convId : findOtherParticipant(fields, uid);
+                    if (peerId.isEmpty()) peerId = senderId;
+
+                    if (SurCallPrefs.isMutedConversation(this, peerId)
+                        || SurCallPrefs.isHiddenCaller(this, peerId)) {
+                        SurCallPrefs.markMessageNotified(this, msgId);
+                        continue;
+                    }
+
+                    String senderName = readStr(msgFields, "senderName");
+                    String groupName = readStr(fields, "groupName");
+                    String title = isGroup && !groupName.isEmpty()
+                        ? groupName
+                        : (!senderName.isEmpty() ? senderName : "SUR");
+                    String preview = formatMessagePreview(msgFields, isGroup, senderName);
+
+                    SurCallPrefs.markMessageNotified(this, msgId);
+                    SurBackPlugin.postMessageNotification(
+                        this,
+                        title,
+                        preview,
+                        peerId,
+                        msgSound,
+                        msgVibrate,
+                        msgTone
+                    );
+                }
+
+                if (isFirstBaseline) {
+                    long baseline = Math.max(maxSeenAt, System.currentTimeMillis());
+                    SurCallPrefs.setLastMsgCheckedAt(this, baseline);
+                } else if (maxSeenAt > lastChecked) {
+                    SurCallPrefs.setLastMsgCheckedAt(this, maxSeenAt);
+                }
+            } finally {
+                conn.disconnect();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String findOtherParticipant(JSONObject fields, String uid) {
+        JSONObject pField = fields.optJSONObject("participantIds");
+        if (pField == null) return "";
+        JSONObject arrVal = pField.optJSONObject("arrayValue");
+        if (arrVal == null) return "";
+        JSONArray values = arrVal.optJSONArray("values");
+        if (values == null) return "";
+        for (int i = 0; i < values.length(); i++) {
+            JSONObject v = values.optJSONObject(i);
+            if (v == null) continue;
+            String p = v.optString("stringValue", "");
+            if (!p.isEmpty() && !p.equals(uid)) return p;
+        }
+        return "";
+    }
+
+    private static String formatMessagePreview(JSONObject msgFields, boolean isGroup, String senderName) {
+        String base;
+        if (readBool(msgFields, "isPrivate")) {
+            base = "New message";
+        } else {
+            String type = readStr(msgFields, "type");
+            String text = readStr(msgFields, "text").trim();
+            if ("voice".equals(type)) {
+                long dur = readNum(msgFields, "durationSec");
+                base = dur > 0 ? ("Voice message · " + dur + "s") : "Voice message";
+            } else if ("image".equals(type)) {
+                base = text.isEmpty() ? "Photo" : ("Photo: " + text);
+            } else if ("video".equals(type)) {
+                base = text.isEmpty() ? "Video" : ("Video: " + text);
+            } else if ("file".equals(type)) {
+                String fn = readStr(msgFields, "fileName");
+                base = fn.isEmpty() ? "Document" : fn;
+            } else if ("location".equals(type)) {
+                base = "Shared location";
+            } else if ("contact".equals(type)) {
+                base = text.isEmpty() ? "Contact" : text;
+            } else if ("missed_call".equals(type)) {
+                String ct = readStr(msgFields, "callType");
+                base = "video".equals(ct) ? "Missed video call" : "Missed audio call";
+            } else {
+                base = text.isEmpty() ? "New message" : text;
+            }
+        }
+        if (isGroup && senderName != null && !senderName.trim().isEmpty()) {
+            return senderName.trim() + ": " + base;
+        }
+        return base;
+    }
+
     private static String readStr(JSONObject fields, String key) {
         JSONObject f = fields.optJSONObject(key);
         return f != null ? f.optString("stringValue", "") : "";
+    }
+
+    private static boolean readBool(JSONObject fields, String key) {
+        JSONObject f = fields.optJSONObject(key);
+        return f != null && f.optBoolean("booleanValue", false);
     }
 
     private static long readNum(JSONObject fields, String key) {

@@ -66,6 +66,7 @@ interface VoiceCallModalProps {
   callSoundEnabled?: boolean;
   callRingtone?: CallRingtoneId;
   vibrationEnabled?: boolean;
+  suppressIncomingRingback?: boolean;
   onCallIdReady?: (callId: string) => void;
   onClose: (endedAsMissed?: boolean) => void;
   onDeclineWithMessage?: (text: string) => void | Promise<void>;
@@ -177,6 +178,7 @@ export function VoiceCallModal({
   callSoundEnabled = true,
   callRingtone = "sur_chime",
   vibrationEnabled = true,
+  suppressIncomingRingback = false,
   onCallIdReady,
   onClose,
   onDeclineWithMessage,
@@ -412,9 +414,9 @@ export function VoiceCallModal({
     const el = audioSinkElRef.current as
       | (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> })
       | null;
-    if (!el || typeof el.setSinkId !== "function" || !sinkId) return;
+    if (!el || typeof el.setSinkId !== "function") return;
     try {
-      await el.setSinkId(sinkId);
+      await el.setSinkId(sinkId || "default");
     } catch {
       // Ignore browser sink routing restrictions
     }
@@ -715,9 +717,7 @@ export function VoiceCallModal({
     const initializeCall = async () => {
       // Engage Android MODE_IN_COMMUNICATION + AudioFocus + route BEFORE getUserMedia for outgoing calls
       if (initialPhase !== "incoming") {
-        stopAllAppSounds();
         await notifyNativeCallActive(true, callType === "video");
-        await notifyNativeAudioOutput(initialAudioMode);
         if (cancelled || !mountedRef.current) return;
       }
 
@@ -890,22 +890,30 @@ export function VoiceCallModal({
   // Play loud SUR ringtone + vibration ONLY on receiver (incoming);
   // play soft classic telephone dial tone ("tuuut... tuuut...") ONLY on caller (outgoing) with NO vibration.
   useEffect(() => {
-    if (!peer || phase === "active" || ringElapsed >= CALL_RING_TIMEOUT_SEC) {
+    if (
+      !peer ||
+      phase === "active" ||
+      (phase === "outgoing" && rtcState === "connected") ||
+      ringElapsed >= CALL_RING_TIMEOUT_SEC
+    ) {
       return;
     }
     if (phase === "outgoing") {
       if (!callSoundEnabled) return;
       return startOutgoingDialTone(callSoundEnabled);
     }
+    if (suppressIncomingRingback) return;
     if (!callSoundEnabled && !vibrationEnabled) return;
     return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
   }, [
     peer,
     phase,
+    rtcState,
     ringElapsed >= CALL_RING_TIMEOUT_SEC,
     callRingtone,
     callSoundEnabled,
     vibrationEnabled,
+    suppressIncomingRingback,
   ]);
 
   // Auto-end unanswered call after 30 seconds
@@ -1132,10 +1140,12 @@ export function VoiceCallModal({
   const handleSelectAudioOutput = useCallback(
     (mode: AudioOutputMode, deviceId?: string) => {
       setAudioOutput(mode);
-      void notifyNativeAudioOutput(mode);
       if (deviceId) {
         setSelectedSinkId(deviceId);
         void applySinkId(deviceId);
+      } else if (mode !== "bluetooth") {
+        setSelectedSinkId("");
+        void applySinkId("");
       }
       setAudioSheetOpen(false);
     },

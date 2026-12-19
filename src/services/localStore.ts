@@ -195,12 +195,19 @@ function createInitialStore(): LocalStoreData {
 
 function toPublicUser(user: LocalUser): User {
   const { twoStepPin: _pin, ...rest } = user;
+  const prefs = {
+    ...DEFAULT_PREFERENCES,
+    ...(rest.preferences || {}),
+  };
   return {
     ...rest,
-    preferences: {
-      ...DEFAULT_PREFERENCES,
-      ...(rest.preferences || {}),
-    },
+    lastSeenVisibility: prefs.lastSeenVisibility,
+    profilePhotoVisibility: prefs.profilePhotoVisibility,
+    whoCanCallMe: prefs.whoCanCallMe ?? "everyone",
+    ...(Array.isArray(rest.privacyContactIds)
+      ? { privacyContactIds: rest.privacyContactIds }
+      : {}),
+    preferences: prefs,
   };
 }
 
@@ -747,15 +754,27 @@ class LocalSurStore {
       ...(user.preferences || {}),
       ...updates,
     };
+    user.lastSeenVisibility = user.preferences.lastSeenVisibility;
+    user.profilePhotoVisibility = user.preferences.profilePhotoVisibility;
+    user.whoCanCallMe = user.preferences.whoCanCallMe ?? "everyone";
+    user.privacyContactIds = [...(data.contacts[user.id] || [])];
     this.save(data);
     return toPublicUser(user);
+  }
+
+  hasTwoStepPin(token: string): boolean {
+    const data = this.load();
+    const user = this.requireUser(data, token);
+    return Boolean(user.preferences?.twoStepEnabled && user.twoStepPin);
   }
 
   verifyTwoStepPin(token: string, pin: string): boolean {
     const data = this.load();
     const user = this.requireUser(data, token);
     if (!user.twoStepPin) return true;
-    return user.twoStepPin === pin.trim();
+    const trimmed = pin.trim();
+    if (!trimmed) return false;
+    return user.twoStepPin === trimmed;
   }
 
   updateSecurityPin(
@@ -1085,9 +1104,13 @@ class LocalSurStore {
       changed = true;
     }
     if (changed) {
+      me.privacyContactIds = [...(data.contacts[me.id] || [])];
       this.save(data);
     }
-    return toPublicUser(target);
+    return {
+      ...toPublicUser(target),
+      privacyContactIds: [...(data.contacts[target.id] || [])],
+    };
   }
 
   deleteContact(token: string, targetUserId: string): User {
@@ -1096,6 +1119,7 @@ class LocalSurStore {
     data.contacts[me.id] = (data.contacts[me.id] || []).filter(
       (id) => id !== targetUserId
     );
+    me.privacyContactIds = [...data.contacts[me.id]];
     const convId = getConversationId(me.id, targetUserId);
     data.messages = data.messages.filter((m) => m.conversationId !== convId);
     const prefs: UserPreferences = {

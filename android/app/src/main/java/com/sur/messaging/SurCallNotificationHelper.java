@@ -31,7 +31,8 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 final class SurCallNotificationHelper {
-    static final String CALL_CHANNEL_ID = "sur_incoming_calls_v2";
+    static final String CALL_CHANNEL_ID = "sur_incoming_calls_v3";
+    private static final String LEGACY_CALL_CHANNEL_ID = "sur_incoming_calls_v2";
     static final String WATCH_SERVICE_CHANNEL_ID = "sur_call_watch_service_v1";
     static final String ACTION_DECLINE_CALL = "com.sur.messaging.ACTION_DECLINE_CALL";
     static final String ACTION_DISMISS_INCOMING_UI = "com.sur.messaging.ACTION_DISMISS_INCOMING_UI";
@@ -87,6 +88,13 @@ final class SurCallNotificationHelper {
                 (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
 
+            if (nm.getNotificationChannel(LEGACY_CALL_CHANNEL_ID) != null) {
+                try {
+                    nm.deleteNotificationChannel(LEGACY_CALL_CHANNEL_ID);
+                } catch (Throwable ignored) {
+                }
+            }
+
             if (nm.getNotificationChannel(CALL_CHANNEL_ID) == null) {
                 NotificationChannel callCh = new NotificationChannel(
                     CALL_CHANNEL_ID,
@@ -95,18 +103,12 @@ final class SurCallNotificationHelper {
                 );
                 callCh.setDescription("Full-screen and floating incoming audio & video call alerts");
                 callCh.enableLights(true);
-                callCh.enableVibration(true);
-                callCh.setVibrationPattern(new long[] { 0L, 400L, 260L, 400L });
+                // Sound & vibration are managed exclusively by startNativeRingtoneAndVibration()
+                // so the ringtone never plays twice and Call Sound / Vibration OFF toggles are obeyed.
+                callCh.enableVibration(false);
+                callCh.setSound(null, null);
                 callCh.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 callCh.setBypassDnd(true);
-                AudioAttributes attrs = new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build();
-                Uri ringUri = getCallRingtoneUri(ctx);
-                if (ringUri != null) {
-                    callCh.setSound(ringUri, attrs);
-                }
                 nm.createNotificationChannel(callCh);
             }
 
@@ -165,10 +167,14 @@ final class SurCallNotificationHelper {
                     Vibrator v = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
                     if (v != null && v.hasVibrator()) {
                         long[] pattern = new long[] { 0L, 420L, 280L, 420L, 900L };
+                        AudioAttributes vibAttrs = new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build();
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            v.vibrate(VibrationEffect.createWaveform(pattern, 0));
+                            v.vibrate(VibrationEffect.createWaveform(pattern, 0), vibAttrs);
                         } else {
-                            v.vibrate(pattern, 0);
+                            v.vibrate(pattern, 0, vibAttrs);
                         }
                         activeVibrator = v;
                     }
@@ -295,7 +301,8 @@ final class SurCallNotificationHelper {
                         .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                         .setOngoing(true)
                         .setAutoCancel(false)
-                        .setOnlyAlertOnce(false)
+                        .setOnlyAlertOnce(true)
+                        .setSilent(true)
                         .setTimeoutAfter(32_000L)
                         .setContentIntent(contentPi)
                         .setFullScreenIntent(fullScreenPi, true);

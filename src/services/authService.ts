@@ -32,9 +32,11 @@ import {
 import type {
   AuthSession,
   LanguageCode,
+  PrivacyAudience,
   User,
   UserPreferences,
 } from "../types/chat";
+import { normalizePrivacyAudience } from "../utils/privacy";
 import {
   COUNTRY_CODES,
   formatCountryPhoneError,
@@ -72,6 +74,7 @@ const TOKEN_STORAGE_KEY = "sur_auth_token";
 const DEVICE_ACCOUNTS_KEY = "sur_firebase_device_accounts_v1";
 const CACHED_USER_KEY = "sur_firebase_cached_user_v1";
 const FORCED_LOGOUT_REASON_KEY = "sur_forced_logout_reason_v1";
+const PENDING_TWO_STEP_KEY = "sur_pending_two_step_uid_v1";
 
 /**
  * Future OTP toggle: keep false right now so current Name + Phone login works directly.
@@ -81,6 +84,29 @@ const REQUIRE_PHONE_OTP =
   typeof import.meta !== "undefined" &&
   (import.meta as unknown as { env?: Record<string, string | undefined> }).env
     ?.VITE_SUR_REQUIRE_OTP === "true";
+
+function getPendingTwoStepUid(): string | null {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const v = localStorage.getItem(PENDING_TWO_STEP_KEY);
+    return v && v.trim() ? v.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function setPendingTwoStepUid(uid: string | null): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (uid && uid.trim()) {
+      localStorage.setItem(PENDING_TWO_STEP_KEY, uid.trim());
+    } else {
+      localStorage.removeItem(PENDING_TWO_STEP_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function setForcedLogoutReason(reason: SessionInvalidationReason): void {
   try {
@@ -321,6 +347,34 @@ function buildSanitizedProfileDoc(
       ? (b.preferredLanguage as LanguageCode)
       : "en");
 
+  const privacyPatch: Record<string, unknown> = {};
+  if (
+    b.lastSeenVisibility === "everyone" ||
+    b.lastSeenVisibility === "contacts" ||
+    b.lastSeenVisibility === "nobody"
+  ) {
+    privacyPatch.lastSeenVisibility = b.lastSeenVisibility;
+  }
+  if (
+    b.profilePhotoVisibility === "everyone" ||
+    b.profilePhotoVisibility === "contacts" ||
+    b.profilePhotoVisibility === "nobody"
+  ) {
+    privacyPatch.profilePhotoVisibility = b.profilePhotoVisibility;
+  }
+  if (
+    b.whoCanCallMe === "everyone" ||
+    b.whoCanCallMe === "contacts" ||
+    b.whoCanCallMe === "nobody"
+  ) {
+    privacyPatch.whoCanCallMe = b.whoCanCallMe;
+  }
+  if (Array.isArray(b.privacyContactIds)) {
+    privacyPatch.privacyContactIds = b.privacyContactIds
+      .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      .slice(0, 500);
+  }
+
   return {
     id: uid,
     name: (rawName || "SUR User").slice(0, 60),
@@ -343,6 +397,7 @@ function buildSanitizedProfileDoc(
         ? b.createdAt
         : fallbackNow,
     lastSeenAt: overrides.lastSeenAt,
+    ...privacyPatch,
   };
 }
 
@@ -586,6 +641,22 @@ function sanitizeAuthUser(
       typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt)
         ? data.lastSeenAt
         : now,
+    lastSeenVisibility: normalizePrivacyAudience(
+      data.lastSeenVisibility ?? prefs.lastSeenVisibility
+    ),
+    profilePhotoVisibility: normalizePrivacyAudience(
+      data.profilePhotoVisibility ?? prefs.profilePhotoVisibility
+    ),
+    whoCanCallMe: normalizePrivacyAudience(
+      data.whoCanCallMe ?? prefs.whoCanCallMe
+    ),
+    ...(Array.isArray(data.privacyContactIds)
+      ? {
+          privacyContactIds: data.privacyContactIds
+            .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+            .slice(0, 500),
+        }
+      : {}),
     preferences: prefs,
   };
 }
@@ -721,14 +792,28 @@ class SurAuthService implements AuthProvider {
     return consumeForcedLogoutReason();
   }
 
+  getPendingTwoStepUserId(): string | null {
+    return getPendingTwoStepUid();
+  }
+
+  setPendingTwoStepUserId(uid: string | null): void {
+    setPendingTwoStepUid(uid);
+  }
+
   getInstantCachedSession(): AuthSession | null {
     const savedToken = getStoredToken();
     if (!savedToken) return null;
+    const pendingUid = getPendingTwoStepUid();
     if (savedToken.startsWith("local_tok_")) {
-      return localStore.restoreSession(savedToken);
+      const restored = localStore.restoreSession(savedToken);
+      if (restored && pendingUid === restored.user.id) return null;
+      return restored;
     }
     const cachedUser = getCachedUser();
     if (!cachedUser || typeof cachedUser.id !== "string" || !cachedUser.id.trim()) {
+      return null;
+    }
+    if (pendingUid && pendingUid === cachedUser.id.trim()) {
       return null;
     }
     const mergedPrefs: UserPreferences = {
@@ -750,6 +835,17 @@ class SurAuthService implements AuthProvider {
     try {
       const firebaseUser = await waitForFirebaseAuthReady();
       if (firebaseUser) {
+        if (getPendingTwoStepUid() === firebaseUser.uid) {
+          setPendingTwoStepUid(null);
+          setStoredToken(null);
+          setCachedUser(null);
+          try {
+            await firebaseSignOut(firebaseAuth);
+          } catch {
+            // Ignore sign-out errors
+          }
+          return null;
+        }
         let profile = await fetchUserProfileWithSettings(firebaseUser.uid);
 
         // If Firebase Auth is still signed in after an app update/cache reset and Firestore profile wasn't returned yet,
@@ -915,6 +1011,12 @@ class SurAuthService implements AuthProvider {
 
     if (savedToken?.startsWith("local_tok_")) {
       const restored = localStore.restoreSession(savedToken);
+      if (restored && getPendingTwoStepUid() === restored.user.id) {
+        setPendingTwoStepUid(null);
+        setStoredToken(null);
+        localStore.signOut(savedToken);
+        return null;
+      }
       if (restored) return restored;
     }
     setStoredToken(null);
@@ -1481,6 +1583,7 @@ class SurAuthService implements AuthProvider {
 
   async signOut(token?: string): Promise<void> {
     const localNonceBeforeSignOut = getLocalSessionNonce();
+    setPendingTwoStepUid(null);
     setStoredToken(null);
     setCachedUser(null);
     cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
@@ -1562,6 +1665,7 @@ class SurAuthService implements AuthProvider {
     phone?: string,
     token?: string
   ): Promise<void> {
+    setPendingTwoStepUid(null);
     setStoredToken(null);
     setCachedUser(null);
     setForcedLogoutReason(null);
@@ -2136,10 +2240,71 @@ class SurAuthService implements AuthProvider {
       );
     }
 
+    // Mirror public privacy settings & saved contact allowlist onto users/{uid}
+    // so other users can enforce Last Seen, Profile Photo, and Who Can Call Me.
+    const privacyChanged =
+      updates.lastSeenVisibility !== undefined ||
+      updates.profilePhotoVisibility !== undefined ||
+      updates.whoCanCallMe !== undefined;
+    if (privacyChanged) {
+      try {
+        const publicPatch: {
+          lastSeenVisibility: PrivacyAudience;
+          profilePhotoVisibility: PrivacyAudience;
+          whoCanCallMe: PrivacyAudience;
+          privacyContactIds?: string[];
+        } = {
+          lastSeenVisibility: normalizePrivacyAudience(mergedPrefs.lastSeenVisibility),
+          profilePhotoVisibility: normalizePrivacyAudience(
+            mergedPrefs.profilePhotoVisibility
+          ),
+          whoCanCallMe: normalizePrivacyAudience(mergedPrefs.whoCanCallMe),
+        };
+        try {
+          const contactsSnap = await getDocs(
+            collection(firebaseDb, "users", uid, "contacts")
+          );
+          publicPatch.privacyContactIds = contactsSnap.docs
+            .map((d) => d.id)
+            .filter((id) => id && !id.startsWith("grp_"))
+            .slice(0, 500);
+        } catch {
+          // Keep existing privacyContactIds if contact subcollection fetch fails
+        }
+        await updateDoc(doc(firebaseDb, "users", uid), publicPatch);
+      } catch (mirrorErr) {
+        console.warn("Could not mirror privacy settings to public profile:", mirrorErr);
+      }
+    }
+
     const updated = await fetchUserProfileWithSettings(uid);
     if (!updated) throw new Error("Failed to save preferences.");
     setCachedUser(updated);
     return updated;
+  }
+
+  async hasTwoStepPin(token: string): Promise<boolean> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.hasTwoStepPin(token);
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid) return false;
+    try {
+      const settingsRef = doc(firebaseDb, "users", uid, "private", "settings");
+      const snap = await getDoc(settingsRef);
+      if (!snap.exists()) return false;
+      const data = snap.data() as {
+        twoStepPin?: string;
+        preferences?: { twoStepEnabled?: boolean };
+      };
+      return Boolean(
+        data.preferences?.twoStepEnabled &&
+          typeof data.twoStepPin === "string" &&
+          data.twoStepPin.trim().length >= 4
+      );
+    } catch {
+      return false;
+    }
   }
 
   async verifyTwoStepPin(token: string, pin: string): Promise<boolean> {
@@ -2153,7 +2318,9 @@ class SurAuthService implements AuthProvider {
     if (!snap.exists()) return true;
     const data = snap.data() as { twoStepPin?: string };
     if (!data.twoStepPin) return true;
-    return data.twoStepPin === pin.trim();
+    const trimmed = pin.trim();
+    if (!trimmed) return false;
+    return data.twoStepPin === trimmed;
   }
 
   async updateSecurityPin(

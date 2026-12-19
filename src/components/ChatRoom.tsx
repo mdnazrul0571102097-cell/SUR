@@ -69,6 +69,11 @@ import { authService } from "../services/authService";
 import { BLOCKED_USERS_CHANGED_EVENT, dbService } from "../services/dbService";
 import { setNativeSecureScreen, useBackHandler } from "../utils/backNavigation";
 import {
+  canViewLastSeen,
+  getVisibleAvatar,
+  isTargetOnlineVisible,
+} from "../utils/privacy";
+import {
   compressImage,
   compressVideo,
   dataUrlToFile,
@@ -492,6 +497,7 @@ export function ChatRoom({
 
   const [replyTo, setReplyTo] = useState<ReplyPreview | null>(null);
   const [contextMenuMsg, setContextMenuMsg] = useState<Message | null>(null);
+  const [contextMenuMode, setContextMenuMode] = useState<"tap" | "menu">("tap");
   const [reactionPickerExpanded, setReactionPickerExpanded] = useState(false);
   const [messageReactions, setMessageReactions] = useState<MessageReactionMap>(() =>
     readStoredMessageReactions()
@@ -499,10 +505,12 @@ export function ChatRoom({
   const [forwardMsg, setForwardMsg] = useState<Message | null>(null);
   const [forwardingToId, setForwardingToId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState("");
+  const [copiedPeerField, setCopiedPeerField] = useState<"phone" | "id" | null>(null);
   const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
   const [deletingSelected, setDeletingSelected] = useState(false);
   const suppressNextClickRef = useRef(false);
   const suppressClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSwipeAtRef = useRef(0);
   const isSelectionMode = selectedMsgIds.length > 0;
   const selectedIdSet = useMemo(() => new Set(selectedMsgIds), [selectedMsgIds]);
 
@@ -967,6 +975,12 @@ export function ChatRoom({
       setReactionPickerExpanded(false);
     }
   }, [contextMenuMsg]);
+
+  useEffect(() => {
+    if (selectedMsgIds.length > 1) {
+      setContextMenuMsg(null);
+    }
+  }, [selectedMsgIds.length]);
 
   useEffect(() => {
     if (isGroup) {
@@ -2330,10 +2344,30 @@ export function ChatRoom({
         suppressClickTimerRef.current = null;
       }, 420);
     } else if (!isSelectionMode && g.swiping && g.dx >= 44) {
+      lastSwipeAtRef.current = Date.now();
       triggerStartReply(g.msg);
     }
     pointerGestureRef.current = null;
     setSwipeState(null);
+  };
+
+  const handleBubbleTap = (e: React.MouseEvent<HTMLElement>, msg: Message) => {
+    if (isSelectionMode || suppressNextClickRef.current) return;
+    if (Date.now() - lastSwipeAtRef.current < 450) return;
+    if (msg.type === "missed_call") return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        "button, a, input, textarea, select, [role='button'], audio, video, [data-album-tile-id]"
+      )
+    ) {
+      return;
+    }
+    const selectedText =
+      typeof window !== "undefined" ? window.getSelection?.()?.toString?.() || "" : "";
+    if (selectedText.length > 0) return;
+    setContextMenuMode("tap");
+    setContextMenuMsg(msg);
   };
 
   const keepComposerFocused = () => {
@@ -3840,15 +3874,21 @@ export function ChatRoom({
           ? t.chatRoom.autoDelete7d
           : t.chatRoom.autoDeleteOff;
 
+  const peerLastSeenVisible = isGroup || canViewLastSeen(peer, currentUser.id);
+  const peerOnlineVisible = !isGroup && isTargetOnlineVisible(peer, currentUser.id, false);
+  const peerVisibleAvatar = getVisibleAvatar(peer, currentUser.id, isGroup);
+
   const statusText = isGroup
     ? (() => {
         const safeStatus = typeof peer.status === "string" ? peer.status : "";
         const m = safeStatus.trim().match(/^(\d+)\s+members$/i);
         return m ? `${m[1]} ${t.chats.membersCountLabel}` : safeStatus;
       })()
-    : peer.online
-      ? t.chats.online
-      : formatLastSeen(peer.lastSeenAt, locale, t.chatRoom.lastSeenPrefix, t.chats.offline);
+    : !peerLastSeenVisible
+      ? ""
+      : peer.online
+        ? t.chats.online
+        : formatLastSeen(peer.lastSeenAt, locale, t.chatRoom.lastSeenPrefix, t.chats.offline);
 
   return (
     <div
@@ -3883,32 +3923,15 @@ export function ChatRoom({
                 <X className="w-5 h-5" />
                 <span>{t.profilePage.sections.cancelLabel}</span>
               </button>
-              <span className="font-display font-bold text-[16px] tabular-nums truncate">
+              <span className="font-display font-bold text-[16px] tabular-nums shrink-0">
                 {selectedMsgIds.length}
               </span>
-            </div>
-
-            <div className="flex items-center gap-1 shrink-0">
-              {selectedMsgIds.length === 1 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const onlyId = selectedMsgIds[0];
-                    const found = messages.find((m) => m.id === onlyId);
-                    if (found) setContextMenuMsg(found);
-                  }}
-                  aria-label={t.chatRoom.moreOptionsAria}
-                  className="w-10 h-10 rounded-full hover:bg-white/15 active:scale-95 text-white flex items-center justify-center transition-all"
-                >
-                  <MoreVertical className="w-5 h-5" />
-                </button>
-              )}
               <button
                 type="button"
                 disabled={deletingSelected}
                 onClick={() => void handleDeleteSelectedMessages()}
                 aria-label={t.chatRoom.actionDelete}
-                className="h-10 px-3 rounded-full bg-rose-500/90 hover:bg-rose-600 disabled:opacity-60 active:scale-95 text-white text-sm font-semibold inline-flex items-center gap-1.5 shadow-xs transition-all"
+                className="ms-1 h-9 px-3 rounded-full bg-rose-500/90 hover:bg-rose-600 disabled:opacity-60 active:scale-95 text-white text-sm font-semibold inline-flex items-center gap-1.5 shadow-xs transition-all shrink-0"
               >
                 {deletingSelected ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -3917,6 +3940,26 @@ export function ChatRoom({
                 )}
                 <span>{t.chatRoom.actionDelete}</span>
               </button>
+            </div>
+
+            <div className="flex items-center shrink-0">
+              {selectedMsgIds.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const onlyId = selectedMsgIds[0];
+                    const found = messages.find((m) => m.id === onlyId);
+                    if (found) {
+                      setContextMenuMode("menu");
+                      setContextMenuMsg(found);
+                    }
+                  }}
+                  aria-label={t.chatRoom.moreOptionsAria}
+                  className="w-10 h-10 rounded-full hover:bg-white/15 active:scale-95 text-white flex items-center justify-center transition-all"
+                >
+                  <MoreVertical className="w-5 h-5" />
+                </button>
+              )}
             </div>
           </div>
         ) : (
@@ -3993,7 +4036,7 @@ export function ChatRoom({
               aria-label={t.chatRoom.contactInfoTitle}
               className="flex items-center gap-2.5 min-w-0 text-start rounded-xl py-1 pe-2 hover:bg-white/10 active:bg-white/15 transition-colors"
             >
-              <Avatar name={peer.name} src={peer.avatar} size="sm" />
+              <Avatar name={peer.name} src={peerVisibleAvatar} size="sm" />
 
               <div className="min-w-0 flex flex-col justify-center">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -4013,16 +4056,18 @@ export function ChatRoom({
                     />
                   )}
                 </div>
-                <p
-                  className={`text-[11.5px] leading-[1.2] mt-0.5 truncate flex items-center gap-1.5 ${
-                    isPrivacyChat ? "text-slate-300" : "text-blue-100"
-                  }`}
-                >
-                  {peer.online && (
-                    <span className="w-2 h-2 rounded-full bg-[#2EE660] shrink-0" />
-                  )}
-                  <span className="truncate">{statusText}</span>
-                </p>
+                {statusText && (
+                  <p
+                    className={`text-[11.5px] leading-[1.2] mt-0.5 truncate flex items-center gap-1.5 ${
+                      isPrivacyChat ? "text-slate-300" : "text-blue-100"
+                    }`}
+                  >
+                    {peerOnlineVisible && (
+                      <span className="w-2 h-2 rounded-full bg-[#2EE660] shrink-0" />
+                    )}
+                    <span className="truncate">{statusText}</span>
+                  </p>
+                )}
               </div>
             </button>
           )}
@@ -4549,7 +4594,8 @@ export function ChatRoom({
                   className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
                 >
                   <div
-                    className={`w-[266px] sm:w-[292px] rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.08)] ${
+                    onClick={(e) => handleBubbleTap(e, firstMsg)}
+                    className={`w-[266px] sm:w-[292px] rounded-2xl overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.08)] cursor-pointer ${
                       isPrivacyChat
                         ? isMine
                           ? "bg-[#1F2C3D] text-slate-100 rounded-br-md border border-sky-500/20"
@@ -5048,7 +5094,8 @@ export function ChatRoom({
                   ) : (
                   <>
                   <div
-                    className={`min-w-[232px] max-w-[86%] sm:max-w-[340px] rounded-[20px] ${
+                    onClick={(e) => handleBubbleTap(e, msg)}
+                    className={`min-w-[232px] max-w-[86%] sm:max-w-[340px] rounded-[20px] cursor-pointer ${
                       isMine ? "rounded-ee-[6px]" : "rounded-es-[6px]"
                     } px-3 py-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.06)] transition-all ${
                       isPrivacyChat
@@ -5308,7 +5355,8 @@ export function ChatRoom({
                 }`}
               >
                 <div
-                  className={`max-w-[85%] sm:max-w-[72%] ${
+                  onClick={(e) => handleBubbleTap(e, msg)}
+                  className={`max-w-[85%] sm:max-w-[72%] cursor-pointer ${
                     isBorderlessMediaOnly
                       ? "p-0 bg-transparent border-0 rounded-[14px] overflow-hidden shadow-[0_2px_10px_rgba(15,23,42,0.12)]"
                       : hasFullBleedMediaWithCaption
@@ -7464,9 +7512,9 @@ export function ChatRoom({
                           <div className="flex items-center gap-3 min-w-0">
                             <Avatar
                               name={member.name}
-                              src={member.avatar}
+                              src={getVisibleAvatar(member, currentUser.id, false)}
                               size="sm"
-                              online={member.online}
+                              online={isTargetOnlineVisible(member, currentUser.id, false)}
                             />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 flex-wrap">
@@ -7575,7 +7623,7 @@ export function ChatRoom({
             <div className="max-w-lg mx-auto p-4 space-y-4">
               {/* Peer Identity Card */}
               <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs flex flex-col items-center text-center space-y-3">
-                {peer.avatar ? (
+                {peerVisibleAvatar ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -7586,14 +7634,14 @@ export function ChatRoom({
                         receiverId: currentUser.id,
                         type: "image",
                         text: peer.name,
-                        mediaUrl: peer.avatar,
+                        mediaUrl: peerVisibleAvatar,
                         status: "seen",
                         createdAt: peer.createdAt || Date.now(),
                       };
                       setLightboxMenuOpen(false);
                       setLightboxMedia({
                         msg: dummyMsg,
-                        src: peer.avatar,
+                        src: peerVisibleAvatar,
                         kind: "image",
                       });
                     }}
@@ -7601,7 +7649,7 @@ export function ChatRoom({
                     className="w-28 h-28 rounded-full overflow-hidden shadow-md border-4 border-blue-50 bg-slate-100 active:scale-95 transition-transform"
                   >
                     <img
-                      src={peer.avatar}
+                      src={peerVisibleAvatar}
                       alt={peer.name}
                       referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
@@ -7609,7 +7657,7 @@ export function ChatRoom({
                   </button>
                 ) : (
                   <div className="border-4 border-blue-50 rounded-full shadow-md">
-                    <Avatar name={peer.name} src={peer.avatar} size="xl" />
+                    <Avatar name={peer.name} src="" size="xl" />
                   </div>
                 )}
 
@@ -7617,12 +7665,14 @@ export function ChatRoom({
                   <h2 className="font-display font-bold text-xl text-slate-900 truncate">
                     {peer.name}
                   </h2>
-                  <p className="text-xs font-medium text-slate-500 inline-flex items-center justify-center gap-1.5">
-                    {peer.online && (
-                      <span className="w-2 h-2 rounded-full bg-[#1FD142] shrink-0" />
-                    )}
-                    <span>{statusText}</span>
-                  </p>
+                  {statusText && (
+                    <p className="text-xs font-medium text-slate-500 inline-flex items-center justify-center gap-1.5">
+                      {peerOnlineVisible && (
+                        <span className="w-2 h-2 rounded-full bg-[#1FD142] shrink-0" />
+                      )}
+                      <span>{statusText}</span>
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -7635,6 +7685,135 @@ export function ChatRoom({
                   {peer.status && peer.status.trim() ? peer.status : "Available on SUR"}
                 </p>
               </div>
+
+              {/* Compact Phone & User ID Card */}
+              {(() => {
+                const rawPhone = typeof peer.phone === "string" ? peer.phone.trim() : "";
+                const phoneHidden = !rawPhone || !peerLastSeenVisible;
+                const maskedPhone = (() => {
+                  if (!rawPhone) return "";
+                  const safeCode =
+                    typeof peer.countryCode === "string" ? peer.countryCode.trim() : "";
+                  if (safeCode && rawPhone.startsWith(safeCode)) {
+                    const local = rawPhone.slice(safeCode.length).trim();
+                    return `${safeCode} ${local.slice(0, 2)}•••• •••`;
+                  }
+                  const visible = rawPhone.slice(0, Math.min(6, rawPhone.length));
+                  return `${visible}•••• •••`;
+                })();
+                const handleCopyPeerField = async (
+                  field: "phone" | "id",
+                  value: string
+                ) => {
+                  if (!value) return;
+                  try {
+                    if (navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(value);
+                    } else {
+                      const ta = document.createElement("textarea");
+                      ta.value = value;
+                      ta.style.position = "fixed";
+                      ta.style.opacity = "0";
+                      document.body.appendChild(ta);
+                      ta.select();
+                      document.execCommand("copy");
+                      document.body.removeChild(ta);
+                    }
+                  } catch {
+                    try {
+                      const ta = document.createElement("textarea");
+                      ta.value = value;
+                      ta.style.position = "fixed";
+                      ta.style.opacity = "0";
+                      document.body.appendChild(ta);
+                      ta.select();
+                      document.execCommand("copy");
+                      document.body.removeChild(ta);
+                    } catch {
+                      // Ignore clipboard failures in restricted webviews
+                    }
+                  }
+                  setCopiedPeerField(field);
+                  setTimeout(() => {
+                    setCopiedPeerField((cur) => (cur === field ? null : cur));
+                  }, 1800);
+                };
+
+                return (
+                  <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs divide-y divide-slate-100 overflow-hidden">
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-full bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0">
+                          <Phone className="w-4 h-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400 leading-tight">
+                            {t.phoneLabel}
+                          </div>
+                          <div
+                            className={`text-sm font-medium truncate ${
+                              phoneHidden
+                                ? "text-slate-400 italic"
+                                : "text-slate-900 tabular-nums ltr-isolate"
+                            }`}
+                            dir={phoneHidden ? undefined : "ltr"}
+                          >
+                            {phoneHidden ? t.chats.hiddenFolderName : maskedPhone}
+                          </div>
+                        </div>
+                      </div>
+                      {!phoneHidden && (
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyPeerField("phone", rawPhone)}
+                          aria-label={t.phoneLabel}
+                          className={`min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                            copiedPeerField === "phone"
+                              ? "bg-emerald-50 text-emerald-600"
+                              : "bg-slate-100 hover:bg-slate-200/80 text-slate-600"
+                          }`}
+                        >
+                          {copiedPeerField === "phone" ? (
+                            <Check className="w-4 h-4" />
+                          ) : (
+                            <Copy className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400 leading-tight">
+                          {t.profilePage.userIdLabel}
+                        </div>
+                        <div
+                          className="text-xs font-mono font-medium text-slate-800 truncate ltr-isolate mt-0.5"
+                          dir="ltr"
+                        >
+                          {peer.id}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPeerField("id", peer.id)}
+                        aria-label={t.profilePage.userIdLabel}
+                        className={`min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                          copiedPeerField === "id"
+                            ? "bg-emerald-50 text-emerald-600"
+                            : "bg-slate-100 hover:bg-slate-200/80 text-slate-600"
+                        }`}
+                      >
+                        {copiedPeerField === "id" ? (
+                          <Check className="w-4 h-4" />
+                        ) : (
+                          <Copy className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Shared Media Card */}
               <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -8500,8 +8679,8 @@ export function ChatRoom({
         );
       })()}
 
-      {/* Long-Press Context Action Sheet */}
-      {contextMenuMsg && (
+      {/* Reaction & Action Sheet (Single tap shows reactions + actions; 3-dot menu hides reactions; hidden when count > 1) */}
+      {contextMenuMsg && selectedMsgIds.length <= 1 && (
         <div
           className="fixed inset-0 z-50 bg-black/45 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setContextMenuMsg(null)}
@@ -8510,7 +8689,8 @@ export function ChatRoom({
             className="w-full max-w-sm bg-white rounded-t-3xl sm:rounded-3xl p-4 space-y-2 pb-safe shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Emoji Reaction Bar (replaces redundant preview snippet) */}
+            {/* Emoji Reaction Bar (shown on single tap only; omitted from 3-dot menu) */}
+            {contextMenuMode === "tap" && (
             <div className="rounded-2xl bg-slate-50 px-2 py-2 space-y-2">
               <div className="flex items-center justify-between gap-1">
                 {QUICK_REACTION_EMOJIS.map((emoji) => {
@@ -8584,6 +8764,7 @@ export function ChatRoom({
                 </div>
               )}
             </div>
+            )}
 
             {contextMenuMsg.viewOnce ? (
               <div className="divide-y divide-slate-100">

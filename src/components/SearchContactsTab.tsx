@@ -3,10 +3,12 @@ import { Phone, Search, UserPlus, Users, X } from "lucide-react";
 import { Avatar } from "./Avatar";
 import { TRANSLATIONS } from "../i18n/translations";
 import { dbService } from "../services/dbService";
+import { getVisibleAvatar, isTargetOnlineVisible } from "../utils/privacy";
 import type { ContactItem, LanguageCode, User } from "../types/chat";
 
 interface SearchContactsTabProps {
   token: string;
+  currentUserId?: string;
   contacts: ContactItem[];
   hiddenIds?: string[];
   language: LanguageCode;
@@ -19,6 +21,7 @@ interface SearchContactsTabProps {
 
 export function SearchContactsTab({
   token,
+  currentUserId,
   contacts,
   hiddenIds = [],
   language,
@@ -171,9 +174,9 @@ export function SearchContactsTab({
                 ) : (
                   <Avatar
                     name={item.user.name}
-                    src={item.user.avatar}
+                    src={getVisibleAvatar(item.user, currentUserId, item.isGroup)}
                     size="md"
-                    online={item.user.online}
+                    online={isTargetOnlineVisible(item.user, currentUserId, item.isGroup)}
                   />
                 )}
 
@@ -230,7 +233,12 @@ export function SearchContactsTab({
                   className="px-4 py-2.5 flex items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <Avatar name={user.name} src={user.avatar} size="md" online={user.online} />
+                    <Avatar
+                      name={user.name}
+                      src={getVisibleAvatar(user, currentUserId, false)}
+                      size="md"
+                      online={isTargetOnlineVisible(user, currentUserId, false)}
+                    />
                     <div className="min-w-0">
                       <div className="font-display font-semibold text-sm text-slate-900 truncate">
                         {user.name}

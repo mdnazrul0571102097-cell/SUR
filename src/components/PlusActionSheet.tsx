@@ -113,6 +113,7 @@ export function PlusActionSheet({
   const scanProcessingRef = useRef(false);
   const qrFileInputRef = useRef<HTMLInputElement | null>(null);
   const groupPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const groupNameInputRef = useRef<HTMLInputElement | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdStartPosRef = useRef<{ id: string; x: number; y: number; startedAt: number } | null>(null);
   const suppressClickUserRef = useRef<string | null>(null);
@@ -549,6 +550,9 @@ export function PlusActionSheet({
     setSearched(false);
     setScannedFriend(null);
     setGroupName("");
+    if (groupNameInputRef.current) {
+      groupNameInputRef.current.value = "";
+    }
     setGroupPhoto("");
     setMemberSearchQuery("");
     setSelectedMemberIds([]);
@@ -695,7 +699,8 @@ export function PlusActionSheet({
   };
 
   const submitCreateGroup = async () => {
-    const cleanName = groupName.trim();
+    const rawName = groupNameInputRef.current?.value ?? groupName;
+    const cleanName = rawName.trim();
     if (!cleanName || creatingGroupRef.current) return;
     creatingGroupRef.current = true;
     setCreatingGroup(true);
@@ -1113,65 +1118,69 @@ export function PlusActionSheet({
           >
             {/* Top fixed Group Photo + Group Name + small Member Search input */}
             <div className="shrink-0 px-4 pt-3.5 pb-2.5 border-b border-slate-100 space-y-2.5 bg-white">
-              <div className="flex items-center gap-3">
-                <div className="relative shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => groupPhotoInputRef.current?.click()}
-                    aria-label={groupPhoto ? t.plusMenu.changeGroupPhoto : t.plusMenu.addGroupPhoto}
-                    className="w-13 h-13 rounded-full bg-blue-50 border-2 border-dashed border-[#167BE0]/45 hover:border-[#167BE0] overflow-hidden flex items-center justify-center text-[#167BE0] transition-colors relative"
-                  >
-                    {groupPhoto ? (
-                      <img
-                        src={groupPhoto}
-                        alt={groupName || t.plusMenu.newGroup}
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <Camera className="w-5 h-5" />
-                    )}
-                  </button>
-                  {groupPhoto ? (
+              <div className="space-y-1">
+                <div className="flex items-center gap-2.5">
+                  <div className="relative shrink-0">
                     <button
                       type="button"
-                      onClick={() => setGroupPhoto("")}
-                      aria-label={t.profilePage.sections.closeLabel}
-                      className="absolute -top-1 -end-1 w-5 h-5 rounded-full bg-slate-800 text-white flex items-center justify-center shadow-xs"
+                      onClick={() => groupPhotoInputRef.current?.click()}
+                      aria-label={groupPhoto ? t.plusMenu.changeGroupPhoto : t.plusMenu.addGroupPhoto}
+                      className="w-[42px] h-[42px] rounded-full bg-blue-50 border-2 border-dashed border-[#167BE0]/45 hover:border-[#167BE0] overflow-hidden flex items-center justify-center text-[#167BE0] transition-colors relative"
                     >
-                      <X className="w-3 h-3" />
+                      {groupPhoto ? (
+                        <img
+                          src={groupPhoto}
+                          alt={groupName || t.plusMenu.newGroup}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Camera className="w-4.5 h-4.5" />
+                      )}
                     </button>
-                  ) : (
-                    <span className="pointer-events-none absolute -bottom-0.5 -end-0.5 w-5 h-5 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-xs">
-                      <ImagePlus className="w-3 h-3" />
-                    </span>
-                  )}
-                  <input
-                    ref={groupPhotoInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handlePickGroupPhoto}
-                    className="hidden"
-                  />
-                </div>
+                    {groupPhoto ? (
+                      <button
+                        type="button"
+                        onClick={() => setGroupPhoto("")}
+                        aria-label={t.profilePage.sections.closeLabel}
+                        className="absolute -top-1 -end-1 w-4.5 h-4.5 rounded-full bg-slate-800 text-white flex items-center justify-center shadow-xs"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    ) : (
+                      <span className="pointer-events-none absolute -bottom-0.5 -end-0.5 w-4.5 h-4.5 rounded-full bg-[#167BE0] text-white flex items-center justify-center shadow-xs">
+                        <ImagePlus className="w-2.5 h-2.5" />
+                      </span>
+                    )}
+                    <input
+                      ref={groupPhotoInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handlePickGroupPhoto}
+                      className="hidden"
+                    />
+                  </div>
 
-                <div className="flex-1 min-w-0 space-y-1">
                   <input
+                    ref={groupNameInputRef}
                     type="text"
-                    value={groupName}
-                    onChange={(e) => setGroupName(e.target.value)}
+                    defaultValue={groupName}
+                    onChange={(e) => setGroupName(e.currentTarget.value)}
+                    onInput={(e) => setGroupName(e.currentTarget.value)}
+                    onCompositionUpdate={(e) => setGroupName(e.currentTarget.value)}
+                    onCompositionEnd={(e) => setGroupName(e.currentTarget.value)}
                     placeholder={t.plusMenu.groupNamePlaceholder}
                     maxLength={60}
                     autoFocus
-                    className="w-full h-10 px-3.5 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
+                    className="flex-1 min-w-0 h-[38px] px-3 rounded-xl bg-slate-50 border border-slate-200 text-sm text-slate-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/20"
                   />
-                  <button
-                    type="button"
-                    onClick={() => groupPhotoInputRef.current?.click()}
-                    className="text-[11px] font-semibold text-[#167BE0] hover:underline px-0.5"
-                  >
-                    {groupPhoto ? t.plusMenu.changeGroupPhoto : t.plusMenu.addGroupPhoto}
-                  </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => groupPhotoInputRef.current?.click()}
+                  className="text-[11px] font-semibold text-[#167BE0] hover:underline ps-0.5 leading-tight"
+                >
+                  {groupPhoto ? t.plusMenu.changeGroupPhoto : t.plusMenu.addGroupPhoto}
+                </button>
               </div>
 
               <div className="flex items-center gap-2">

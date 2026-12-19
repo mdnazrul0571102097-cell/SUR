@@ -243,7 +243,45 @@ function sanitizeFirestoreUser(
       typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt)
         ? data.lastSeenAt
         : 0,
+    ...(data.lastSeenVisibility === "everyone" ||
+    data.lastSeenVisibility === "contacts" ||
+    data.lastSeenVisibility === "nobody"
+      ? { lastSeenVisibility: data.lastSeenVisibility }
+      : {}),
+    ...(data.profilePhotoVisibility === "everyone" ||
+    data.profilePhotoVisibility === "contacts" ||
+    data.profilePhotoVisibility === "nobody"
+      ? { profilePhotoVisibility: data.profilePhotoVisibility }
+      : {}),
+    ...(data.whoCanCallMe === "everyone" ||
+    data.whoCanCallMe === "contacts" ||
+    data.whoCanCallMe === "nobody"
+      ? { whoCanCallMe: data.whoCanCallMe }
+      : {}),
+    ...(Array.isArray(data.privacyContactIds)
+      ? {
+          privacyContactIds: data.privacyContactIds
+            .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+            .slice(0, 500),
+        }
+      : {}),
   };
+}
+
+async function syncPrivacyContactIds(uid: string): Promise<void> {
+  if (!uid || isBrowserOffline()) return;
+  try {
+    const snap = await getDocs(collection(firebaseDb, "users", uid, "contacts"));
+    const ids = snap.docs
+      .map((d) => d.id)
+      .filter((id) => id && !id.startsWith("grp_"))
+      .slice(0, 500);
+    await updateDoc(doc(firebaseDb, "users", uid), {
+      privacyContactIds: ids,
+    });
+  } catch {
+    // Non-blocking: rules deployment or transient offline state may reject public allowlist sync
+  }
 }
 
 function sanitizeFileName(name: string): string {
@@ -498,6 +536,11 @@ export interface RealtimeHandlers {
     userId: string;
     online: boolean;
     lastSeenAt: number;
+    avatar?: string;
+    lastSeenVisibility?: User["lastSeenVisibility"];
+    profilePhotoVisibility?: User["profilePhotoVisibility"];
+    whoCanCallMe?: User["whoCanCallMe"];
+    privacyContactIds?: string[];
   }) => void;
   onConversationAdded?: (peerId: string) => void;
   onReconnect?: () => void;
@@ -948,6 +991,7 @@ class SurDatabaseService {
           contactUserId
         ).catch(() => {});
       }
+      void syncPrivacyContactIds(uid);
       const target = targetSnap.exists()
         ? sanitizeFirestoreUser(contactUserId, targetSnap.data() as Partial<User>)
         : demoTarget!;
@@ -1044,7 +1088,27 @@ class SurDatabaseService {
     })();
 
     await Promise.allSettled([contactCleanup, settingsSync]);
+    void syncPrivacyContactIds(uid);
     void historyCleanup;
+  }
+
+  async getFreshUserProfile(token: string, peerId: string): Promise<User | null> {
+    if (!peerId || peerId.startsWith("grp_")) return null;
+    if (token.startsWith("local_tok_")) {
+      return localStore.getUserById(token, peerId);
+    }
+    if (!firebaseAuth.currentUser || isBrowserOffline()) return null;
+    try {
+      const snap = await withNetworkTimeout(
+        getDoc(doc(firebaseDb, "users", peerId)),
+        3_000,
+        "Load user profile"
+      );
+      if (!snap.exists()) return null;
+      return sanitizeFirestoreUser(peerId, snap.data() as Partial<User>);
+    } catch {
+      return null;
+    }
   }
 
   async reportUser(
@@ -3232,7 +3296,16 @@ class SurDatabaseService {
 
   watchUserPresence(
     peerId: string,
-    onUpdate: (payload: { userId: string; online: boolean; lastSeenAt: number }) => void
+    onUpdate: (payload: {
+      userId: string;
+      online: boolean;
+      lastSeenAt: number;
+      avatar?: string;
+      lastSeenVisibility?: User["lastSeenVisibility"];
+      profilePhotoVisibility?: User["profilePhotoVisibility"];
+      whoCanCallMe?: User["whoCanCallMe"];
+      privacyContactIds?: string[];
+    }) => void
   ): () => void {
     if (
       !peerId ||
@@ -3272,11 +3345,16 @@ class SurDatabaseService {
         (snap) => {
           if (disconnected || !snap.exists()) return;
           retryDelayMs = 3_000;
-          const u = snap.data() as User;
+          const u = sanitizeFirestoreUser(peerId, snap.data() as Partial<User>);
           onUpdate({
             userId: peerId,
             online: isUserEffectivelyOnline(u),
             lastSeenAt: typeof u.lastSeenAt === "number" ? u.lastSeenAt : 0,
+            avatar: u.avatar,
+            lastSeenVisibility: u.lastSeenVisibility,
+            profilePhotoVisibility: u.profilePhotoVisibility,
+            whoCanCallMe: u.whoCanCallMe,
+            privacyContactIds: u.privacyContactIds,
           });
         },
         (error) => {

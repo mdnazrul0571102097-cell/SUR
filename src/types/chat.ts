@@ -126,6 +126,7 @@ export interface UserPreferences {
   hiddenConversationIds?: string[];
   autoDeleteTimers?: Record<string, AutoDeleteDuration>;
   deletedContactIds?: string[];
+  dismissedChatIds?: Record<string, number>;
 }
 
 export interface User {
@@ -139,6 +140,10 @@ export interface User {
   createdAt: number;
   lastSeenAt: number;
   online?: boolean;
+  lastSeenVisibility?: PrivacyAudience;
+  profilePhotoVisibility?: PrivacyAudience;
+  whoCanCallMe?: PrivacyAudience;
+  privacyContactIds?: string[];
   preferences?: UserPreferences;
 }
 

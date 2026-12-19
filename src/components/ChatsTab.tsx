@@ -27,6 +27,7 @@ import { HiddenLockModal } from "./HiddenLockModal";
 import { getLocaleForLanguage, TRANSLATIONS } from "../i18n/translations";
 import { authService } from "../services/authService";
 import { useBackHandler } from "../utils/backNavigation";
+import { getVisibleAvatar, isTargetOnlineVisible } from "../utils/privacy";
 import type { ContactItem, LanguageCode, User } from "../types/chat";
 
 interface ChatsTabProps {
@@ -328,9 +329,9 @@ export const ChatsTab = memo(function ChatsTab({
           <div className="shrink-0">
             <Avatar
               name={item.user.name}
-              src={item.user.avatar}
+              src={getVisibleAvatar(item.user, currentUser.id, item.isGroup)}
               size="md"
-              online={item.user.online}
+              online={isTargetOnlineVisible(item.user, currentUser.id, item.isGroup)}
             />
           </div>
         )}
@@ -705,9 +706,17 @@ export const ChatsTab = memo(function ChatsTab({
                 ) : (
                   <Avatar
                     name={contextTarget.item.user.name}
-                    src={contextTarget.item.user.avatar}
+                    src={getVisibleAvatar(
+                      contextTarget.item.user,
+                      currentUser.id,
+                      contextTarget.item.isGroup
+                    )}
                     size="sm"
-                    online={contextTarget.item.user.online}
+                    online={isTargetOnlineVisible(
+                      contextTarget.item.user,
+                      currentUser.id,
+                      contextTarget.item.isGroup
+                    )}
                   />
                 )}
                 <span className="font-display font-bold text-sm text-slate-900 truncate">

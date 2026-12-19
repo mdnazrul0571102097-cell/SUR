@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 interface AvatarProps {
   name: string;
@@ -44,6 +44,9 @@ function pickTone(name?: string | null): string {
 
 export function Avatar({ name, src, size = "md", online, onlineLabel, imgClassName }: AvatarProps) {
   const [imgError, setImgError] = useState(false);
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
   const safeName = typeof name === "string" && name.trim() ? name : "SUR User";
   const showImage = Boolean(src) && !imgError;
 

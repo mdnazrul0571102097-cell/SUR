@@ -22,30 +22,148 @@ const SUR_ICON_SRC = surIconAsset;
 interface AuthScreenProps {
   language: LanguageCode;
   sessionNotice?: string;
+  initialTwoStepSession?: AuthSession | null;
   onDismissNotice?: () => void;
+  onCancelTwoStep?: () => void;
   onChangeLanguage: (lang: LanguageCode) => void;
   onAuthenticated: (session: AuthSession) => void;
+}
+
+function getTwoStepCopy(lang: LanguageCode) {
+  switch (lang) {
+    case "bn":
+      return {
+        title: "টু-স্টেপ ভেরিফিকেশন",
+        subtitle: "লগইন সম্পন্ন করতে আপনার ৪–৬ ডিজিটের PIN দিন।",
+        pinLabel: "নিরাপত্তা PIN",
+        placeholder: "৪–৬ ডিজিটের PIN লিখুন",
+        verify: "যাচাই ও প্রবেশ",
+        verifying: "যাচাই হচ্ছে...",
+        cancel: "বাতিল করুন",
+        invalidLength: "৪ থেকে ৬ ডিজিটের সঠিক PIN লিখুন।",
+        wrongPin: "ভুল PIN দিয়েছেন। আবার চেষ্টা করুন।",
+      };
+    case "ar":
+      return {
+        title: "التحقق بخطوتين",
+        subtitle: "أدخل رمز PIN المكون من 4 إلى 6 أرقام لإكمال تسجيل الدخول.",
+        pinLabel: "رمز PIN الأمني",
+        placeholder: "أدخل رمز PIN (4–6 أرقام)",
+        verify: "تحقق ودخول",
+        verifying: "جارٍ التحقق...",
+        cancel: "إلغاء",
+        invalidLength: "يرجى إدخال رمز PIN صحيح من 4 إلى 6 أرقام.",
+        wrongPin: "رمز PIN غير صحيح. حاول مرة أخرى.",
+      };
+    case "ur":
+      return {
+        title: "دو مرحلہ تصدیق",
+        subtitle: "لاگ ان مکمل کرنے کے لیے اپنا 4 تا 6 ہندسوں کا PIN درج کریں۔",
+        pinLabel: "سیکیورٹی PIN",
+        placeholder: "4–6 ہندسوں کا PIN درج کریں",
+        verify: "تصدیق کریں اور داخل ہوں",
+        verifying: "تصدیق ہو رہی ہے...",
+        cancel: "منسوخ کریں",
+        invalidLength: "براہِ کرم 4 سے 6 ہندسوں کا درست PIN درج کریں۔",
+        wrongPin: "غلط PIN۔ دوبارہ کوشش کریں۔",
+      };
+    case "hi":
+      return {
+        title: "टू-स्टेप वेरिफ़िकेशन",
+        subtitle: "लॉग इन पूरा करने के लिए अपना 4–6 अंकों का PIN दर्ज करें।",
+        pinLabel: "सुरक्षा PIN",
+        placeholder: "4–6 अंकों का PIN दर्ज करें",
+        verify: "सत्यापित करें और आगे बढ़ें",
+        verifying: "सत्यापन जारी है...",
+        cancel: "रद्द करें",
+        invalidLength: "कृपया 4 से 6 अंकों का सही PIN दर्ज करें।",
+        wrongPin: "गलत PIN। कृपया फिर से प्रयास करें।",
+      };
+    case "es":
+      return {
+        title: "Verificación en dos pasos",
+        subtitle: "Ingresa tu PIN de 4–6 dígitos para completar el inicio de sesión.",
+        pinLabel: "PIN de seguridad",
+        placeholder: "Ingresa tu PIN (4–6 dígitos)",
+        verify: "Verificar y entrar",
+        verifying: "Verificando...",
+        cancel: "Cancelar",
+        invalidLength: "Ingresa un PIN válido de 4 a 6 dígitos.",
+        wrongPin: "PIN incorrecto. Inténtalo de nuevo.",
+      };
+    default:
+      return {
+        title: "Two-Step Verification",
+        subtitle: "Enter your 4–6 digit PIN to complete sign-in.",
+        pinLabel: "Security PIN",
+        placeholder: "Enter 4–6 digit PIN",
+        verify: "Verify & Continue",
+        verifying: "Verifying...",
+        cancel: "Cancel",
+        invalidLength: "Please enter a valid 4 to 6 digit PIN.",
+        wrongPin: "Incorrect PIN. Please try again.",
+      };
+  }
 }
 
 export function AuthScreen({
   language,
   sessionNotice,
+  initialTwoStepSession = null,
   onDismissNotice,
+  onCancelTwoStep,
   onChangeLanguage,
   onAuthenticated,
 }: AuthScreenProps) {
   const t = TRANSLATIONS[language];
+  const twoStepCopy = getTwoStepCopy(language);
   const otpRequired = authService.isOtpVerificationEnabled();
   const [name, setName] = useState("");
   const [country, setCountry] = useState<CountryOption>(COUNTRY_CODES[0]); // +880 Bangladesh default
   const [rawPhone, setRawPhone] = useState("");
   const [otpChallenge, setOtpChallenge] = useState<OtpChallengeHandle | null>(null);
   const [otpCode, setOtpCode] = useState("");
+  const [twoStepSession, setTwoStepSession] = useState<AuthSession | null>(
+    initialTwoStepSession
+  );
+  const [twoStepPinInput, setTwoStepPinInput] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   useBackHandler(pickerOpen, () => setPickerOpen(false), 60);
+
+  const handleCancelTwoStep = async () => {
+    const active = twoStepSession;
+    setTwoStepSession(null);
+    setTwoStepPinInput("");
+    setError("");
+    authService.setPendingTwoStepUserId(null);
+    if (active) {
+      await authService.signOut(active.token).catch(() => {});
+    }
+    onCancelTwoStep?.();
+  };
+
+  useBackHandler(Boolean(twoStepSession) && !pickerOpen, () => {
+    void handleCancelTwoStep();
+  }, 55);
+
+  const completeOrRequireTwoStep = async (session: AuthSession) => {
+    const shouldCheck = Boolean(session.user.preferences?.twoStepEnabled);
+    if (shouldCheck) {
+      const hasPin = await authService.hasTwoStepPin(session.token);
+      if (hasPin) {
+        authService.setPendingTwoStepUserId(session.user.id);
+        setTwoStepPinInput("");
+        setError("");
+        setTwoStepSession(session);
+        return;
+      }
+    }
+    authService.setPendingTwoStepUserId(null);
+    onAuthenticated(session);
+  };
 
   const phoneValidation = validatePhoneForCountry(
     country.dialCode,
@@ -54,6 +172,35 @@ export function AuthScreen({
   );
   const { e164, hadLeadingZero } = phoneValidation;
   const phoneReady = phoneValidation.valid;
+
+  const handleVerifyTwoStep = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!twoStepSession) return;
+    setError("");
+    const cleaned = twoStepPinInput.replace(/\D/g, "");
+    if (cleaned.length < 4 || cleaned.length > 6) {
+      setError(twoStepCopy.invalidLength);
+      return;
+    }
+    setLoading(true);
+    try {
+      const ok = await authService.verifyTwoStepPin(twoStepSession.token, cleaned);
+      if (!ok) {
+        setError(twoStepCopy.wrongPin);
+        setTwoStepPinInput("");
+        return;
+      }
+      const verified = twoStepSession;
+      authService.setPendingTwoStepUserId(null);
+      setTwoStepSession(null);
+      setTwoStepPinInput("");
+      onAuthenticated(verified);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : t.errors.generic);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,7 +232,7 @@ export function AuthScreen({
           name.trim(),
           language
         );
-        onAuthenticated(session);
+        await completeOrRequireTwoStep(session);
         return;
       }
 
@@ -96,7 +243,7 @@ export function AuthScreen({
         rawPhone,
         preferredLanguage: language,
       });
-      onAuthenticated(session);
+      await completeOrRequireTwoStep(session);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : t.errors.generic);
     } finally {
@@ -167,6 +314,82 @@ export function AuthScreen({
             </div>
           )}
 
+          {twoStepSession ? (
+            <form
+              onSubmit={handleVerifyTwoStep}
+              className="bg-white rounded-3xl border border-slate-200/80 shadow-sm p-6 sm:p-7 space-y-5"
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-[#167BE0]">
+                  <KeyRound className="w-5 h-5 shrink-0" />
+                  <h2 className="font-display font-bold text-lg text-slate-900">
+                    {twoStepCopy.title}
+                  </h2>
+                </div>
+                <p className="text-sm text-slate-600 leading-relaxed">
+                  {twoStepCopy.subtitle}
+                </p>
+                {twoStepSession.user.phone && (
+                  <p className="text-xs font-semibold text-slate-500 tabular-nums" dir="ltr">
+                    {twoStepSession.user.phone}
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="sur-two-step-pin"
+                  className="block text-sm font-medium text-slate-700"
+                >
+                  {twoStepCopy.pinLabel}
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="sur-two-step-pin"
+                    type="password"
+                    dir="ltr"
+                    inputMode="numeric"
+                    autoFocus
+                    maxLength={6}
+                    value={twoStepPinInput}
+                    onChange={(e) =>
+                      setTwoStepPinInput(e.target.value.replace(/\D/g, "").slice(0, 6))
+                    }
+                    placeholder={twoStepCopy.placeholder}
+                    className="w-full h-12 ps-10 pe-4 rounded-xl bg-slate-50 border border-slate-200 text-base font-semibold tracking-widest text-slate-900 placeholder:text-slate-400 placeholder:tracking-normal placeholder:font-normal tabular-nums focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#167BE0]/25 focus:border-[#167BE0] transition-colors"
+                  />
+                </div>
+              </div>
+
+              {error && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700"
+                >
+                  {error}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={loading || twoStepPinInput.length < 4}
+                className="w-full min-h-[48px] px-5 py-3 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] active:scale-[0.99] disabled:opacity-60 text-white font-display font-semibold text-base flex items-center justify-center gap-2 shadow-md shadow-[#167BE0]/20 transition-all"
+              >
+                <span>{loading ? twoStepCopy.verifying : twoStepCopy.verify}</span>
+                <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+              </button>
+
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleCancelTwoStep()}
+                className="w-full min-h-[42px] px-4 py-2 rounded-xl border border-slate-200 text-sm font-semibold text-slate-600 hover:bg-slate-50 active:scale-[0.99] transition-all"
+              >
+                {twoStepCopy.cancel}
+              </button>
+            </form>
+          ) : (
           <form
             onSubmit={handleSubmit}
             className="bg-white rounded-3xl border border-slate-200/80 shadow-sm p-6 sm:p-7 space-y-5"
@@ -320,6 +543,7 @@ export function AuthScreen({
               <span>{t.otpReadyNote}</span>
             </div>
           </form>
+          )}
         </div>
       </div>
 

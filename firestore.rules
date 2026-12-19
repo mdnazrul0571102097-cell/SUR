@@ -30,9 +30,17 @@ service cloud.firestore {
       return lang in ['en', 'bn', 'ar', 'ur', 'hi', 'es'];
     }
 
+    function isValidPrivacyAudience(val) {
+      return val in ['everyone', 'contacts', 'nobody'];
+    }
+
     function isValidUserProfile(data, uid) {
       return data.keys().hasAll(['id', 'name', 'phone', 'countryCode', 'preferredLanguage', 'createdAt', 'lastSeenAt'])
-        && data.keys().hasOnly(['id', 'name', 'phone', 'countryCode', 'avatar', 'status', 'preferredLanguage', 'online', 'createdAt', 'lastSeenAt'])
+        && data.keys().hasOnly([
+          'id', 'name', 'phone', 'countryCode', 'avatar', 'status', 'preferredLanguage',
+          'online', 'createdAt', 'lastSeenAt',
+          'lastSeenVisibility', 'profilePhotoVisibility', 'whoCanCallMe', 'privacyContactIds'
+        ])
         && data.id == uid
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.phone is string && data.phone.size() >= 4 && data.phone.size() <= 20
@@ -42,7 +50,11 @@ service cloud.firestore {
         && data.lastSeenAt is number
         && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 780000))
         && (!('status' in data) || (data.status is string && data.status.size() <= 120))
-        && (!('online' in data) || data.online is bool);
+        && (!('online' in data) || data.online is bool)
+        && (!('lastSeenVisibility' in data) || isValidPrivacyAudience(data.lastSeenVisibility))
+        && (!('profilePhotoVisibility' in data) || isValidPrivacyAudience(data.profilePhotoVisibility))
+        && (!('whoCanCallMe' in data) || isValidPrivacyAudience(data.whoCanCallMe))
+        && (!('privacyContactIds' in data) || (data.privacyContactIds is list && data.privacyContactIds.size() <= 500));
     }
 
     function isValidPrivateSettings(data) {

@@ -20,6 +20,7 @@ interface SurBackNotificationsPlugin {
     peerId: string;
     sound: boolean;
     vibrate: boolean;
+    messageTone?: string;
   }) => Promise<void>;
   clearMessageNotifications?: (opts?: { peerId?: string }) => Promise<void>;
   showIncomingCallNotification?: (opts: {
@@ -43,6 +44,10 @@ interface SurBackNotificationsPlugin {
     whoCanCallMe: string;
     hiddenIdsCsv: string;
     contactIdsCsv: string;
+    msgSoundEnabled?: boolean;
+    msgVibrationEnabled?: boolean;
+    messageTone?: string;
+    mutedIdsCsv?: string;
   }) => Promise<void>;
   clearCallWatchCredentials?: () => Promise<void>;
   consumePendingCallAction?: () => Promise<{
@@ -152,6 +157,7 @@ export function dispatchBackgroundMessageNotification(params: {
   iconUrl?: string;
   soundEnabled: boolean;
   vibrationEnabled: boolean;
+  messageTone?: string;
   onSelectPeer?: (peerId: string) => void;
 }): void {
   const {
@@ -161,6 +167,7 @@ export function dispatchBackgroundMessageNotification(params: {
     iconUrl,
     soundEnabled,
     vibrationEnabled,
+    messageTone = "sur_note",
     onSelectPeer,
   } = params;
 
@@ -173,6 +180,7 @@ export function dispatchBackgroundMessageNotification(params: {
         peerId,
         sound: soundEnabled,
         vibrate: vibrationEnabled,
+        messageTone,
       })
       .catch(() => {});
     return;
@@ -189,7 +197,7 @@ export function dispatchBackgroundMessageNotification(params: {
         icon: iconUrl,
         badge: iconUrl,
         tag: `sur_msg_${peerId}`,
-        silent: true,
+        silent: !soundEnabled,
       });
       notif.onclick = () => {
         try {
@@ -326,6 +334,10 @@ export async function syncNativeCallWatchCredentials(opts: {
   whoCanCallMe: string;
   hiddenIdsCsv: string;
   contactIdsCsv: string;
+  msgSoundEnabled?: boolean;
+  msgVibrationEnabled?: boolean;
+  messageTone?: string;
+  mutedIdsCsv?: string;
 }): Promise<void> {
   const nativePlugin = getSurBackPlugin();
   if (!nativePlugin?.syncCallWatchCredentials) return;

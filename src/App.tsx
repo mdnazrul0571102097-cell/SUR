@@ -36,6 +36,7 @@ import { initDeviceSessionIdentity } from "./utils/deviceSession";
 import { cleanupSessionResourcesOnLogout } from "./utils/sessionCleanup";
 import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import { isQuietHoursActive } from "./utils/quietHours";
+import { canCallUser, getVisibleAvatar } from "./utils/privacy";
 import {
   clearNativeCallWatchCredentials,
   clearNativeMessageNotifications,
@@ -43,6 +44,7 @@ import {
   dismissIncomingCallOverlayNotification,
   dispatchBackgroundMessageNotification,
   formatIncomingMessagePreview,
+  hasNativeIncomingCallNotification,
   hasNativeMessageNotification,
   isAppBackgrounded,
   notifyNativeAppForeground,
@@ -98,6 +100,52 @@ const AppLockScreen = lazy(loadAppLockScreen);
 
 const SUR_ICON_SRC = surIconAsset;
 const CONTACTS_CACHE_PREFIX = "sur_contacts_cache_v1_";
+const DISMISSED_CHATS_PREFIX = "sur_dismissed_chats_v1_";
+
+function getCallNotAllowedMessage(lang: LanguageCode): string {
+  switch (lang) {
+    case "bn":
+      return "এই ব্যবহারকারীর প্রাইভেসি সেটিংসের কারণে আপনি কল করতে পারবেন না।";
+    case "ar":
+      return "لا يمكنك الاتصال بهذا المستخدم بسبب إعدادات الخصوصية.";
+    case "ur":
+      return "اس صارف کی پرائیویسی سیٹنگز کی وجہ سے آپ کال نہیں کر سکتے۔";
+    case "hi":
+      return "इस उपयोगकर्ता की प्राइवेसी सेटिंग्स के कारण आप कॉल नहीं कर सकते।";
+    case "es":
+      return "No puedes llamar a este usuario por su configuración de privacidad.";
+    default:
+      return "You cannot call this user due to their privacy settings.";
+  }
+}
+
+function readDismissedChats(userId: string): Record<string, number> {
+  if (!userId || typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(`${DISMISSED_CHATS_PREFIX}${userId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) {
+        clean[k] = v;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeDismissedChats(userId: string, map: Record<string, number>): void {
+  if (!userId || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(`${DISMISSED_CHATS_PREFIX}${userId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 const MAX_SPLASH_WAIT_MS = 4500;
 
 function isSameOptimisticMessage(pending: Message, saved: Message): boolean {
@@ -205,6 +253,8 @@ export default function App() {
     }
   });
   const [session, setSession] = useState<AuthSession | null>(initialCachedSession);
+  const [pendingTwoStepSession, setPendingTwoStepSession] =
+    useState<AuthSession | null>(null);
   const [firebaseAuthUid, setFirebaseAuthUid] = useState<string | null>(
     () => firebaseAuth.currentUser?.uid ?? null
   );
@@ -230,7 +280,9 @@ export default function App() {
     autoAccept?: boolean;
   } | null>(null);
   const [showExitToast, setShowExitToast] = useState(false);
+  const [nativeAlertCallId, setNativeAlertCallId] = useState<string | null>(null);
   const [showDeleteToast, setShowDeleteToast] = useState(false);
+  const [callBlockedToast, setCallBlockedToast] = useState("");
   const [isAppLocked, setIsAppLocked] = useState(() => {
     const u = initialCachedSession?.user;
     if (!u) return false;
@@ -265,6 +317,7 @@ export default function App() {
   languageRef.current = language;
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const deleteToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const callBlockedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
   const hiddenAtRef = useRef<number | null>(null);
   const viewingHiddenChatRef = useRef(false);
@@ -276,25 +329,68 @@ export default function App() {
   const recentCreatedGroupsRef = useRef<
     Map<string, { item: ContactItem; expiresAt: number }>
   >(new Map());
+  const dismissedChatsRef = useRef<Record<string, number>>(
+    initialCachedSession?.user.id
+      ? {
+          ...readDismissedChats(initialCachedSession.user.id),
+          ...(initialCachedSession.user.preferences?.dismissedChatIds || {}),
+        }
+      : {}
+  );
+  const [dismissedChatsVersion, setDismissedChatsVersion] = useState(0);
 
-  const startOutgoingCall = useCallback((peer: User, callType: "audio" | "video" = "audio") => {
-    activeCallIdRef.current = null;
-    setCallState({ peer, callType, direction: "outgoing" });
-    if (typeof BroadcastChannel !== "undefined" && sessionRef.current?.user) {
-      try {
-        const ch = new BroadcastChannel("sur_call_signal_v1");
-        ch.postMessage({
-          type: "call:start",
-          caller: sessionRef.current.user,
-          calleeId: peer.id,
-          callType,
-        });
-        ch.close();
-      } catch {
-        // Ignore BroadcastChannel errors in restricted webviews
-      }
+  const showCallBlockedNotice = useCallback((message: string) => {
+    if (callBlockedTimerRef.current) {
+      clearTimeout(callBlockedTimerRef.current);
     }
+    setCallBlockedToast(message);
+    callBlockedTimerRef.current = setTimeout(() => {
+      setCallBlockedToast("");
+      callBlockedTimerRef.current = null;
+    }, 3200);
   }, []);
+
+  const startOutgoingCall = useCallback(
+    async (peer: User, callType: "audio" | "video" = "audio") => {
+      const currentSession = sessionRef.current;
+      if (!currentSession?.user) return;
+
+      let targetPeer = peer;
+      if (peer.id && !peer.id.startsWith("grp_")) {
+        const fresh = await dbService.getFreshUserProfile(currentSession.token, peer.id);
+        if (fresh) {
+          targetPeer = { ...peer, ...fresh };
+          setContacts((prev) =>
+            prev.map((c) =>
+              c.user.id === fresh.id ? { ...c, user: { ...c.user, ...fresh } } : c
+            )
+          );
+        }
+        if (!canCallUser(targetPeer, currentSession.user.id)) {
+          showCallBlockedNotice(getCallNotAllowedMessage(languageRef.current));
+          return;
+        }
+      }
+
+      activeCallIdRef.current = null;
+      setCallState({ peer: targetPeer, callType, direction: "outgoing" });
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("sur_call_signal_v1");
+          ch.postMessage({
+            type: "call:start",
+            caller: currentSession.user,
+            calleeId: targetPeer.id,
+            callType,
+          });
+          ch.close();
+        } catch {
+          // Ignore BroadcastChannel errors in restricted webviews
+        }
+      }
+    },
+    [showCallBlockedNotice]
+  );
 
   // Listen for incoming SUR Audio/Video calls (BroadcastChannel across tabs + CustomEvent hook)
   useEffect(() => {
@@ -304,6 +400,14 @@ export default function App() {
       if (isAppLockedRef.current || callStateRef.current) return;
       const hiddenIds = new Set(prefsRef.current?.hiddenConversationIds || []);
       if (hiddenIds.has(caller.id)) return;
+      const whoCanCall = prefsRef.current?.whoCanCallMe || "everyone";
+      if (whoCanCall === "nobody") return;
+      if (
+        whoCanCall === "contacts" &&
+        !contactsRef.current.some((c) => c.user.id === caller.id)
+      ) {
+        return;
+      }
       setCallState({ peer: caller, callType, direction: "incoming" });
     };
 
@@ -838,6 +942,18 @@ export default function App() {
 
         const currentOpenPeer = activePeerIdRef.current;
 
+        const dismissedAt = dismissedChatsRef.current[peerId] || 0;
+        if (dismissedAt > 0 && msg.createdAt > dismissedAt) {
+          const nextDismissed = { ...dismissedChatsRef.current };
+          delete nextDismissed[peerId];
+          dismissedChatsRef.current = nextDismissed;
+          writeDismissedChats(uid, nextDismissed);
+          setDismissedChatsVersion((v) => v + 1);
+          void authService
+            .updatePreferences(token, { dismissedChatIds: nextDismissed })
+            .catch(() => {});
+        }
+
         setContacts((prev) => {
           const found = prev.some((c) => c.user.id === peerId);
           if (!found) {
@@ -901,14 +1017,8 @@ export default function App() {
             !isAppLockedRef.current;
 
           if (!isViewingThisChat) {
-            const prefsForTone = prefsRef.current;
-            const toneId = prefsForTone?.messageTone ?? "sur_note";
-            const usesSurDefaultChime =
-              toneId === "sur_note" || (toneId as string) === "sharp_alert";
             const handledByNativeNotification =
-              appBackgrounded &&
-              hasNativeMessageNotification() &&
-              usesSurDefaultChime;
+              appBackgrounded && hasNativeMessageNotification();
             if (!handledByNativeNotification) {
               triggerMessageAlert(peerId);
             }
@@ -951,7 +1061,13 @@ export default function App() {
               !isAppLockedRef.current && msg.isGroup && msg.senderName
                 ? `${msg.senderName}: ${basePreview}`
                 : basePreview;
-            const senderAvatar = matchedContact?.user.avatar || "";
+            const senderAvatar = matchedContact
+              ? getVisibleAvatar(
+                  matchedContact.user,
+                  sessionUserId,
+                  matchedContact.isGroup
+                )
+              : "";
 
             if (appBackgrounded) {
               dispatchBackgroundMessageNotification({
@@ -961,6 +1077,7 @@ export default function App() {
                 iconUrl: senderAvatar || SUR_ICON_SRC,
                 soundEnabled: prefs?.soundEnabled !== false,
                 vibrationEnabled: prefs?.vibrationEnabled !== false,
+                messageTone: prefs?.messageTone ?? "sur_note",
                 onSelectPeer: (targetPeerId) => {
                   setProfileOpen(false);
                   setPlusMenuOpen(false);
@@ -1027,11 +1144,34 @@ export default function App() {
           })
         );
       },
-      onPresenceUpdate: ({ userId, online, lastSeenAt }) => {
+      onPresenceUpdate: ({
+        userId,
+        online,
+        lastSeenAt,
+        avatar,
+        lastSeenVisibility,
+        profilePhotoVisibility,
+        whoCanCallMe,
+        privacyContactIds,
+      }) => {
         setContacts((prev) =>
           prev.map((c) =>
             c.user.id === userId
-              ? { ...c, user: { ...c.user, online, lastSeenAt } }
+              ? {
+                  ...c,
+                  user: {
+                    ...c.user,
+                    online,
+                    lastSeenAt,
+                    ...(avatar !== undefined ? { avatar } : {}),
+                    ...(lastSeenVisibility !== undefined ? { lastSeenVisibility } : {}),
+                    ...(profilePhotoVisibility !== undefined
+                      ? { profilePhotoVisibility }
+                      : {}),
+                    ...(whoCanCallMe !== undefined ? { whoCanCallMe } : {}),
+                    ...(privacyContactIds !== undefined ? { privacyContactIds } : {}),
+                  },
+                }
               : c
           )
         );
@@ -1072,15 +1212,41 @@ export default function App() {
       return;
     }
 
-    return dbService.watchUserPresence(activePeerId, ({ userId, online, lastSeenAt }) => {
-      setContacts((prev) =>
-        prev.map((c) =>
-          c.user.id === userId
-            ? { ...c, user: { ...c.user, online, lastSeenAt } }
-            : c
-        )
-      );
-    });
+    return dbService.watchUserPresence(
+      activePeerId,
+      ({
+        userId,
+        online,
+        lastSeenAt,
+        avatar,
+        lastSeenVisibility,
+        profilePhotoVisibility,
+        whoCanCallMe,
+        privacyContactIds,
+      }) => {
+        setContacts((prev) =>
+          prev.map((c) =>
+            c.user.id === userId
+              ? {
+                  ...c,
+                  user: {
+                    ...c.user,
+                    online,
+                    lastSeenAt,
+                    ...(avatar !== undefined ? { avatar } : {}),
+                    ...(lastSeenVisibility !== undefined ? { lastSeenVisibility } : {}),
+                    ...(profilePhotoVisibility !== undefined
+                      ? { profilePhotoVisibility }
+                      : {}),
+                    ...(whoCanCallMe !== undefined ? { whoCanCallMe } : {}),
+                    ...(privacyContactIds !== undefined ? { privacyContactIds } : {}),
+                  },
+                }
+              : c
+          )
+        );
+      }
+    );
   }, [sessionUserId, sessionToken, firebaseReady, activePeerId]);
 
   // Real-time subcollection listener for the currently open chat so every message arrives instantly
@@ -1226,6 +1392,9 @@ export default function App() {
           const vibrationEnabled =
             (prefs?.callVibrationEnabled ?? prefs?.vibrationEnabled ?? true) && !quiet;
           const tCall = TRANSLATIONS[languageRef.current].callModal;
+          if (hasNativeIncomingCallNotification()) {
+            setNativeAlertCallId(incoming.callId);
+          }
           showIncomingCallOverlayNotification({
             callId: incoming.callId,
             callerId: incoming.caller.id,
@@ -1237,7 +1406,7 @@ export default function App() {
               incoming.callType === "video"
                 ? tCall.incomingVideoCall
                 : tCall.incomingCall,
-            iconUrl: incoming.caller.avatar || SUR_ICON_SRC,
+            iconUrl: getVisibleAvatar(incoming.caller, sessionUserId, false) || SUR_ICON_SRC,
             soundEnabled,
             vibrationEnabled,
           });
@@ -1285,6 +1454,10 @@ export default function App() {
             .filter((c) => !c.isGroup && c.user.id)
             .map((c) => c.user.id)
             .join(","),
+          msgSoundEnabled: prefs?.soundEnabled !== false,
+          msgVibrationEnabled: prefs?.vibrationEnabled !== false,
+          messageTone: prefs?.messageTone ?? "sur_note",
+          mutedIdsCsv: (prefs?.mutedConversationIds || []).join(","),
         });
       } catch {
         // Ignore credential sync errors offline
@@ -1472,6 +1645,7 @@ export default function App() {
   }, [sessionUserId, sessionToken, firebaseReady, language]);
 
   const handleAuthenticated = (authSession: AuthSession) => {
+    setPendingTwoStepSession(null);
     setSessionNotice("");
     pendingQueueRef.current = [];
     setMessagesByPeer({});
@@ -1530,6 +1704,21 @@ export default function App() {
 
   const handleOpenChat = useCallback(
     (peerId: string) => {
+      // Re-show thread in All Chats when user explicitly opens this chat
+      const currentUid = sessionRef.current?.user.id;
+      if (currentUid && dismissedChatsRef.current[peerId]) {
+        const nextDismissed = { ...dismissedChatsRef.current };
+        delete nextDismissed[peerId];
+        dismissedChatsRef.current = nextDismissed;
+        writeDismissedChats(currentUid, nextDismissed);
+        setDismissedChatsVersion((v) => v + 1);
+        const tok = sessionRef.current?.token;
+        if (tok) {
+          void authService
+            .updatePreferences(tok, { dismissedChatIds: nextDismissed })
+            .catch(() => {});
+        }
+      }
       // Navigate and clear unread optimistically on frame 0 for instant response
       setActivePeerId(peerId);
       setActiveTab("chats");
@@ -1670,6 +1859,16 @@ export default function App() {
       (p) => p.id !== tempId && !isSameOptimisticMessage(p, msg)
     );
     const peerId = msg.receiverId;
+    if (dismissedChatsRef.current[peerId]) {
+      const nextDismissed = { ...dismissedChatsRef.current };
+      delete nextDismissed[peerId];
+      dismissedChatsRef.current = nextDismissed;
+      writeDismissedChats(session.user.id, nextDismissed);
+      setDismissedChatsVersion((v) => v + 1);
+      void authService
+        .updatePreferences(session.token, { dismissedChatIds: nextDismissed })
+        .catch(() => {});
+    }
     setMessagesByPeer((prev) => {
       const existing = prev[peerId] || [];
       const filtered = existing.filter(
@@ -1816,19 +2015,107 @@ export default function App() {
     [session, loadContacts, showDeleteSuccessToast]
   );
 
+  const handleDismissChatThread = useCallback(
+    async (peerId: string, isGroup?: boolean) => {
+      if (!session) return;
+      const now = Date.now();
+      const nextDismissed = {
+        ...readDismissedChats(session.user.id),
+        ...dismissedChatsRef.current,
+        [peerId]: now,
+      };
+      dismissedChatsRef.current = nextDismissed;
+      writeDismissedChats(session.user.id, nextDismissed);
+      setDismissedChatsVersion((v) => v + 1);
+
+      const prevPrefs = prefsRef.current || session.user.preferences || DEFAULT_PREFERENCES;
+      prefsRef.current = {
+        ...prevPrefs,
+        dismissedChatIds: nextDismissed,
+        hiddenConversationIds: (prevPrefs.hiddenConversationIds || []).filter(
+          (id) => id !== peerId
+        ),
+        pinnedConversationIds: (prevPrefs.pinnedConversationIds || []).filter(
+          (id) => id !== peerId
+        ),
+      };
+      setSession((prev) => {
+        if (!prev) return null;
+        const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
+        return {
+          ...prev,
+          user: {
+            ...prev.user,
+            preferences: {
+              ...prefs,
+              dismissedChatIds: nextDismissed,
+              hiddenConversationIds: (prefs.hiddenConversationIds || []).filter(
+                (id) => id !== peerId
+              ),
+              pinnedConversationIds: (prefs.pinnedConversationIds || []).filter(
+                (id) => id !== peerId
+              ),
+            },
+          },
+        };
+      });
+      recentCreatedGroupsRef.current.delete(peerId);
+      setMessagesByPeer((prev) => {
+        const next = { ...prev };
+        delete next[peerId];
+        return next;
+      });
+      setActivePeerId((cur) => (cur === peerId ? null : cur));
+      showDeleteSuccessToast();
+
+      // Clear only conversation history for direct chats; never delete the contact or SUR ID
+      void authService
+        .updatePreferences(session.token, {
+          dismissedChatIds: nextDismissed,
+          hiddenConversationIds: prefsRef.current.hiddenConversationIds,
+          pinnedConversationIds: prefsRef.current.pinnedConversationIds,
+        })
+        .catch(() => {});
+      if (!isGroup) {
+        void dbService.clearChatHistory(session.token, peerId).catch(() => {});
+      }
+    },
+    [session, showDeleteSuccessToast]
+  );
+
+  const dismissedMap = useMemo(
+    () => ({
+      ...(session?.user.id ? readDismissedChats(session.user.id) : {}),
+      ...(session?.user.preferences?.dismissedChatIds || {}),
+      ...dismissedChatsRef.current,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session?.user.id, session?.user.preferences?.dismissedChatIds, dismissedChatsVersion]
+  );
+
+  const isChatDismissed = useCallback(
+    (c: ContactItem) => {
+      const dismissedAt = dismissedMap[c.user.id];
+      if (!dismissedAt) return false;
+      const lastTs = c.lastMessage?.createdAt ?? 0;
+      return lastTs <= dismissedAt;
+    },
+    [dismissedMap]
+  );
+
   const hiddenSet = useMemo(
     () => new Set(session?.user.preferences?.hiddenConversationIds || []),
     [session?.user.preferences?.hiddenConversationIds]
   );
 
   const visibleContacts = useMemo(
-    () => contacts.filter((c) => !hiddenSet.has(c.user.id)),
-    [contacts, hiddenSet]
+    () => contacts.filter((c) => !hiddenSet.has(c.user.id) && !isChatDismissed(c)),
+    [contacts, hiddenSet, isChatDismissed]
   );
 
   const hiddenContacts = useMemo(
-    () => contacts.filter((c) => hiddenSet.has(c.user.id)),
-    [contacts, hiddenSet]
+    () => contacts.filter((c) => hiddenSet.has(c.user.id) && !isChatDismissed(c)),
+    [contacts, hiddenSet, isChatDismissed]
   );
 
   const handleHiddenFolderOpenChange = useCallback(
@@ -1879,7 +2166,9 @@ export default function App() {
         <AuthScreen
           language={language}
           sessionNotice={sessionNotice}
+          initialTwoStepSession={pendingTwoStepSession}
           onDismissNotice={() => setSessionNotice("")}
+          onCancelTwoStep={() => setPendingTwoStepSession(null)}
           onChangeLanguage={setLanguage}
           onAuthenticated={handleAuthenticated}
         />
@@ -1948,7 +2237,7 @@ export default function App() {
               onStartCall={(peer) => startOutgoingCall(peer, "audio")}
               onOpenPlusMenu={() => setPlusMenuOpen(true)}
               onUserUpdated={handleUserUpdated}
-              onDeleteChat={handleDeleteChatFromList}
+              onDeleteChat={handleDismissChatThread}
             />
           </div>
 
@@ -1970,6 +2259,7 @@ export default function App() {
             <Suspense fallback={<div className="flex-1 bg-white" />}>
               <SearchContactsTab
                 token={session.token}
+                currentUserId={session.user.id}
                 contacts={visibleContacts}
                 hiddenIds={session.user.preferences?.hiddenConversationIds}
                 language={language}
@@ -2281,6 +2571,11 @@ export default function App() {
               !isQuietHoursActive(session.user.preferences) &&
               !(callState.peer.id && hiddenSet.has(callState.peer.id))
             }
+            suppressIncomingRingback={Boolean(
+              callState.direction === "incoming" &&
+                callState.callId &&
+                nativeAlertCallId === callState.callId
+            )}
             onCallIdReady={(id) => {
               activeCallIdRef.current = id;
             }}
@@ -2308,6 +2603,7 @@ export default function App() {
             onClose={async (endedAsMissed) => {
               const currentCall = callState;
               dismissIncomingCallOverlayNotification(currentCall?.callId);
+              setNativeAlertCallId(null);
               activeCallIdRef.current = null;
               callStateRef.current = null;
               setCallState(null);
@@ -2344,7 +2640,7 @@ export default function App() {
             }}
             onChangeLanguage={setLanguage}
             onUserUpdated={handleUserUpdated}
-            onSessionSwitched={({ user: nextUser, token: nextToken }) => {
+            onSessionSwitched={async ({ user: nextUser, token: nextToken }) => {
               cleanupSessionResourcesOnLogout({
                 broadcastCallEnd: Boolean(callStateRef.current),
                 clearLocalNonce: false,
@@ -2362,6 +2658,23 @@ export default function App() {
               setIsAppLocked(false);
               setHiddenFolderOpen(false);
               setHiddenBarRevealed(false);
+
+              if (
+                nextUser.preferences?.twoStepEnabled &&
+                (await authService.hasTwoStepPin(nextToken))
+              ) {
+                authService.setPendingTwoStepUserId(nextUser.id);
+                setProfileOpen(false);
+                setSession(null);
+                setPendingTwoStepSession({
+                  user: nextUser,
+                  token: nextToken,
+                  isNew: false,
+                });
+                setLanguage(nextUser.preferredLanguage || language);
+                return;
+              }
+
               const nextPrefs = nextUser.preferences;
               if (nextPrefs?.hiddenLockEnabled && nextPrefs.hiddenLockDigest) {
                 saveLocalHiddenLock(nextUser.id, {
@@ -2372,6 +2685,7 @@ export default function App() {
               } else if (nextPrefs && nextPrefs.hiddenLockEnabled === false) {
                 clearLocalHiddenLock(nextUser.id);
               }
+              setPendingTwoStepSession(null);
               setSession({ user: nextUser, token: nextToken, isNew: false });
               setLanguage(nextUser.preferredLanguage || language);
               void dbService
@@ -2546,6 +2860,16 @@ export default function App() {
             <Check className="w-3 h-3" strokeWidth={3} />
           </span>
           <span>{t.chats.contactDeletedSuccess}</span>
+        </div>
+      )}
+
+      {callBlockedToast && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[135] max-w-[90vw] px-4 py-2.5 rounded-2xl bg-slate-900/95 text-white text-xs font-semibold shadow-xl flex items-center gap-2 text-center pointer-events-none"
+        >
+          <span>{callBlockedToast}</span>
         </div>
       )}
 

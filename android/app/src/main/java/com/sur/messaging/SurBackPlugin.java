@@ -43,15 +43,26 @@ import java.util.List;
     }
 )
 public class SurBackPlugin extends Plugin {
-    private static final String MSG_CHANNEL_HIGH = "sur_messages_high_v2";
     private static final String MSG_CHANNEL_HIGH_LEGACY = "sur_messages_high_v1";
-    private static final String MSG_CHANNEL_QUIET = "sur_messages_quiet_v1";
+    private static final String MSG_CHANNEL_HIGH_LEGACY_V2 = "sur_messages_high_v2";
+    private static final String MSG_CHANNEL_QUIET_LEGACY = "sur_messages_quiet_v1";
+    private static final String MSG_CHANNEL_SILENT = "sur_messages_silent_v2";
+    private static final String MSG_CHANNEL_VIBRATE_ONLY = "sur_messages_vibrate_v2";
+    private static final long[] MSG_VIBRATION_PATTERN = new long[] { 0L, 160L, 80L, 160L };
+    private static final String[] BUILTIN_MSG_TONES = new String[] {
+        "sur_note",
+        "crystal_drop",
+        "feather_chime",
+        "crisp_snap"
+    };
     private static volatile boolean callActive = false;
     private static volatile boolean videoCallActive = false;
     private static volatile boolean appForeground = true;
     private static volatile JSObject pendingCallAction = null;
     private static volatile SurBackPlugin activePluginInstance = null;
-    private Ringtone activeRingtone = null;
+    private volatile boolean outgoingRingbackActive = false;
+    private java.util.concurrent.ScheduledExecutorService ringbackExecutor = null;
+    private android.media.ToneGenerator ringbackToneGenerator = null;
     private AudioFocusRequest callAudioFocusRequest = null;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {};
 
@@ -92,78 +103,167 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
-    private static Uri getSurNotificationSoundUri(Context ctx) {
+    static String normalizeMessageTone(String rawTone) {
+        if (rawTone == null) return "sur_note";
+        String cleaned = rawTone.trim().toLowerCase(java.util.Locale.US);
+        switch (cleaned) {
+            case "crystal_drop":
+                return "crystal_drop";
+            case "feather_chime":
+                return "feather_chime";
+            case "crisp_snap":
+                return "crisp_snap";
+            case "sur_note":
+            default:
+                return "sur_note";
+        }
+    }
+
+    private static String rawResourceNameForMessageTone(String toneId) {
+        switch (normalizeMessageTone(toneId)) {
+            case "crystal_drop":
+                return "sur_notif_crystal_drop";
+            case "feather_chime":
+                return "sur_notif_feather_chime";
+            case "crisp_snap":
+                return "sur_notif_crisp_snap";
+            case "sur_note":
+            default:
+                return "sur_default_notification";
+        }
+    }
+
+    static Uri getSurNotificationSoundUri(Context ctx, String toneId) {
         if (ctx != null) {
-            try {
-                int rawId = ctx.getResources().getIdentifier(
-                    "sur_default_notification",
-                    "raw",
-                    ctx.getPackageName()
-                );
-                if (rawId != 0) {
-                    return Uri.parse(
-                        ContentResolver.SCHEME_ANDROID_RESOURCE
-                            + "://"
-                            + ctx.getPackageName()
-                            + "/"
-                            + rawId
+            String[] candidates = new String[] {
+                rawResourceNameForMessageTone(toneId),
+                "sur_default_notification"
+            };
+            for (String resName : candidates) {
+                try {
+                    int rawId = ctx.getResources().getIdentifier(
+                        resName,
+                        "raw",
+                        ctx.getPackageName()
                     );
+                    if (rawId != 0) {
+                        return Uri.parse(
+                            ContentResolver.SCHEME_ANDROID_RESOURCE
+                                + "://"
+                                + ctx.getPackageName()
+                                + "/"
+                                + rawId
+                        );
+                    }
+                } catch (Throwable ignored) {
                 }
-            } catch (Throwable ignored) {
             }
         }
         return RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
     }
 
-    private static void ensureMessageNotificationChannels(Context ctx) {
+    static String buildMessageChannelId(String toneId, boolean sound, boolean vibrate) {
+        if (!sound) {
+            return vibrate ? MSG_CHANNEL_VIBRATE_ONLY : MSG_CHANNEL_SILENT;
+        }
+        String safeTone = normalizeMessageTone(toneId);
+        return "sur_msg_" + safeTone + (vibrate ? "_v1" : "_nv1");
+    }
+
+    static String ensureMessageChannel(Context ctx, String toneId, boolean sound, boolean vibrate) {
+        String safeTone = normalizeMessageTone(toneId);
+        String channelId = buildMessageChannelId(safeTone, sound, vibrate);
+        if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return channelId;
+        try {
+            NotificationManager nm =
+                (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return channelId;
+            if (nm.getNotificationChannel(channelId) != null) return channelId;
+
+            String label;
+            String desc;
+            if (!sound && !vibrate) {
+                label = "SUR Messages (Silent)";
+                desc = "Visual heads-up banners without sound or vibration";
+            } else if (!sound) {
+                label = "SUR Messages (Vibrate)";
+                desc = "Heads-up banners with vibration only";
+            } else {
+                String prettyTone = prettyToneLabel(safeTone);
+                label = "SUR Messages · " + prettyTone + (vibrate ? "" : " (No Vibrate)");
+                desc = "High-priority alerts for incoming SUR messages";
+            }
+
+            NotificationChannel ch = new NotificationChannel(
+                channelId,
+                label,
+                NotificationManager.IMPORTANCE_HIGH
+            );
+            ch.setDescription(desc);
+            ch.enableLights(true);
+            ch.enableVibration(vibrate);
+            if (vibrate) {
+                ch.setVibrationPattern(MSG_VIBRATION_PATTERN);
+            }
+            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+            ch.setShowBadge(true);
+
+            if (sound) {
+                Uri soundUri = getSurNotificationSoundUri(ctx, safeTone);
+                AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build();
+                if (soundUri != null) {
+                    ch.setSound(soundUri, attrs);
+                }
+            } else {
+                ch.setSound(null, null);
+            }
+            nm.createNotificationChannel(ch);
+        } catch (Throwable ignored) {
+        }
+        return channelId;
+    }
+
+    private static String prettyToneLabel(String toneId) {
+        switch (toneId) {
+            case "crystal_drop":
+                return "Crystal Drop";
+            case "feather_chime":
+                return "Feather Chime";
+            case "crisp_snap":
+                return "Crisp Snap";
+            case "sur_note":
+            default:
+                return "SUR Note";
+        }
+    }
+
+    static void ensureMessageNotificationChannels(Context ctx) {
         if (ctx == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         try {
             NotificationManager nm =
                 (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
 
-            try {
-                nm.deleteNotificationChannel(MSG_CHANNEL_HIGH_LEGACY);
-            } catch (Throwable ignored) {
-            }
-
-            Uri soundUri = getSurNotificationSoundUri(ctx);
-            AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build();
-
-            if (nm.getNotificationChannel(MSG_CHANNEL_HIGH) == null) {
-                NotificationChannel high = new NotificationChannel(
-                    MSG_CHANNEL_HIGH,
-                    "SUR Messages",
-                    NotificationManager.IMPORTANCE_HIGH
-                );
-                high.setDescription("Floating heads-up banners and sound for incoming messages");
-                high.enableLights(true);
-                high.enableVibration(true);
-                high.setVibrationPattern(new long[] { 0L, 160L, 80L, 160L });
-                high.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-                high.setShowBadge(true);
-                if (soundUri != null) {
-                    high.setSound(soundUri, attrs);
+            // Remove old static channels so user-selected tones map cleanly to dedicated channels
+            for (String legacy : new String[] {
+                MSG_CHANNEL_HIGH_LEGACY,
+                MSG_CHANNEL_HIGH_LEGACY_V2,
+                MSG_CHANNEL_QUIET_LEGACY
+            }) {
+                try {
+                    nm.deleteNotificationChannel(legacy);
+                } catch (Throwable ignored) {
                 }
-                nm.createNotificationChannel(high);
             }
 
-            if (nm.getNotificationChannel(MSG_CHANNEL_QUIET) == null) {
-                NotificationChannel quiet = new NotificationChannel(
-                    MSG_CHANNEL_QUIET,
-                    "SUR Messages (Silent)",
-                    NotificationManager.IMPORTANCE_HIGH
-                );
-                quiet.setDescription("Visual heads-up banners without notification sound");
-                quiet.enableLights(true);
-                quiet.enableVibration(false);
-                quiet.setSound(null, null);
-                quiet.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-                quiet.setShowBadge(true);
-                nm.createNotificationChannel(quiet);
+            ensureMessageChannel(ctx, "sur_note", false, false);
+            ensureMessageChannel(ctx, "sur_note", false, true);
+            for (String tone : BUILTIN_MSG_TONES) {
+                ensureMessageChannel(ctx, tone, true, true);
+                ensureMessageChannel(ctx, tone, true, false);
             }
         } catch (Throwable ignored) {
         }
@@ -192,8 +292,14 @@ public class SurBackPlugin extends Plugin {
         if (ctx == null || am == null) return;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                AudioDeviceInfo current = am.getCommunicationDevice();
+                int currentType = current != null ? current.getType() : AudioDeviceInfo.TYPE_UNKNOWN;
+                List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+
                 if ("speaker".equals(mode)) {
-                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        return;
+                    }
                     for (AudioDeviceInfo dev : devices) {
                         if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                             am.setCommunicationDevice(dev);
@@ -203,7 +309,10 @@ public class SurBackPlugin extends Plugin {
                     am.setSpeakerphoneOn(true);
                 } else if ("bluetooth".equals(mode)) {
                     if (!hasBluetoothConnectPermission(ctx)) return;
-                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    if (currentType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || currentType == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        return;
+                    }
                     for (AudioDeviceInfo dev : devices) {
                         int type = dev.getType();
                         if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
@@ -213,28 +322,27 @@ public class SurBackPlugin extends Plugin {
                         }
                     }
                 } else {
-                    // Earpiece or wired headset: explicitly route to wired/USB headset if plugged in,
-                    // otherwise TYPE_BUILTIN_EARPIECE so Android 12+ hardware AEC & communication routing lock cleanly.
-                    List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                    // Earpiece or wired/USB headset: never mix setCommunicationDevice with setSpeakerphoneOn on API 31+
                     for (AudioDeviceInfo dev : devices) {
                         int type = dev.getType();
                         if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
                             || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
                             || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                            am.setCommunicationDevice(dev);
-                            am.setSpeakerphoneOn(false);
+                            if (currentType != type) {
+                                am.setCommunicationDevice(dev);
+                            }
                             return;
                         }
                     }
                     for (AudioDeviceInfo dev : devices) {
                         if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                            am.setCommunicationDevice(dev);
-                            am.setSpeakerphoneOn(false);
+                            if (currentType != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                am.setCommunicationDevice(dev);
+                            }
                             return;
                         }
                     }
                     am.clearCommunicationDevice();
-                    am.setSpeakerphoneOn(false);
                 }
                 return;
             }
@@ -242,79 +350,54 @@ public class SurBackPlugin extends Plugin {
             // Legacy Android 11 and below
             if ("speaker".equals(mode)) {
                 try {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
+                    if (am.isBluetoothScoOn()) {
+                        am.stopBluetoothSco();
+                        am.setBluetoothScoOn(false);
+                    }
                 } catch (Throwable ignored) {
                 }
-                am.setSpeakerphoneOn(true);
+                if (!am.isSpeakerphoneOn()) {
+                    am.setSpeakerphoneOn(true);
+                }
             } else if ("bluetooth".equals(mode)) {
-                am.setSpeakerphoneOn(false);
+                if (am.isSpeakerphoneOn()) {
+                    am.setSpeakerphoneOn(false);
+                }
                 try {
-                    am.startBluetoothSco();
-                    am.setBluetoothScoOn(true);
+                    if (!am.isBluetoothScoOn()) {
+                        am.startBluetoothSco();
+                        am.setBluetoothScoOn(true);
+                    }
                 } catch (Throwable ignored) {
                 }
             } else {
                 try {
-                    am.stopBluetoothSco();
-                    am.setBluetoothScoOn(false);
+                    if (am.isBluetoothScoOn()) {
+                        am.stopBluetoothSco();
+                        am.setBluetoothScoOn(false);
+                    }
                 } catch (Throwable ignored) {
                 }
-                am.setSpeakerphoneOn(false);
+                if (am.isSpeakerphoneOn()) {
+                    am.setSpeakerphoneOn(false);
+                }
             }
         } catch (Throwable ignored) {
         }
     }
 
-    private synchronized void stopNativeRingtoneInternal() {
-        if (activeRingtone != null) {
-            try {
-                if (activeRingtone.isPlaying()) {
-                    activeRingtone.stop();
-                }
-            } catch (Throwable ignored) {
-            }
-            activeRingtone = null;
-        }
+    private void stopNativeRingtoneInternal() {
+        SurCallNotificationHelper.stopNativeRingtoneAndVibration();
     }
 
     @PluginMethod
     public void startIncomingRingtone(PluginCall call) {
         try {
-            stopNativeRingtoneInternal();
             Context ctx = getContext();
             if (ctx != null) {
-                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-                if (am != null) {
-                    try {
-                        am.setMode(AudioManager.MODE_NORMAL);
-                    } catch (Throwable ignored) {
-                    }
-                }
-                Uri ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE);
-                if (ringUri == null) {
-                    ringUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-                }
-                if (ringUri != null) {
-                    Ringtone ringtone = RingtoneManager.getRingtone(ctx, ringUri);
-                    if (ringtone != null) {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                            ringtone.setAudioAttributes(
-                                new AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                                    .build()
-                            );
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            ringtone.setLooping(true);
-                        }
-                        ringtone.play();
-                        synchronized (this) {
-                            activeRingtone = ringtone;
-                        }
-                    }
-                }
+                boolean playSound = Boolean.TRUE.equals(call.getBoolean("sound", true));
+                boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", false));
+                SurCallNotificationHelper.startNativeRingtoneAndVibration(ctx, playSound, vibrate);
             }
         } catch (Throwable ignored) {
         }
@@ -325,6 +408,70 @@ public class SurBackPlugin extends Plugin {
     public void stopIncomingRingtone(PluginCall call) {
         stopNativeRingtoneInternal();
         call.resolve();
+    }
+
+    private synchronized void stopOutgoingRingbackInternal() {
+        outgoingRingbackActive = false;
+        if (ringbackExecutor != null) {
+            try {
+                ringbackExecutor.shutdownNow();
+            } catch (Throwable ignored) {
+            }
+            ringbackExecutor = null;
+        }
+        if (ringbackToneGenerator != null) {
+            try {
+                ringbackToneGenerator.stopTone();
+            } catch (Throwable ignored) {
+            }
+            try {
+                ringbackToneGenerator.release();
+            } catch (Throwable ignored) {
+            }
+            ringbackToneGenerator = null;
+        }
+    }
+
+    @PluginMethod
+    public void startOutgoingRingback(PluginCall call) {
+        try {
+            stopOutgoingRingbackInternal();
+            outgoingRingbackActive = true;
+            ringbackToneGenerator = new android.media.ToneGenerator(
+                AudioManager.STREAM_VOICE_CALL,
+                82
+            );
+            final android.media.ToneGenerator tg = ringbackToneGenerator;
+            ringbackExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+            ringbackExecutor.scheduleWithFixedDelay(
+                () -> {
+                    if (!outgoingRingbackActive || ringbackToneGenerator != tg) return;
+                    try {
+                        tg.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE, 1400);
+                    } catch (Throwable ignored) {
+                    }
+                },
+                0L,
+                3800L,
+                java.util.concurrent.TimeUnit.MILLISECONDS
+            );
+        } catch (Throwable ignored) {
+            stopOutgoingRingbackInternal();
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void stopOutgoingRingback(PluginCall call) {
+        stopOutgoingRingbackInternal();
+        call.resolve();
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        stopNativeRingtoneInternal();
+        stopOutgoingRingbackInternal();
+        super.handleOnDestroy();
     }
 
     private void requestCallAudioFocus(AudioManager am) {
@@ -403,6 +550,7 @@ public class SurBackPlugin extends Plugin {
                         am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                         applyCommunicationRoute(ctx, am, isVideo ? "speaker" : "earpiece");
                     } else {
+                        stopOutgoingRingbackInternal();
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             try {
                                 am.clearCommunicationDevice();
@@ -414,12 +562,14 @@ public class SurBackPlugin extends Plugin {
                                 am.setBluetoothScoOn(false);
                             } catch (Throwable ignored) {
                             }
+                            try {
+                                am.setSpeakerphoneOn(false);
+                            } catch (Throwable ignored) {
+                            }
                         }
-                        try {
-                            am.setSpeakerphoneOn(false);
-                        } catch (Throwable ignored) {
+                        if (am.getMode() != AudioManager.MODE_NORMAL) {
+                            am.setMode(AudioManager.MODE_NORMAL);
                         }
-                        am.setMode(AudioManager.MODE_NORMAL);
                         abandonCallAudioFocus(am);
                     }
                 }
@@ -438,7 +588,9 @@ public class SurBackPlugin extends Plugin {
             if (ctx != null) {
                 AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 if (am != null) {
-                    am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    }
                     applyCommunicationRoute(ctx, am, mode);
                 }
             }
@@ -503,38 +655,33 @@ public class SurBackPlugin extends Plugin {
         call.resolve(res);
     }
 
-    @PluginMethod
-    public void showMessageNotification(PluginCall call) {
-        Context ctx = getContext();
-        if (ctx == null) {
-            call.resolve();
-            return;
-        }
-        ensureMessageNotificationChannels(ctx);
+    static void postMessageNotification(
+        Context ctx,
+        String title,
+        String body,
+        String peerId,
+        boolean sound,
+        boolean vibrate,
+        String messageTone
+    ) {
+        if (ctx == null) return;
+        String safeTone = normalizeMessageTone(messageTone);
+        String channelId = ensureMessageChannel(ctx, safeTone, sound, vibrate);
+
         if (Build.VERSION.SDK_INT >= 33) {
             try {
                 if (ContextCompat.checkSelfPermission(ctx, "android.permission.POST_NOTIFICATIONS")
                     != PackageManager.PERMISSION_GRANTED) {
-                    call.resolve();
                     return;
                 }
             } catch (Throwable ignored) {
             }
         }
 
-        final String title = call.getString("title", "SUR");
-        final String body = call.getString("body", "New message");
-        final String peerId = call.getString("peerId", "");
-        final boolean sound = Boolean.TRUE.equals(call.getBoolean("sound", true));
-        final boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", true));
-
         try {
             NotificationManager nm =
                 (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) {
-                call.resolve();
-                return;
-            }
+            if (nm == null) return;
 
             int notifId = (peerId != null && !peerId.isEmpty())
                 ? Math.max(100, (peerId.hashCode() & 0x7fffffff))
@@ -551,14 +698,14 @@ public class SurBackPlugin extends Plugin {
             }
             PendingIntent pendingIntent = PendingIntent.getActivity(ctx, notifId, launchIntent, piFlags);
 
-            String channelId = sound ? MSG_CHANNEL_HIGH : MSG_CHANNEL_QUIET;
+            String safeTitle = (title != null && !title.isEmpty()) ? title : "SUR";
+            String safeBody = (body != null && !body.isEmpty()) ? body : "New message";
+
             NotificationCompat.Builder builder = new NotificationCompat.Builder(ctx, channelId)
                 .setSmallIcon(ctx.getApplicationInfo().icon)
-                .setContentTitle(title != null && !title.isEmpty() ? title : "SUR")
-                .setContentText(body != null && !body.isEmpty() ? body : "New message")
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(
-                    body != null && !body.isEmpty() ? body : "New message"
-                ))
+                .setContentTitle(safeTitle)
+                .setContentText(safeBody)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(safeBody))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -566,24 +713,42 @@ public class SurBackPlugin extends Plugin {
                 .setOnlyAlertOnce(false)
                 .setContentIntent(pendingIntent);
 
-            int defaults = Notification.DEFAULT_LIGHTS;
-            if (sound) {
-                Uri soundUri = getSurNotificationSoundUri(ctx);
-                if (soundUri != null) {
-                    builder.setSound(soundUri);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                int defaults = Notification.DEFAULT_LIGHTS;
+                if (sound) {
+                    Uri soundUri = getSurNotificationSoundUri(ctx, safeTone);
+                    if (soundUri != null) {
+                        builder.setSound(soundUri);
+                    } else {
+                        defaults |= Notification.DEFAULT_SOUND;
+                    }
                 } else {
-                    defaults |= Notification.DEFAULT_SOUND;
+                    builder.setSound(null);
                 }
-            } else {
+                if (vibrate) {
+                    builder.setVibrate(MSG_VIBRATION_PATTERN);
+                }
+                builder.setDefaults(defaults);
+            } else if (!sound && !vibrate) {
                 builder.setSilent(true);
             }
-            if (vibrate && sound) {
-                defaults |= Notification.DEFAULT_VIBRATE;
-            }
-            builder.setDefaults(defaults);
 
             nm.notify(notifId, builder.build());
         } catch (Throwable ignored) {
+        }
+    }
+
+    @PluginMethod
+    public void showMessageNotification(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            final String title = call.getString("title", "SUR");
+            final String body = call.getString("body", "New message");
+            final String peerId = call.getString("peerId", "");
+            final boolean sound = Boolean.TRUE.equals(call.getBoolean("sound", true));
+            final boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", true));
+            final String messageTone = call.getString("messageTone", "sur_note");
+            postMessageNotification(ctx, title, body, peerId, sound, vibrate, messageTone);
         }
         call.resolve();
     }
@@ -662,6 +827,10 @@ public class SurBackPlugin extends Plugin {
             String whoCanCallMe = call.getString("whoCanCallMe", "everyone");
             String hiddenIdsCsv = call.getString("hiddenIdsCsv", "");
             String contactIdsCsv = call.getString("contactIdsCsv", "");
+            boolean msgSoundEnabled = Boolean.TRUE.equals(call.getBoolean("msgSoundEnabled", true));
+            boolean msgVibrationEnabled = Boolean.TRUE.equals(call.getBoolean("msgVibrationEnabled", true));
+            String messageTone = call.getString("messageTone", "sur_note");
+            String mutedIdsCsv = call.getString("mutedIdsCsv", "");
 
             SurCallPrefs.saveCredentials(
                 ctx,
@@ -676,6 +845,14 @@ public class SurBackPlugin extends Plugin {
                 hiddenIdsCsv,
                 contactIdsCsv
             );
+            SurCallPrefs.saveMessagePrefs(
+                ctx,
+                msgSoundEnabled,
+                msgVibrationEnabled,
+                messageTone,
+                mutedIdsCsv
+            );
+            ensureMessageChannel(ctx, messageTone, msgSoundEnabled, msgVibrationEnabled);
             if (uid != null && !uid.trim().isEmpty()) {
                 SurCallWatchService.ensureRunning(ctx);
             }
@@ -711,6 +888,12 @@ public class SurBackPlugin extends Plugin {
     @PluginMethod
     public void setAppForeground(PluginCall call) {
         boolean foreground = Boolean.TRUE.equals(call.getBoolean("foreground", true));
+        if (appForeground && !foreground) {
+            Context ctx = getContext();
+            if (ctx != null) {
+                SurCallPrefs.setLastMsgCheckedAt(ctx, System.currentTimeMillis());
+            }
+        }
         appForeground = foreground;
         call.resolve();
     }
