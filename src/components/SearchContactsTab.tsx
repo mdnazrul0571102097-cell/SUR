@@ -11,6 +11,7 @@ interface SearchContactsTabProps {
   hiddenIds?: string[];
   language: LanguageCode;
   onSelectChat: (peerId: string) => void;
+  onOpenUser?: (user: User) => void;
   onStartCall: (peer: User) => void;
   onRefreshContacts: () => void;
   onBackToChats: () => void;
@@ -22,6 +23,7 @@ export function SearchContactsTab({
   hiddenIds = [],
   language,
   onSelectChat,
+  onOpenUser,
   onStartCall,
   onRefreshContacts,
 }: SearchContactsTabProps) {
@@ -82,11 +84,15 @@ export function SearchContactsTab({
     };
   }, [query, token, directContacts, hiddenIds]);
 
-  const handleAddAndChat = async (userId: string) => {
+  const handleAddAndChat = async (user: User) => {
     try {
-      await dbService.addContact(token, userId);
+      if (onOpenUser) {
+        onOpenUser(user);
+        return;
+      }
+      await dbService.addContact(token, user.id);
       onRefreshContacts();
-      onSelectChat(userId);
+      onSelectChat(user.id);
     } catch {
       // Ignore transient error
     }
@@ -236,7 +242,7 @@ export function SearchContactsTab({
                   </div>
                   <button
                     type="button"
-                    onClick={() => handleAddAndChat(user.id)}
+                    onClick={() => void handleAddAndChat(user)}
                     className="min-h-[36px] px-3 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
                   >
                     <UserPlus className="w-3.5 h-3.5" />

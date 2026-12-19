@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { SurHeaderLogo } from "./components/SurHeaderLogo";
 import { Avatar } from "./components/Avatar";
@@ -230,6 +230,7 @@ export default function App() {
     autoAccept?: boolean;
   } | null>(null);
   const [showExitToast, setShowExitToast] = useState(false);
+  const [showDeleteToast, setShowDeleteToast] = useState(false);
   const [isAppLocked, setIsAppLocked] = useState(() => {
     const u = initialCachedSession?.user;
     if (!u) return false;
@@ -263,6 +264,7 @@ export default function App() {
   const languageRef = useRef(language);
   languageRef.current = language;
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const deleteToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notifiedMsgIdsRef = useRef<Set<string>>(new Set());
   const hiddenAtRef = useRef<number | null>(null);
   const viewingHiddenChatRef = useRef(false);
@@ -271,6 +273,9 @@ export default function App() {
   const activeCallIdRef = useRef<string | null>(null);
   const isAppLockedRef = useRef(isAppLocked);
   isAppLockedRef.current = isAppLocked;
+  const recentCreatedGroupsRef = useRef<
+    Map<string, { item: ContactItem; expiresAt: number }>
+  >(new Map());
 
   const startOutgoingCall = useCallback((peer: User, callType: "audio" | "video" = "audio") => {
     activeCallIdRef.current = null;
@@ -612,8 +617,25 @@ export default function App() {
             (c) => !deletedSet.has(c.user.id) && !dbService.isContactDeleted(uid, c.user.id)
           )
         : list;
-      setContacts(filtered);
-      if (uid) writeCachedContacts(uid, filtered);
+
+      const now = Date.now();
+      const presentIds = new Set(filtered.map((c) => c.user.id));
+      const pendingGroups: ContactItem[] = [];
+      for (const [gid, entry] of recentCreatedGroupsRef.current.entries()) {
+        if (
+          presentIds.has(gid) ||
+          entry.expiresAt <= now ||
+          deletedSet.has(gid) ||
+          (uid && dbService.isContactDeleted(uid, gid))
+        ) {
+          recentCreatedGroupsRef.current.delete(gid);
+        } else {
+          pendingGroups.push(entry.item);
+        }
+      }
+      const merged = pendingGroups.length > 0 ? [...pendingGroups, ...filtered] : filtered;
+      setContacts(merged);
+      if (uid) writeCachedContacts(uid, merged);
     } catch {
       // Retain cached list on weak network
     }
@@ -1201,7 +1223,8 @@ export default function App() {
         if (isAppBackgrounded() || isAppLockedRef.current) {
           const quiet = isQuietHoursActive(prefs);
           const soundEnabled = (prefs?.callSoundEnabled ?? true) && !quiet;
-          const vibrationEnabled = (prefs?.vibrationEnabled ?? true) && !quiet;
+          const vibrationEnabled =
+            (prefs?.callVibrationEnabled ?? prefs?.vibrationEnabled ?? true) && !quiet;
           const tCall = TRANSLATIONS[languageRef.current].callModal;
           showIncomingCallOverlayNotification({
             callId: incoming.callId,
@@ -1254,7 +1277,8 @@ export default function App() {
           apiKey: firebaseConfig.apiKey,
           projectId: firebaseConfig.projectId,
           callSoundEnabled: prefs?.callSoundEnabled ?? true,
-          vibrationEnabled: prefs?.vibrationEnabled ?? true,
+          vibrationEnabled:
+            prefs?.callVibrationEnabled ?? prefs?.vibrationEnabled ?? true,
           whoCanCallMe: prefs?.whoCanCallMe || "everyone",
           hiddenIdsCsv: (prefs?.hiddenConversationIds || []).join(","),
           contactIdsCsv: contacts
@@ -1485,6 +1509,25 @@ export default function App() {
     setIsAppLocked(false);
   };
 
+  const showDeleteSuccessToast = useCallback(() => {
+    if (deleteToastTimerRef.current) {
+      clearTimeout(deleteToastTimerRef.current);
+    }
+    setShowDeleteToast(true);
+    deleteToastTimerRef.current = setTimeout(() => {
+      setShowDeleteToast(false);
+      deleteToastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (deleteToastTimerRef.current) {
+        clearTimeout(deleteToastTimerRef.current);
+      }
+    };
+  }, []);
+
   const handleOpenChat = useCallback(
     (peerId: string) => {
       // Navigate and clear unread optimistically on frame 0 for instant response
@@ -1503,6 +1546,75 @@ export default function App() {
       }
     },
     [loadMessagesForPeer]
+  );
+
+  const handleRestoreAndOpenUser = useCallback(
+    (user: User) => {
+      const currentSession = sessionRef.current;
+      if (!currentSession || !user?.id) return;
+      const peerId = user.id;
+
+      // Clear peerId from in-memory deletedContactIds immediately so loadContacts never filters it out
+      const prevPrefs = prefsRef.current || currentSession.user.preferences || DEFAULT_PREFERENCES;
+      const hadDeleted = (prevPrefs.deletedContactIds || []).includes(peerId);
+      if (hadDeleted) {
+        prefsRef.current = {
+          ...prevPrefs,
+          deletedContactIds: (prevPrefs.deletedContactIds || []).filter((id) => id !== peerId),
+        };
+        setSession((prev) => {
+          if (!prev) return null;
+          const prefs = prev.user.preferences || DEFAULT_PREFERENCES;
+          if (!(prefs.deletedContactIds || []).includes(peerId)) return prev;
+          return {
+            ...prev,
+            user: {
+              ...prev.user,
+              preferences: {
+                ...prefs,
+                deletedContactIds: (prefs.deletedContactIds || []).filter((id) => id !== peerId),
+              },
+            },
+          };
+        });
+      }
+
+      // Optimistically ensure ContactItem exists so activeContact is never null
+      const alreadyInContacts = contactsRef.current.some((c) => c.user.id === peerId);
+      if (!alreadyInContacts) {
+        const now = Date.now();
+        const optimisticItem: ContactItem = {
+          user: {
+            ...user,
+            name: user.name || user.phone || "SUR User",
+            phone: user.phone || "",
+            avatar: user.avatar || "",
+            createdAt: user.createdAt || now,
+            lastSeenAt: user.lastSeenAt || now,
+          },
+          isGroup: false,
+          lastMessage: null,
+          unreadCount: 0,
+        };
+        setContacts((prev) => {
+          if (prev.some((c) => c.user.id === peerId)) return prev;
+          const next = [optimisticItem, ...prev];
+          writeCachedContacts(currentSession.user.id, next);
+          return next;
+        });
+      }
+
+      handleOpenChat(peerId);
+
+      // Persist re-add & remove local/Firestore tombstone in the background
+      if (!alreadyInContacts || hadDeleted || dbService.isContactDeleted(currentSession.user.id, peerId)) {
+        void dbService
+          .addContact(currentSession.token, peerId)
+          .then(() => loadContacts(currentSession.token))
+          .catch(() => {});
+      }
+    },
+    [handleOpenChat, loadContacts]
   );
 
   // Request OS/Web notification permission unobtrusively once signed in
@@ -1684,6 +1796,7 @@ export default function App() {
           },
         };
       });
+      recentCreatedGroupsRef.current.delete(peerId);
       setContacts((prev) => {
         const next = prev.filter((c) => c.user.id !== peerId);
         writeCachedContacts(session.user.id, next);
@@ -1695,10 +1808,12 @@ export default function App() {
         return next;
       });
       setActivePeerId((cur) => (cur === peerId ? null : cur));
-      await deleteTask;
-      void loadContacts(session.token);
+      showDeleteSuccessToast();
+      void deleteTask.finally(() => {
+        void loadContacts(session.token);
+      });
     },
-    [session, loadContacts]
+    [session, loadContacts, showDeleteSuccessToast]
   );
 
   const hiddenSet = useMemo(
@@ -1859,6 +1974,7 @@ export default function App() {
                 hiddenIds={session.user.preferences?.hiddenConversationIds}
                 language={language}
                 onSelectChat={handleOpenChat}
+                onOpenUser={handleRestoreAndOpenUser}
                 onStartCall={(peer) => startOutgoingCall(peer, "audio")}
                 onRefreshContacts={() => loadContacts(session.token)}
                 onBackToChats={() => setActiveTab("chats")}
@@ -2044,6 +2160,7 @@ export default function App() {
                     },
                   };
                 });
+                recentCreatedGroupsRef.current.delete(peerId);
                 setContacts((prev) => {
                   const next = prev.filter((c) => c.user.id !== peerId);
                   writeCachedContacts(session.user.id, next);
@@ -2055,6 +2172,7 @@ export default function App() {
                   return next;
                 });
                 setActivePeerId((cur) => (cur === peerId ? null : cur));
+                showDeleteSuccessToast();
                 void loadContacts(session.token);
               }}
             />
@@ -2119,6 +2237,10 @@ export default function App() {
               },
               unreadCount: 0,
             };
+            recentCreatedGroupsRef.current.set(grp.id, {
+              item: optimisticGroup,
+              expiresAt: now + 120_000,
+            });
             setContacts((prev) => {
               const filtered = prev.filter((c) => c.user.id !== grp.id);
               const next = [optimisticGroup, ...filtered];
@@ -2127,6 +2249,7 @@ export default function App() {
             });
           }}
           onSelectChat={handleOpenChat}
+          onOpenUser={handleRestoreAndOpenUser}
           onUserUpdated={handleUserUpdated}
           onDeleteChat={handleDeleteChatFromList}
         />
@@ -2152,7 +2275,9 @@ export default function App() {
             }
             callRingtone={session.user.preferences?.callRingtone ?? "sur_chime"}
             vibrationEnabled={
-              (session.user.preferences?.vibrationEnabled ?? true) &&
+              (session.user.preferences?.callVibrationEnabled ??
+                session.user.preferences?.vibrationEnabled ??
+                true) &&
               !isQuietHoursActive(session.user.preferences) &&
               !(callState.peer.id && hiddenSet.has(callState.peer.id))
             }
@@ -2408,6 +2533,19 @@ export default function App() {
               <X className="w-4 h-4" />
             </button>
           </div>
+        </div>
+      )}
+
+      {showDeleteToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[130] px-4 py-2.5 rounded-full bg-slate-900/95 text-white text-xs font-semibold shadow-xl flex items-center gap-2 whitespace-nowrap pointer-events-none"
+        >
+          <span className="w-4.5 h-4.5 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+            <Check className="w-3 h-3" strokeWidth={3} />
+          </span>
+          <span>{t.chats.contactDeletedSuccess}</span>
         </div>
       )}
 

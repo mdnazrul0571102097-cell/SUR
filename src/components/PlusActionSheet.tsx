@@ -38,6 +38,7 @@ interface PlusActionSheetProps {
   onClose: () => void;
   onRefreshContacts: () => Promise<void> | void;
   onSelectChat: (peerId: string) => void;
+  onOpenUser?: (user: User) => void;
   onGroupCreated?: (grp: {
     id: string;
     name: string;
@@ -62,6 +63,7 @@ export function PlusActionSheet({
   onClose,
   onRefreshContacts,
   onSelectChat,
+  onOpenUser,
   onGroupCreated,
   onUserUpdated,
   onDeleteChat,
@@ -69,6 +71,7 @@ export function PlusActionSheet({
   const t = TRANSLATIONS[language];
   const [subView, setSubView] = useState<SubView>("menu");
   const [directoryUsers, setDirectoryUsers] = useState<User[]>([]);
+  const [removedIds, setRemovedIds] = useState<string[]>([]);
   const [contextUser, setContextUser] = useState<User | null>(null);
   const [hideGuideUser, setHideGuideUser] = useState<User | null>(null);
   const [deleteConfirmUser, setDeleteConfirmUser] = useState<User | null>(null);
@@ -113,6 +116,7 @@ export function PlusActionSheet({
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdStartPosRef = useRef<{ id: string; x: number; y: number; startedAt: number } | null>(null);
   const suppressClickUserRef = useRef<string | null>(null);
+  const creatingGroupRef = useRef(false);
 
   const stopCamera = useCallback(() => {
     if (scanIntervalRef.current) {
@@ -141,6 +145,7 @@ export function PlusActionSheet({
   useEffect(() => {
     if (!open) {
       stopCamera();
+      setRemovedIds([]);
       return;
     }
     let active = true;
@@ -457,11 +462,20 @@ export function PlusActionSheet({
     [currentUser.preferences?.hiddenConversationIds]
   );
 
-  // Merge existing direct contacts + all SUR users from directory (excluding hidden chats)
+  const deletedIdsSet = useMemo(
+    () => new Set([...(currentUser.preferences?.deletedContactIds || []), ...removedIds]),
+    [currentUser.preferences?.deletedContactIds, removedIds]
+  );
+
+  // Merge existing direct contacts + SUR users from directory (excluding hidden & deleted chats)
   const allSurUsers = useMemo(() => {
     const map = new Map<string, User>();
+    const isExcluded = (id: string) =>
+      hiddenIdsSet.has(id) ||
+      deletedIdsSet.has(id) ||
+      dbService.isContactDeleted(currentUser.id, id);
     for (const c of directContacts) {
-      if (c?.user?.id && !hiddenIdsSet.has(c.user.id)) {
+      if (c?.user?.id && !isExcluded(c.user.id)) {
         map.set(c.user.id, {
           ...c.user,
           name: c.user.name || c.user.phone || "SUR User",
@@ -470,7 +484,7 @@ export function PlusActionSheet({
       }
     }
     for (const u of directoryUsers) {
-      if (u?.id && !hiddenIdsSet.has(u.id) && !map.has(u.id)) {
+      if (u?.id && !isExcluded(u.id) && !map.has(u.id)) {
         map.set(u.id, {
           ...u,
           name: u.name || u.phone || "SUR User",
@@ -481,7 +495,7 @@ export function PlusActionSheet({
     return Array.from(map.values()).sort((a, b) =>
       (a.name || "").localeCompare(b.name || "")
     );
-  }, [directContacts, directoryUsers, hiddenIdsSet]);
+  }, [directContacts, directoryUsers, hiddenIdsSet, deletedIdsSet, currentUser.id]);
 
   const filteredGroupMembers = useMemo(() => {
     const q = memberSearchQuery.trim().toLowerCase();
@@ -609,18 +623,21 @@ export function PlusActionSheet({
 
   const handleConfirmDeleteUserChat = async () => {
     if (!deleteConfirmUser || actionBusy) return;
+    const targetId = deleteConfirmUser.id;
     setActionBusy(true);
+    setRemovedIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+    setDirectoryUsers((prev) => prev.filter((u) => u.id !== targetId));
+    setDeleteConfirmUser(null);
+    setContextUser(null);
     try {
       if (onDeleteChat) {
-        await onDeleteChat(deleteConfirmUser.id, false);
+        await onDeleteChat(targetId, false);
       } else {
-        await dbService.deleteContact(token, deleteConfirmUser.id);
+        await dbService.deleteContact(token, targetId);
         onRefreshContacts();
       }
-      setDeleteConfirmUser(null);
-      setContextUser(null);
     } catch {
-      // Ignore transient delete error
+      // Ignore transient delete error; local tombstone already removed it
     } finally {
       setActionBusy(false);
     }
@@ -629,14 +646,20 @@ export function PlusActionSheet({
   const mutedIds = currentUser.preferences?.mutedConversationIds || [];
   const contextUserMuted = contextUser ? mutedIds.includes(contextUser.id) : false;
 
-  const handleAddAndOpen = async (userId: string) => {
+  const handleAddAndOpen = async (user: User) => {
     try {
-      if (!existingIds.has(userId)) {
-        await dbService.addContact(token, userId);
+      setRemovedIds((prev) => prev.filter((id) => id !== user.id));
+      if (onOpenUser) {
+        resetAndClose();
+        onOpenUser(user);
+        return;
+      }
+      if (!existingIds.has(user.id)) {
+        await dbService.addContact(token, user.id);
         await Promise.resolve(onRefreshContacts());
       }
       resetAndClose();
-      onSelectChat(userId);
+      onSelectChat(user.id);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : t.errors.generic);
     }
@@ -655,17 +678,42 @@ export function PlusActionSheet({
     }
   };
 
-  const handleCreateGroup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!groupName.trim()) return;
+  const formatGroupError = (err: unknown): string => {
+    if (!(err instanceof Error)) return t.errors.generic;
+    const raw = (err.message || "").trim();
+    if (raw.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(raw) as { error?: string };
+        if (typeof parsed.error === "string" && parsed.error.trim()) {
+          return parsed.error.trim();
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return raw || t.errors.generic;
+  };
+
+  const submitCreateGroup = async () => {
+    const cleanName = groupName.trim();
+    if (!cleanName || creatingGroupRef.current) return;
+    creatingGroupRef.current = true;
     setCreatingGroup(true);
     setActionError("");
     try {
-      const memberCount = Math.max(1, new Set([currentUser.id, ...selectedMemberIds]).size);
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    } catch {
+      // Ignore blur errors
+    }
+    try {
+      const uniqueSelected = Array.from(
+        new Set(selectedMemberIds.filter((id) => Boolean(id && id.trim())))
+      );
+      const memberCount = Math.max(1, new Set([currentUser.id, ...uniqueSelected]).size);
       const grp = await dbService.createGroup(
         token,
-        groupName.trim(),
-        selectedMemberIds,
+        cleanName,
+        uniqueSelected,
         groupPhoto || undefined
       );
       if (onGroupCreated) {
@@ -676,14 +724,20 @@ export function PlusActionSheet({
           memberCount,
         });
       }
-      resetAndClose();
       onSelectChat(grp.id);
+      resetAndClose();
       void Promise.resolve(onRefreshContacts());
     } catch (err: unknown) {
-      setActionError(err instanceof Error ? err.message : t.errors.generic);
+      setActionError(formatGroupError(err));
     } finally {
+      creatingGroupRef.current = false;
       setCreatingGroup(false);
     }
+  };
+
+  const handleCreateGroup = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitCreateGroup();
   };
 
   const toggleMember = (id: string) => {
@@ -901,7 +955,7 @@ export function PlusActionSheet({
                         suppressClickUserRef.current = null;
                         return;
                       }
-                      void handleAddAndOpen(user.id);
+                      void handleAddAndOpen(user);
                     }}
                     style={{
                       touchAction: "pan-y",
@@ -1033,7 +1087,7 @@ export function PlusActionSheet({
                           </div>
                           <button
                             type="button"
-                            onClick={() => handleAddAndOpen(user.id)}
+                            onClick={() => void handleAddAndOpen(user)}
                             className="min-h-[36px] px-3.5 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0"
                           >
                             {existingIds.has(user.id) ? t.plusMenu.added : t.plusMenu.addFriend}
@@ -1195,10 +1249,13 @@ export function PlusActionSheet({
 
             {/* Pinned Bottom Create Bar (Always accessible even when keyboard is open) */}
             <div className="shrink-0 px-4 py-2.5 border-t border-slate-200/80 bg-white pb-safe space-y-1.5">
-              {actionError && <p className="text-xs text-rose-600">{actionError}</p>}
+              {actionError && (
+                <p className="text-xs text-rose-600 break-words leading-snug">{actionError}</p>
+              )}
               <button
-                type="submit"
+                type="button"
                 disabled={creatingGroup || !groupName.trim()}
+                onClick={() => void submitCreateGroup()}
                 className="w-full min-h-[42px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold transition-colors"
               >
                 {creatingGroup
@@ -1282,9 +1339,14 @@ export function PlusActionSheet({
                       <button
                         type="button"
                         onClick={() => {
-                          const uid = scannedFriend.user.id;
+                          const targetUser = scannedFriend.user;
+                          setRemovedIds((prev) => prev.filter((id) => id !== targetUser.id));
                           resetAndClose();
-                          onSelectChat(uid);
+                          if (onOpenUser) {
+                            onOpenUser(targetUser);
+                          } else {
+                            onSelectChat(targetUser.id);
+                          }
                         }}
                         className="min-h-[40px] px-3 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold"
                       >
@@ -1441,7 +1503,7 @@ export function PlusActionSheet({
                               </div>
                               <button
                                 type="button"
-                                onClick={() => handleAddAndOpen(user.id)}
+                                onClick={() => void handleAddAndOpen(user)}
                                 className="min-h-[36px] px-3.5 rounded-lg bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold shrink-0"
                               >
                                 {existingIds.has(user.id)

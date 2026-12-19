@@ -47,7 +47,7 @@ export function getGroupPhoto(groupId: string): string {
   return readPhotoMap()[groupId] || "";
 }
 
-export function saveGroupPhoto(groupId: string, dataUrl: string): void {
+export function saveGroupPhoto(groupId: string, dataUrl: string, silent = false): void {
   if (!groupId) return;
   const map = readPhotoMap();
   if (dataUrl) {
@@ -56,7 +56,9 @@ export function saveGroupPhoto(groupId: string, dataUrl: string): void {
     delete map[groupId];
   }
   writePhotoMap(map);
-  notifyGroupPhotoChanged(groupId);
+  if (!silent) {
+    notifyGroupPhotoChanged(groupId);
+  }
 }
 
 export function removeGroupPhoto(groupId: string): void {

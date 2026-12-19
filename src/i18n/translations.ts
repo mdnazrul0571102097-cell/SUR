@@ -60,6 +60,7 @@ export interface TranslationStrings {
     deleteChatConfirmTitle: string;
     deleteChatConfirmDesc: string;
     deleteChatConfirmBtn: string;
+    contactDeletedSuccess: string;
     unlockHiddenTitle: string;
     unlockWithTwoStepPin: string;
     setupLockTitle: string;
@@ -490,10 +491,14 @@ export interface TranslationStrings {
     };
     sections: {
       notifications: string;
+      callsSection: string;
       messageSound: string;
+      messageVibration: string;
       vibration: string;
       callSound: string;
+      callVibration: string;
       callRingtone: string;
+      silentBadge: string;
       ringtonePickerTitle: string;
       ringtoneTapHint: string;
       ringtones: {
@@ -830,6 +835,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmDesc:
         "All messages and media in this chat will be deleted and removed from your list.",
       deleteChatConfirmBtn: "Delete",
+      contactDeletedSuccess: "Deleted successfully",
       unlockHiddenTitle: "Hidden",
       unlockWithTwoStepPin: "Enter your PIN to open Hidden chats",
       setupLockTitle: "Set Lock for Hidden",
@@ -1262,10 +1268,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       },
       sections: {
         notifications: "Notifications",
+        callsSection: "Call",
         messageSound: "Message Sound",
+        messageVibration: "Message Vibration",
         vibration: "Vibration",
         callSound: "Call Sound",
+        callVibration: "Call Vibration",
         callRingtone: "Call Ringtone",
+        silentBadge: "Silent",
         ringtonePickerTitle: "Choose Call Ringtone",
         ringtoneTapHint: "Tap Play to listen, tap name to select",
         ringtones: {
@@ -1567,6 +1577,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmDesc:
         "এই চ্যাটের সব মেসেজ ও মিডিয়া মুছে যাবে এবং চ্যাটটি তালিকা থেকে সরানো হবে।",
       deleteChatConfirmBtn: "ডিলিট",
+      contactDeletedSuccess: "সফলভাবে ডিলিট হয়েছে",
       unlockHiddenTitle: "লুকানো",
       unlockWithTwoStepPin: "লুকানো চ্যাট খুলতে আপনার পিন দিন",
       setupLockTitle: "লুকানো চ্যাটের আলাদা লক সেট করুন",
@@ -1999,10 +2010,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       },
       sections: {
         notifications: "নোটিফিকেশন",
+        callsSection: "কল",
         messageSound: "মেসেজ সাউন্ড",
+        messageVibration: "মেসেজ ভাইব্রেশন",
         vibration: "ভাইব্রেশন",
         callSound: "কল সাউন্ড",
+        callVibration: "কল ভাইব্রেশন",
         callRingtone: "কল রিংটোন",
+        silentBadge: "সাইলেন্ট",
         ringtonePickerTitle: "কল রিংটোন বাছাই করুন",
         ringtoneTapHint: "শুনতে প্লে চাপুন, সিলেক্ট করতে নামের ওপর চাপুন",
         ringtones: {
@@ -2303,6 +2318,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmDesc:
         "سيتم حذف جميع الرسائل والوسائط وإزالة الدردشة من القائمة.",
       deleteChatConfirmBtn: "حذف",
+      contactDeletedSuccess: "تم الحذف بنجاح",
       unlockHiddenTitle: "المخفية",
       unlockWithTwoStepPin: "أدخل رمز PIN لفتح الدردشات المخفية",
       setupLockTitle: "تعيين قفل للمخفية",
@@ -2735,10 +2751,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       },
       sections: {
         notifications: "الإشعارات",
+        callsSection: "المكالمات",
         messageSound: "صوت الرسائل",
+        messageVibration: "اهتزاز الرسائل",
         vibration: "الاهتزاز",
         callSound: "صوت المكالمات",
+        callVibration: "اهتزاز المكالمات",
         callRingtone: "نغمة الرنين",
+        silentBadge: "صامت",
         ringtonePickerTitle: "اختر نغمة المكالمات",
         ringtoneTapHint: "اضغط تشغيل للاستماع، واضغط الاسم للاختيار",
         ringtones: {
@@ -3039,6 +3059,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmDesc:
         "اس چیٹ کے تمام پیغامات اور میڈیا حذف ہو جائیں گے اور لسٹ سے ہٹا دی جائے گی۔",
       deleteChatConfirmBtn: "حذف",
+      contactDeletedSuccess: "کامیابی سے حذف ہو گیا",
       unlockHiddenTitle: "پوشیدہ",
       unlockWithTwoStepPin: "پوشیدہ چیٹس کھولنے کے لیے اپنا PIN درج کریں",
       setupLockTitle: "پوشیدہ چیٹس کے لیے الگ لاک سیٹ کریں",
@@ -3471,10 +3492,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       },
       sections: {
         notifications: "اطلاعات",
+        callsSection: "کال",
         messageSound: "پیغام کی آواز",
+        messageVibration: "میسج وائبریشن",
         vibration: "وائبریشن",
         callSound: "کال کی آواز",
+        callVibration: "کال وائبریشن",
         callRingtone: "کال رنگ ٹون",
+        silentBadge: "سائلنٹ",
         ringtonePickerTitle: "کال رنگ ٹون منتخب کریں",
         ringtoneTapHint: "سننے کے لیے چلائیں دبائیں، منتخب کرنے کے لیے نام پر ٹیپ کریں",
         ringtones: {
@@ -3775,6 +3800,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmDesc:
         "इस चैट के सभी संदेश और मीडिया डिलीट हो जाएंगे और सूची से हटा दिए जाएंगे।",
       deleteChatConfirmBtn: "डिलीट",
+      contactDeletedSuccess: "सफलतापूर्वक डिलीट हो गया",
       unlockHiddenTitle: "छिपी हुई",
       unlockWithTwoStepPin: "छिपी हुई चैट खोलने के लिए अपना पिन दर्ज करें",
       setupLockTitle: "छिपी हुई चैट के लिए अलग लॉक सेट करें",
@@ -4208,10 +4234,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       },
       sections: {
         notifications: "सूचनाएं",
+        callsSection: "कॉल",
         messageSound: "संदेश ध्वनि",
+        messageVibration: "मैसेज कंपन",
         vibration: "कंपन",
         callSound: "कॉल ध्वनि",
+        callVibration: "कॉल कंपन",
         callRingtone: "कॉल रिंगटोन",
+        silentBadge: "साइलेंट",
         ringtonePickerTitle: "कॉल रिंगटोन चुनें",
         ringtoneTapHint: "सुनने के लिए चलाएं दबाएं, चुनने के लिए नाम पर टैप करें",
         ringtones: {
@@ -4514,6 +4544,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       deleteChatConfirmDesc:
         "Se eliminarán todos los mensajes y archivos multimedia y se quitará de tu lista.",
       deleteChatConfirmBtn: "Eliminar",
+      contactDeletedSuccess: "Eliminado correctamente",
       unlockHiddenTitle: "Ocultos",
       unlockWithTwoStepPin: "Ingresa tu PIN para abrir los chats ocultos",
       setupLockTitle: "Bloqueo separado para ocultos",
@@ -4947,10 +4978,14 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       },
       sections: {
         notifications: "Notificaciones",
+        callsSection: "Llamadas",
         messageSound: "Sonido de mensajes",
+        messageVibration: "Vibración de mensaje",
         vibration: "Vibración",
         callSound: "Sonido de llamadas",
+        callVibration: "Vibración de llamada",
         callRingtone: "Tono de llamada",
+        silentBadge: "Silencio",
         ringtonePickerTitle: "Elegir tono de llamada",
         ringtoneTapHint: "Pulsa Reproducir para escuchar, toca el nombre para elegir",
         ringtones: {

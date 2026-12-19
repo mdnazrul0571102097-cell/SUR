@@ -698,6 +698,7 @@ class SurDatabaseService {
     });
     await Promise.all(peerFetches);
 
+    const seenGroupIds = new Set<string>();
     for (const d of groupsDocs) {
       const grp = d.data() as {
         id: string;
@@ -705,8 +706,10 @@ class SurDatabaseService {
         memberIds: string[];
         createdAt: number;
       };
-      if (deletedSet.has(grp.id)) continue;
-      const conv = convsById.get(grp.id);
+      const grpId = grp.id || d.id;
+      if (!grpId || deletedSet.has(grpId)) continue;
+      seenGroupIds.add(grpId);
+      const conv = convsById.get(grpId);
       const lastMessage = conv?.lastMessage || null;
       const unreadCount =
         lastMessage &&
@@ -714,20 +717,54 @@ class SurDatabaseService {
         lastMessage.status !== "seen"
           ? 1
           : 0;
+      const memberCount = Array.isArray(grp.memberIds) ? grp.memberIds.length : 1;
       list.push({
         user: {
-          id: grp.id,
-          name: grp.name,
-          phone: `${grp.memberIds.length} members`,
+          id: grpId,
+          name: grp.name || conv?.groupName || "SUR Group",
+          phone: `${memberCount} members`,
           countryCode: "",
-          avatar: getGroupPhoto(grp.id) || "",
-          status: `${grp.memberIds.length} members`,
+          avatar: getGroupPhoto(grpId) || "",
+          status: `${memberCount} members`,
           preferredLanguage: "en",
-          createdAt: grp.createdAt,
-          lastSeenAt: conv?.updatedAt || grp.createdAt,
+          createdAt: grp.createdAt || conv?.updatedAt || Date.now(),
+          lastSeenAt: conv?.updatedAt || grp.createdAt || Date.now(),
         },
         isGroup: true,
-        memberCount: grp.memberIds.length,
+        memberCount,
+        lastMessage,
+        unreadCount,
+      });
+    }
+
+    // Fallback: include any group conversations not yet returned by the groups query
+    for (const [convId, conv] of convsById.entries()) {
+      if (!conv.isGroup || seenGroupIds.has(convId) || deletedSet.has(convId)) continue;
+      const lastMessage = conv.lastMessage || null;
+      const unreadCount =
+        lastMessage &&
+        lastMessage.senderId !== uid &&
+        lastMessage.status !== "seen"
+          ? 1
+          : 0;
+      const memberCount = Array.isArray(conv.participantIds)
+        ? Math.max(1, conv.participantIds.length)
+        : 1;
+      const ts = conv.updatedAt || lastMessage?.createdAt || Date.now();
+      list.push({
+        user: {
+          id: convId,
+          name: conv.groupName || "SUR Group",
+          phone: `${memberCount} members`,
+          countryCode: "",
+          avatar: getGroupPhoto(convId) || "",
+          status: `${memberCount} members`,
+          preferredLanguage: "en",
+          createdAt: ts,
+          lastSeenAt: ts,
+        },
+        isGroup: true,
+        memberCount,
         lastMessage,
         unreadCount,
       });
@@ -1256,22 +1293,29 @@ class SurDatabaseService {
     }
     const uid = requireFirebaseUid();
     let myName = firebaseAuth.currentUser?.displayName || "SUR User";
-    try {
-      const mySnap = await getDoc(doc(firebaseDb, "users", uid));
-      if (mySnap.exists()) {
-        const fetchedName = ((mySnap.data() as User).name || "").trim();
-        if (fetchedName) myName = fetchedName;
+    if (!isBrowserOffline()) {
+      try {
+        const mySnap = await withNetworkTimeout(
+          getDoc(doc(firebaseDb, "users", uid)),
+          2_500,
+          "Profile lookup"
+        );
+        if (mySnap.exists()) {
+          const fetchedName = ((mySnap.data() as User).name || "").trim();
+          if (fetchedName) myName = fetchedName;
+        }
+      } catch {
+        // Keep displayName / default fallback if profile read is slow or blocked
       }
-    } catch {
-      // Keep displayName / default fallback if profile read is slow or blocked
     }
-    myName = myName.slice(0, 60) || "SUR User";
+    myName = Array.from(myName.trim()).slice(0, 60).join("") || "SUR User";
     const groupId = makeId("grp");
-    const sanitizedMemberIds = (memberIds || []).filter(
-      (id): id is string => typeof id === "string" && id.trim().length > 0 && id.trim().length <= 128
-    );
+    const validIdPattern = /^[a-zA-Z0-9_-]{1,128}$/;
+    const sanitizedMemberIds = (memberIds || [])
+      .map((id) => (typeof id === "string" ? id.trim() : ""))
+      .filter((id) => validIdPattern.test(id));
     const uniqueMembers = Array.from(new Set([uid, ...sanitizedMemberIds])).slice(0, 100);
-    const cleanName = name.trim().slice(0, 60) || "SUR Group";
+    const cleanName = Array.from(name.trim()).slice(0, 60).join("") || "SUR Group";
     const cleanAvatar = (avatar || "").trim();
     const now = Date.now();
 
@@ -1288,38 +1332,86 @@ class SurDatabaseService {
       createdAt: now,
     };
 
-    try {
-      await setDoc(doc(firebaseDb, "groups", groupId), {
-        id: groupId,
-        name: cleanName,
-        memberIds: uniqueMembers,
-        createdBy: uid,
-        createdAt: now,
-      });
-      await setDoc(doc(firebaseDb, "conversations", groupId), {
-        id: groupId,
-        participantIds: uniqueMembers,
-        isGroup: true,
-        groupName: cleanName,
-        lastMessage: toLastMessageSummary(firstMsg),
-        updatedAt: now,
-      });
-      markConversationKnown(groupId);
-      try {
-        await setDoc(
-          doc(firebaseDb, "conversations", groupId, "messages", firstMsg.id),
-          firstMsg
-        );
-      } catch {
-        // Non-fatal if initial welcome message hits a transient rules read race right after creating the conversation
+    const groupPayload = {
+      id: groupId,
+      name: cleanName,
+      memberIds: uniqueMembers,
+      createdBy: uid,
+      createdAt: now,
+    };
+    const convPayload = {
+      id: groupId,
+      participantIds: uniqueMembers,
+      isGroup: true,
+      groupName: cleanName,
+      lastMessage: toLastMessageSummary(firstMsg),
+      updatedAt: now,
+    };
+
+    // Start Firestore writes immediately (queued in persistentLocalCache even when offline/slow)
+    const groupWritePromise = setDoc(doc(firebaseDb, "groups", groupId), groupPayload);
+    const convWritePromise = setDoc(doc(firebaseDb, "conversations", groupId), convPayload);
+
+    let groupWriteErr: unknown = null;
+    let convWriteErr: unknown = null;
+    let groupQueuedOffline = false;
+    let convQueuedOffline = false;
+
+    if (isBrowserOffline()) {
+      groupQueuedOffline = true;
+      convQueuedOffline = true;
+      groupWritePromise.catch(() => {});
+      convWritePromise.catch(() => {});
+    } else {
+      const [gRes, cRes] = await Promise.allSettled([
+        withNetworkTimeout(groupWritePromise, 8_000, "Group creation"),
+        withNetworkTimeout(convWritePromise, 8_000, "Group conversation sync"),
+      ]);
+      if (gRes.status === "rejected") {
+        if (isTransientNetworkError(gRes.reason)) {
+          groupQueuedOffline = true;
+        } else {
+          groupWriteErr = gRes.reason;
+        }
       }
-      if (cleanAvatar) {
-        saveGroupPhoto(groupId, cleanAvatar);
+      if (cRes.status === "rejected") {
+        if (isTransientNetworkError(cRes.reason)) {
+          convQueuedOffline = true;
+        } else {
+          convWriteErr = cRes.reason;
+        }
       }
-      return { id: groupId, name: cleanName, avatar: cleanAvatar };
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `groups/${groupId}`);
     }
+
+    // Only abort if both group and conversation writes failed permanently (non-network errors)
+    if (groupWriteErr && convWriteErr) {
+      handleFirestoreError(groupWriteErr, OperationType.CREATE, `groups/${groupId}`);
+    }
+
+    if (cleanAvatar) {
+      try {
+        // Save silently so GROUP_PHOTO_CHANGED_EVENT doesn't trigger a premature contacts overwrite
+        saveGroupPhoto(groupId, cleanAvatar, true);
+      } catch {
+        // Ignore local photo storage errors so group creation never fails
+      }
+    }
+
+    if (!convWriteErr) {
+      markConversationKnown(groupId);
+      // Write welcome message in the background so slow network never blocks opening the new group
+      void withNetworkTimeout(
+        setDoc(doc(firebaseDb, "conversations", groupId, "messages", firstMsg.id), firstMsg),
+        8_000,
+        "Group welcome message"
+      ).catch(() => {
+        // Non-fatal if initial welcome message hits a transient rules read race or timeout
+      });
+    } else if (groupQueuedOffline || convQueuedOffline) {
+      markConversationKnown(groupId);
+    }
+
+    return { id: groupId, name: cleanName, avatar: cleanAvatar };
   }
 
   async getGroupDetails(token: string, groupId: string): Promise<GroupDetails | null> {
@@ -1328,15 +1420,50 @@ class SurDatabaseService {
     }
     const uid = requireFirebaseUid();
     try {
-      const grpSnap = await getDoc(doc(firebaseDb, "groups", groupId));
-      if (!grpSnap.exists()) return null;
-      const grp = grpSnap.data() as {
+      let grp: {
         id: string;
         name: string;
         memberIds: string[];
         createdBy: string;
         createdAt: number;
-      };
+      } | null = null;
+
+      try {
+        const grpSnap = await withNetworkTimeout(
+          getDoc(doc(firebaseDb, "groups", groupId)),
+          5_000,
+          "Group lookup"
+        );
+        if (grpSnap.exists()) {
+          grp = grpSnap.data() as {
+            id: string;
+            name: string;
+            memberIds: string[];
+            createdBy: string;
+            createdAt: number;
+          };
+        }
+      } catch {
+        // Fall through to conversation doc lookup
+      }
+
+      if (!grp) {
+        const convSnap = await withNetworkTimeout(
+          getDoc(doc(firebaseDb, "conversations", groupId)),
+          5_000,
+          "Group conversation lookup"
+        );
+        if (!convSnap.exists()) return null;
+        const conv = convSnap.data() as ConversationDoc;
+        if (!conv.isGroup) return null;
+        grp = {
+          id: conv.id || groupId,
+          name: conv.groupName || "SUR Group",
+          memberIds: Array.isArray(conv.participantIds) ? conv.participantIds : [uid],
+          createdBy: uid,
+          createdAt: conv.updatedAt || Date.now(),
+        };
+      }
 
       const members: User[] = [];
       for (const mId of grp.memberIds) {
@@ -1357,7 +1484,7 @@ class SurDatabaseService {
         } else if (mId === uid) {
           members.push({
             id: uid,
-            name: "SUR User",
+            name: firebaseAuth.currentUser?.displayName || "SUR User",
             phone: "",
             countryCode: "",
             avatar: "",

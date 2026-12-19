@@ -44,6 +44,7 @@ import {
   UserX,
   Video,
   Volume2,
+  VolumeX,
   Wifi,
   X,
 } from "lucide-react";
@@ -949,10 +950,10 @@ export function ProfileModal({
         </h2>
       </header>
 
-      {/* Main Profile View (Modern Grouped Cards) */}
+      {/* Main Profile View (Individual Floating Cards) */}
       {subPage === "main" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-4 pb-safe">
-          <div className="max-w-2xl mx-auto space-y-3.5">
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-3.5 pb-safe">
+          <div className="max-w-2xl mx-auto space-y-2.5">
             {/* Profile Summary Card */}
             <div
               onClick={() => {
@@ -968,7 +969,7 @@ export function ProfileModal({
                   setSubPage("profile_edit");
                 }
               }}
-              className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs p-4 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 active:bg-slate-100/70 transition-colors"
+              className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3.5 py-3 flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50/70 active:bg-slate-100/70 transition-colors"
             >
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="relative shrink-0">
@@ -1052,113 +1053,55 @@ export function ProfileModal({
               <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 rtl:rotate-180" />
             </div>
 
-            {/* Card 2: Settings & Security */}
-            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs overflow-hidden divide-y divide-slate-100">
-              {sevenMenuItems.slice(0, 2).map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => {
-                      setError("");
-                      setSavedMsg("");
-                      setSubPage(item.key);
-                    }}
-                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Icon className="w-5 h-5 shrink-0 text-[#167BE0]" />
-                      <span className="text-[15px] font-medium text-slate-900 truncate">
-                        {item.label}
-                      </span>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
-                  </button>
-                );
-              })}
-            </div>
+            {/* Individual Floating Menu Cards */}
+            {sevenMenuItems.slice(0, 6).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    setError("");
+                    setSavedMsg("");
+                    setSubPage(item.key);
+                  }}
+                  className="w-full min-h-[50px] bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3.5 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <Icon className="w-5 h-5 shrink-0 text-[#167BE0]" />
+                    <span className="text-[15px] font-medium text-slate-900 truncate">
+                      {item.label}
+                    </span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                </button>
+              );
+            })}
 
-            {/* Card 3: My Files & Share SUR */}
-            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs overflow-hidden divide-y divide-slate-100">
-              {sevenMenuItems.slice(2, 4).map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => {
-                      setError("");
-                      setSavedMsg("");
-                      setSubPage(item.key);
-                    }}
-                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Icon className="w-5 h-5 shrink-0 text-[#167BE0]" />
-                      <span className="text-[15px] font-medium text-slate-900 truncate">
-                        {item.label}
-                      </span>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Card 4: Switch Account & Help */}
-            <div className="bg-white rounded-2xl border border-slate-200/75 shadow-2xs overflow-hidden divide-y divide-slate-100">
-              {sevenMenuItems.slice(4, 6).map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => {
-                      setError("");
-                      setSavedMsg("");
-                      setSubPage(item.key);
-                    }}
-                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-slate-50 active:bg-slate-100 transition-colors"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Icon className="w-5 h-5 shrink-0 text-[#167BE0]" />
-                      <span className="text-[15px] font-medium text-slate-900 truncate">
-                        {item.label}
-                      </span>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Card 5: Logout */}
-            <div className="bg-[#FDF2F2] rounded-2xl border border-rose-200/70 shadow-2xs overflow-hidden">
-              {sevenMenuItems.slice(6, 7).map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.key}
-                    type="button"
-                    onClick={() => {
-                      setError("");
-                      setSavedMsg("");
-                      setLogoutPopupOpen(true);
-                    }}
-                    className="w-full min-h-[56px] px-4 py-3.5 flex items-center justify-between gap-3 text-start hover:bg-rose-50 active:bg-rose-100/70 transition-colors"
-                  >
-                    <div className="flex items-center gap-3.5 min-w-0">
-                      <Icon className="w-5 h-5 shrink-0 text-rose-600" />
-                      <span className="text-[15px] font-medium text-rose-600 truncate">
-                        {item.label}
-                      </span>
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
-                  </button>
-                );
-              })}
-            </div>
+            {/* Logout Card */}
+            {sevenMenuItems.slice(6, 7).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    setError("");
+                    setSavedMsg("");
+                    setLogoutPopupOpen(true);
+                  }}
+                  className="w-full min-h-[50px] bg-[#FDF2F2] rounded-2xl border border-rose-200/80 shadow-sm px-3.5 py-2.5 flex items-center justify-between gap-3 text-start hover:bg-rose-50 active:bg-rose-100/70 transition-colors"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <Icon className="w-5 h-5 shrink-0 text-rose-600" />
+                    <span className="text-[15px] font-medium text-rose-600 truncate">
+                      {item.label}
+                    </span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1407,19 +1350,19 @@ export function ProfileModal({
 
       {/* 1. SETTINGS: App Language, Translation, Notifications & Ringtone, Chats, Storage, Weak Network */}
       {subPage === "settings" && (
-        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-2.5 space-y-2 pb-safe">
-          <div className="max-w-2xl mx-auto space-y-2">
+        <div className="flex-1 overflow-y-auto sur-scroll bg-[#F5F7FB] p-3 pb-safe">
+          <div className="max-w-2xl mx-auto space-y-2.5">
             {savedMsg && (
-              <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-2 shadow-2xs">
+              <div className="px-3 py-1.5 rounded-2xl bg-emerald-50 border border-emerald-200/80 text-emerald-700 text-xs font-semibold flex items-center gap-2 shadow-sm">
                 <Check className="w-4 h-4 shrink-0" />
                 <span>{savedMsg}</span>
               </div>
             )}
             {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
 
-            {/* 1. App Language + My Translation Language + Auto-Translate Incoming */}
-            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+            {/* 1A. App Language (Independent Floating Card) */}
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-1.5">
+              <div className="flex items-center gap-2 text-[13px] font-bold text-slate-900">
                 <Globe className="w-4 h-4 text-[#167BE0] shrink-0" />
                 <span>{t.settings.interfaceLanguage}</span>
               </div>
@@ -1445,7 +1388,7 @@ export function ProfileModal({
                           // Switched locally immediately
                         }
                       }}
-                      className={`h-[44px] px-2.5 rounded-xl border text-start flex items-center justify-between gap-1.5 shadow-2xs transition-colors ${
+                      className={`h-[40px] px-2.5 rounded-xl border text-start flex items-center justify-between gap-1.5 shadow-2xs transition-colors ${
                         active
                           ? "bg-blue-50/90 border-[#167BE0] text-[#167BE0]"
                           : "bg-slate-50/80 border-slate-200/80 text-slate-800 hover:bg-slate-100"
@@ -1464,156 +1407,317 @@ export function ProfileModal({
                   );
                 })}
               </div>
+            </section>
 
-              {/* My Translation Language + Auto-Translate Incoming Messages */}
-              <div className="border-t border-slate-100 pt-2 space-y-1.5">
-                <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-                  <Languages className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
-                  <span>{s.myTranslationLang}</span>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {SUPPORTED_LANGUAGES.map((code) => {
-                    const selectedTrLang = prefs.translationLanguage || language;
-                    const active = selectedTrLang === code;
-                    return (
-                      <button
-                        key={code}
-                        type="button"
-                        onClick={() => void updatePref({ translationLanguage: code })}
-                        className={`h-[32px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
-                          active
-                            ? "bg-[#167BE0] border-[#167BE0] text-white"
-                            : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
-                        }`}
-                      >
-                        {LANGUAGE_LABELS[code].native}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* Translation Voice (Male / Female) */}
-                <div className="pt-0.5 space-y-1">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-600">
-                    <Volume2 className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
-                    <span>{s.translationVoice}</span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(["male", "female"] as const).map((gender) => {
-                      const active = (prefs.translationVoiceGender || "female") === gender;
-                      const label = gender === "male" ? s.voiceMale : s.voiceFemale;
-                      return (
-                        <button
-                          key={gender}
-                          type="button"
-                          onClick={() => void updatePref({ translationVoiceGender: gender })}
-                          className={`h-[32px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
-                            active
-                              ? "bg-[#167BE0] border-[#167BE0] text-white"
-                              : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
-                          }`}
-                        >
-                          {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                          <span>{label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="pt-0.5 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-slate-800">
-                      {s.autoTranslateIncoming}
-                    </div>
-                    <p className="text-[11px] text-slate-500 leading-snug">
-                      {s.autoTranslateDesc}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    dir="ltr"
-                    role="switch"
-                    aria-checked={Boolean(prefs.autoTranslateIncoming)}
-                    onClick={() =>
-                      void updatePref({
-                        autoTranslateIncoming: !prefs.autoTranslateIncoming,
-                      })
-                    }
-                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.autoTranslateIncoming ? "bg-[#167BE0]" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                        prefs.autoTranslateIncoming ? "translate-x-5" : "translate-x-0"
+            {/* 1B. My Translation Language (Independent Floating Card) */}
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-1.5">
+              <div className="flex items-center gap-2 text-[13px] font-bold text-slate-900">
+                <Languages className="w-4 h-4 text-[#167BE0] shrink-0" />
+                <span>{s.myTranslationLang}</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {SUPPORTED_LANGUAGES.map((code) => {
+                  const selectedTrLang = prefs.translationLanguage || language;
+                  const active = selectedTrLang === code;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => void updatePref({ translationLanguage: code })}
+                      className={`h-[30px] px-2 rounded-xl border text-xs font-semibold truncate transition-colors ${
+                        active
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
+                          : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
                       }`}
-                    />
-                  </button>
-                </div>
+                    >
+                      {LANGUAGE_LABELS[code].native}
+                    </button>
+                  );
+                })}
               </div>
             </section>
 
-            {/* 2. Notifications (Message Sound & Tone, Vibration, Call Sound & Ringtone) */}
-            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5">
-              <div className="flex items-center gap-2 text-sm font-bold text-slate-900 pb-1.5">
-                <Bell className="w-4 h-4 text-[#167BE0] shrink-0" />
-                <span>{s.notifications}</span>
+            {/* 1C. Translation Voice (Independent Floating Card) */}
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-1.5">
+              <div className="flex items-center gap-2 text-[13px] font-bold text-slate-900">
+                <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
+                <span>{s.translationVoice}</span>
               </div>
-
-              <div className="divide-y divide-slate-100">
-                <div className="py-1.5 flex items-center justify-between gap-3">
-                  <span className="text-sm text-slate-800 font-medium">{s.messageSound}</span>
-                  <button
-                    type="button"
-                    dir="ltr"
-                    role="switch"
-                    aria-checked={prefs.soundEnabled}
-                    onClick={() => {
-                      const next = !prefs.soundEnabled;
-                      const activeTone: MessageToneId =
-                        prefs.messageTone === "custom" ||
-                        MESSAGE_TONE_IDS.includes(
-                          prefs.messageTone as Exclude<MessageToneId, "custom">
-                        )
-                          ? (prefs.messageTone as MessageToneId)
-                          : "sur_note";
-                      if (next) playMessageSound(true, activeTone);
-                      void updatePref({ soundEnabled: next });
-                    }}
-                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.soundEnabled ? "bg-[#167BE0]" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                        prefs.soundEnabled ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                {(() => {
-                  const activeMessageTone: MessageToneId =
-                    prefs.messageTone === "custom" ||
-                    MESSAGE_TONE_IDS.includes(
-                      prefs.messageTone as Exclude<MessageToneId, "custom">
-                    )
-                      ? (prefs.messageTone as MessageToneId)
-                      : "sur_note";
+              <div className="grid grid-cols-2 gap-1.5">
+                {(["male", "female"] as const).map((gender) => {
+                  const active = (prefs.translationVoiceGender || "female") === gender;
+                  const label = gender === "male" ? s.voiceMale : s.voiceFemale;
                   return (
-                    <div className="w-full py-1 flex items-center justify-between gap-2">
+                    <button
+                      key={gender}
+                      type="button"
+                      onClick={() => void updatePref({ translationVoiceGender: gender })}
+                      className={`h-[30px] px-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                        active
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
+                          : "bg-slate-50 border-slate-200/80 text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* 1D. Auto-Translate Incoming (Independent Floating Card) */}
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] font-bold text-slate-900">
+                  {s.autoTranslateIncoming}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  {s.autoTranslateDesc}
+                </p>
+              </div>
+              <button
+                type="button"
+                dir="ltr"
+                role="switch"
+                aria-checked={Boolean(prefs.autoTranslateIncoming)}
+                onClick={() =>
+                  void updatePref({
+                    autoTranslateIncoming: !prefs.autoTranslateIncoming,
+                  })
+                }
+                className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                  prefs.autoTranslateIncoming ? "bg-[#167BE0]" : "bg-slate-300"
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                    prefs.autoTranslateIncoming ? "translate-x-5" : "translate-x-0"
+                  }`}
+                />
+              </button>
+            </section>
+
+            {/* 2A. Call Settings Card (Call Sound, Call Ringtone, Call Vibration) */}
+            {(() => {
+              const callSoundOn = prefs.callSoundEnabled !== false;
+              const callVibrationOn =
+                prefs.callVibrationEnabled ?? prefs.vibrationEnabled !== false;
+              return (
+                <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 pb-0.5">
+                    <div className="flex items-center gap-2 text-[13px] font-bold text-slate-900 min-w-0">
+                      <Phone className="w-4 h-4 text-[#167BE0] shrink-0" />
+                      <span className="truncate">{s.callsSection}</span>
+                    </div>
+                    {!callSoundOn && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold leading-none shrink-0">
+                        <VolumeX className="w-3 h-3 shrink-0" />
+                        <span>{s.silentBadge}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="divide-y divide-slate-100">
+                    {/* Call Sound */}
+                    <div className="py-1.5 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {callSoundOn ? (
+                          <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
+                        ) : (
+                          <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <span className="text-[13px] text-slate-800 font-medium truncate">
+                          {s.callSound}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        dir="ltr"
+                        role="switch"
+                        aria-checked={callSoundOn}
+                        onClick={() =>
+                          void updatePref({
+                            callSoundEnabled: !callSoundOn,
+                          })
+                        }
+                        className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                          callSoundOn ? "bg-[#167BE0]" : "bg-slate-300"
+                        }`}
+                      >
+                        <span
+                          className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                            callSoundOn ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Call Ringtone */}
+                    <div
+                      className={`w-full py-1.5 flex items-center justify-between gap-2 transition-opacity ${
+                        callSoundOn ? "opacity-100" : "opacity-60"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setToneUploadError("");
+                          setRingtonePickerOpen(true);
+                        }}
+                        className="flex-1 min-w-0 min-h-[30px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Music className="w-4 h-4 text-[#167BE0] shrink-0" />
+                          <span className="text-[13px] text-slate-800 font-medium truncate">
+                            {s.callRingtone}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 text-xs font-semibold text-[#167BE0] min-w-0 max-w-[155px]">
+                          <span className="truncate">
+                            {(prefs.callRingtone || "sur_chime") === "custom"
+                              ? prefs.customCallRingtoneName || customCallName || s.customSoundLabel
+                              : s.ringtones[
+                                  (prefs.callRingtone || "sur_chime") as Exclude<CallRingtoneId, "custom">
+                                ] || s.ringtones.sur_chime}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        aria-label={
+                          previewingRingtone === (prefs.callRingtone || "sur_chime")
+                            ? s.stopRingtoneAria
+                            : s.playRingtoneAria
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleRingtonePreview(prefs.callRingtone || "sur_chime");
+                        }}
+                        className={`h-[28px] w-[28px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                          previewingRingtone === (prefs.callRingtone || "sur_chime")
+                            ? "bg-[#167BE0] text-white"
+                            : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
+                        }`}
+                      >
+                        {previewingRingtone === (prefs.callRingtone || "sur_chime") ? (
+                          <Square className="w-3 h-3 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        )}
+                      </button>
+                    </div>
+
+                    {/* Call Vibration */}
+                    <div className="py-1.5 flex items-center justify-between gap-3">
+                      <span className="text-[13px] text-slate-800 font-medium">
+                        {s.callVibration}
+                      </span>
+                      <button
+                        type="button"
+                        dir="ltr"
+                        role="switch"
+                        aria-checked={callVibrationOn}
+                        onClick={() => {
+                          const next = !callVibrationOn;
+                          if (next) triggerVibration(true, 45);
+                          void updatePref({ callVibrationEnabled: next });
+                        }}
+                        className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                          callVibrationOn ? "bg-[#167BE0]" : "bg-slate-300"
+                        }`}
+                      >
+                        <span
+                          className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                            callVibrationOn ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              );
+            })()}
+
+            {/* 2B. Notification Settings Card (Message Sound, Message Tone, Message Vibration) */}
+            {(() => {
+              const msgSoundOn = Boolean(prefs.soundEnabled);
+              const activeMessageTone: MessageToneId =
+                prefs.messageTone === "custom" ||
+                MESSAGE_TONE_IDS.includes(
+                  prefs.messageTone as Exclude<MessageToneId, "custom">
+                )
+                  ? (prefs.messageTone as MessageToneId)
+                  : "sur_note";
+              return (
+                <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 pb-0.5">
+                    <div className="flex items-center gap-2 text-[13px] font-bold text-slate-900 min-w-0">
+                      <Bell className="w-4 h-4 text-[#167BE0] shrink-0" />
+                      <span className="truncate">{s.notifications}</span>
+                    </div>
+                    {!msgSoundOn && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[10px] font-bold leading-none shrink-0">
+                        <VolumeX className="w-3 h-3 shrink-0" />
+                        <span>{s.silentBadge}</span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="divide-y divide-slate-100">
+                    {/* Message Sound */}
+                    <div className="py-1.5 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2 min-w-0">
+                        {msgSoundOn ? (
+                          <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
+                        ) : (
+                          <VolumeX className="w-4 h-4 text-slate-400 shrink-0" />
+                        )}
+                        <span className="text-[13px] text-slate-800 font-medium truncate">
+                          {s.messageSound}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        dir="ltr"
+                        role="switch"
+                        aria-checked={msgSoundOn}
+                        onClick={() => {
+                          const next = !msgSoundOn;
+                          if (next) playMessageSound(true, activeMessageTone);
+                          void updatePref({ soundEnabled: next });
+                        }}
+                        className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                          msgSoundOn ? "bg-[#167BE0]" : "bg-slate-300"
+                        }`}
+                      >
+                        <span
+                          className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                            msgSoundOn ? "translate-x-5" : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Message Tone */}
+                    <div
+                      className={`w-full py-1.5 flex items-center justify-between gap-2 transition-opacity ${
+                        msgSoundOn ? "opacity-100" : "opacity-60"
+                      }`}
+                    >
                       <button
                         type="button"
                         onClick={() => {
                           setToneUploadError("");
                           setMessageTonePickerOpen(true);
                         }}
-                        className="flex-1 min-w-0 min-h-[34px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
+                        className="flex-1 min-w-0 min-h-[30px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
                       >
                         <div className="flex items-center gap-2 min-w-0">
-                          <Volume2 className="w-4 h-4 text-[#167BE0] shrink-0" />
-                          <span className="text-sm text-slate-800 font-medium truncate">
+                          <Music className="w-4 h-4 text-[#167BE0] shrink-0" />
+                          <span className="text-[13px] text-slate-800 font-medium truncate">
                             {s.messageTone}
                           </span>
                         </div>
@@ -1640,7 +1744,7 @@ export function ProfileModal({
                           e.stopPropagation();
                           toggleMessageTonePreview(activeMessageTone);
                         }}
-                        className={`h-[30px] w-[30px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                        className={`h-[28px] w-[28px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                           previewingMessageTone === activeMessageTone
                             ? "bg-[#167BE0] text-white"
                             : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
@@ -1653,188 +1757,115 @@ export function ProfileModal({
                         )}
                       </button>
                     </div>
-                  );
-                })()}
 
-                <div className="py-1.5 flex items-center justify-between gap-3">
-                  <span className="text-sm text-slate-800 font-medium">{s.vibration}</span>
-                  <button
-                    type="button"
-                    dir="ltr"
-                    role="switch"
-                    aria-checked={prefs.vibrationEnabled}
-                    onClick={() => {
-                      const next = !prefs.vibrationEnabled;
-                      if (next) triggerVibration(true, 45);
-                      void updatePref({ vibrationEnabled: next });
-                    }}
-                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.vibrationEnabled ? "bg-[#167BE0]" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                        prefs.vibrationEnabled ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="py-1.5 flex items-center justify-between gap-3">
-                  <span className="text-sm text-slate-800 font-medium">{s.callSound}</span>
-                  <button
-                    type="button"
-                    dir="ltr"
-                    role="switch"
-                    aria-checked={prefs.callSoundEnabled !== false}
-                    onClick={() =>
-                      void updatePref({
-                        callSoundEnabled: prefs.callSoundEnabled === false,
-                      })
-                    }
-                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.callSoundEnabled !== false ? "bg-[#167BE0]" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                        prefs.callSoundEnabled !== false ? "translate-x-5" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="w-full py-1 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setToneUploadError("");
-                      setRingtonePickerOpen(true);
-                    }}
-                    className="flex-1 min-w-0 min-h-[34px] flex items-center justify-between gap-2 text-start hover:opacity-85 transition-opacity"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Music className="w-4 h-4 text-[#167BE0] shrink-0" />
-                      <span className="text-sm text-slate-800 font-medium truncate">
-                        {s.callRingtone}
+                    {/* Message Vibration */}
+                    <div className="py-1.5 flex items-center justify-between gap-3">
+                      <span className="text-[13px] text-slate-800 font-medium">
+                        {s.messageVibration}
                       </span>
-                    </div>
-                    <div className="flex items-center gap-1 text-xs font-semibold text-[#167BE0] min-w-0 max-w-[155px]">
-                      <span className="truncate">
-                        {(prefs.callRingtone || "sur_chime") === "custom"
-                          ? prefs.customCallRingtoneName || customCallName || s.customSoundLabel
-                          : s.ringtones[
-                              (prefs.callRingtone || "sur_chime") as Exclude<CallRingtoneId, "custom">
-                            ] || s.ringtones.sur_chime}
-                      </span>
-                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-label={
-                      previewingRingtone === (prefs.callRingtone || "sur_chime")
-                        ? s.stopRingtoneAria
-                        : s.playRingtoneAria
-                    }
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      toggleRingtonePreview(prefs.callRingtone || "sur_chime");
-                    }}
-                    className={`h-[30px] w-[30px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
-                      previewingRingtone === (prefs.callRingtone || "sur_chime")
-                        ? "bg-[#167BE0] text-white"
-                        : "bg-blue-50 hover:bg-blue-100 text-[#167BE0]"
-                    }`}
-                  >
-                    {previewingRingtone === (prefs.callRingtone || "sur_chime") ? (
-                      <Square className="w-3 h-3 fill-current" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                    )}
-                  </button>
-                </div>
-
-                {/* Quiet Hours (Do Not Disturb Switch + Start/End Time) */}
-                <div className="pt-2 space-y-2">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-start gap-2 min-w-0">
-                      <Moon className="w-4 h-4 text-[#167BE0] shrink-0 mt-0.5" />
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-sm text-slate-800 font-medium">
-                            {s.quietHours}
-                          </span>
-                          {isQuietHoursActive(prefs) && (
-                            <span className="px-1.5 py-0.5 leading-none rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
-                              {s.quietHoursActiveNow}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
-                          {s.quietHoursDesc}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      dir="ltr"
-                      role="switch"
-                      aria-checked={Boolean(prefs.quietHoursEnabled)}
-                      onClick={() =>
-                        void updatePref({
-                          quietHoursEnabled: !prefs.quietHoursEnabled,
-                          quietHoursStart: prefs.quietHoursStart || "22:00",
-                          quietHoursEnd: prefs.quietHoursEnd || "07:00",
-                        })
-                      }
-                      className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                        prefs.quietHoursEnabled ? "bg-[#167BE0]" : "bg-slate-300"
-                      }`}
-                    >
-                      <span
-                        className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                          prefs.quietHoursEnabled ? "translate-x-5" : "translate-x-0"
+                      <button
+                        type="button"
+                        dir="ltr"
+                        role="switch"
+                        aria-checked={prefs.vibrationEnabled}
+                        onClick={() => {
+                          const next = !prefs.vibrationEnabled;
+                          if (next) triggerVibration(true, 45);
+                          void updatePref({ vibrationEnabled: next });
+                        }}
+                        className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                          prefs.vibrationEnabled ? "bg-[#167BE0]" : "bg-slate-300"
                         }`}
-                      />
-                    </button>
-                  </div>
-
-                  {prefs.quietHoursEnabled && (
-                    <div className="grid grid-cols-2 gap-2 ps-6">
-                      <label className="block space-y-1">
-                        <span className="text-[11px] font-semibold text-slate-500">
-                          {s.quietHoursFrom}
-                        </span>
-                        <input
-                          type="time"
-                          dir="ltr"
-                          value={prefs.quietHoursStart || "22:00"}
-                          onChange={(e) =>
-                            void updatePref({ quietHoursStart: e.target.value || "22:00" })
-                          }
-                          className="w-full h-8 px-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
+                      >
+                        <span
+                          className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                            prefs.vibrationEnabled ? "translate-x-5" : "translate-x-0"
+                          }`}
                         />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-[11px] font-semibold text-slate-500">
-                          {s.quietHoursTo}
-                        </span>
-                        <input
-                          type="time"
-                          dir="ltr"
-                          value={prefs.quietHoursEnd || "07:00"}
-                          onChange={(e) =>
-                            void updatePref({ quietHoursEnd: e.target.value || "07:00" })
-                          }
-                          className="w-full h-8 px-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
-                        />
-                      </label>
+                      </button>
                     </div>
-                  )}
+                  </div>
+                </section>
+              );
+            })()}
+
+            {/* 2C. Quiet Hours Card */}
+            <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2 min-w-0">
+                  <Moon className="w-4 h-4 text-[#167BE0] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-[13px] text-slate-800 font-semibold">
+                        {s.quietHours}
+                      </span>
+                      {isQuietHoursActive(prefs) && (
+                        <span className="px-1.5 py-0.5 leading-none rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                          {s.quietHoursActiveNow}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                      {s.quietHoursDesc}
+                    </p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  dir="ltr"
+                  role="switch"
+                  aria-checked={Boolean(prefs.quietHoursEnabled)}
+                  onClick={() =>
+                    void updatePref({
+                      quietHoursEnabled: !prefs.quietHoursEnabled,
+                      quietHoursStart: prefs.quietHoursStart || "22:00",
+                      quietHoursEnd: prefs.quietHoursEnd || "07:00",
+                    })
+                  }
+                  className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                    prefs.quietHoursEnabled ? "bg-[#167BE0]" : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                      prefs.quietHoursEnabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
               </div>
+
+              {prefs.quietHoursEnabled && (
+                <div className="grid grid-cols-2 gap-2 ps-6">
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {s.quietHoursFrom}
+                    </span>
+                    <input
+                      type="time"
+                      dir="ltr"
+                      value={prefs.quietHoursStart || "22:00"}
+                      onChange={(e) =>
+                        void updatePref({ quietHoursStart: e.target.value || "22:00" })
+                      }
+                      className="w-full h-8 px-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {s.quietHoursTo}
+                    </span>
+                    <input
+                      type="time"
+                      dir="ltr"
+                      value={prefs.quietHoursEnd || "07:00"}
+                      onChange={(e) =>
+                        void updatePref({ quietHoursEnd: e.target.value || "07:00" })
+                      }
+                      className="w-full h-8 px-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800 tabular-nums ltr-isolate focus:bg-white focus:outline-none focus:border-[#167BE0]"
+                    />
+                  </label>
+                </div>
+              )}
             </section>
 
             {/* 3. Chats (6 Eye-Comfortable Backgrounds & Live Font Size) */}
@@ -2699,17 +2730,17 @@ export function ProfileModal({
         const totalActiveCount = dedupedIds.size;
 
         return (
-          <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-2.5 space-y-2 pb-safe">
-            <div className="max-w-lg mx-auto space-y-2">
+          <div className="flex-1 overflow-y-auto sur-scroll bg-[#F7F9FC] p-3 pb-safe">
+            <div className="max-w-lg mx-auto space-y-2.5">
               {savedMsg && (
-                <div className="px-2.5 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 shadow-2xs">
+                <div className="px-3 py-1.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold flex items-center gap-1.5 shadow-sm">
                   <Check className="w-4 h-4 shrink-0" />
                   <span>{savedMsg}</span>
                 </div>
               )}
               {error && <p className="text-xs text-rose-600 px-1">{error}</p>}
 
-              {/* Blocked Users */}
+              {/* Blocked Users (Single-line clickable card) */}
               <button
                 type="button"
                 onClick={() => {
@@ -2717,131 +2748,132 @@ export function ProfileModal({
                   setSavedMsg("");
                   setSubPage("blocked_users");
                 }}
-                className="w-full bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors text-start"
+                className="w-full min-h-[46px] bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors text-start"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <UserX className="w-4 h-4 text-[#167BE0] shrink-0" />
-                  <span className="text-sm font-bold text-slate-900 truncate">
+                  <span className="text-[13px] font-bold text-slate-900 truncate">
                     {s.blockedUsers} ({blockedUsers.length})
                   </span>
                 </div>
                 <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 rtl:rotate-180" />
               </button>
 
-              {/* Last Seen, Profile Photo, Who Can Call Me & Read Receipts */}
-              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
-                <div className="space-y-1">
-                  <div className="text-[13px] font-bold text-slate-900">{s.lastSeen}</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        { id: "everyone", label: s.everyone },
-                        { id: "contacts", label: s.contactsOnly },
-                        { id: "nobody", label: s.nobody },
-                      ] as Array<{ id: PrivacyAudience; label: string }>
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => void updatePref({ lastSeenVisibility: opt.id })}
-                        className={`h-[32px] px-1.5 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap truncate transition-colors ${
-                          prefs.lastSeenVisibility === opt.id
-                            ? "bg-[#167BE0] border-[#167BE0] text-white"
-                            : "bg-slate-50 border-slate-200 text-slate-700"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1 border-t border-slate-100 pt-2">
-                  <div className="text-[13px] font-bold text-slate-900">{s.profilePhoto}</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        { id: "everyone", label: s.everyone },
-                        { id: "contacts", label: s.contactsOnly },
-                        { id: "nobody", label: s.nobody },
-                      ] as Array<{ id: PrivacyAudience; label: string }>
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => void updatePref({ profilePhotoVisibility: opt.id })}
-                        className={`h-[32px] px-1.5 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap truncate transition-colors ${
-                          prefs.profilePhotoVisibility === opt.id
-                            ? "bg-[#167BE0] border-[#167BE0] text-white"
-                            : "bg-slate-50 border-slate-200 text-slate-700"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-1 border-t border-slate-100 pt-2">
-                  <div className="text-[13px] font-bold text-slate-900">{s.whoCanCallMe}</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(
-                      [
-                        { id: "everyone", label: s.everyone },
-                        { id: "contacts", label: s.contactsOnly },
-                        { id: "nobody", label: s.nobody },
-                      ] as Array<{ id: PrivacyAudience; label: string }>
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => void updatePref({ whoCanCallMe: opt.id })}
-                        className={`h-[32px] px-1.5 sm:px-2 rounded-xl border text-[11px] sm:text-xs font-semibold whitespace-nowrap truncate transition-colors ${
-                          (prefs.whoCanCallMe || "everyone") === opt.id
-                            ? "bg-[#167BE0] border-[#167BE0] text-white"
-                            : "bg-slate-50 border-slate-200 text-slate-700"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="border-t border-slate-100 pt-2 flex items-start justify-between gap-2.5">
-                  <div className="min-w-0">
-                    <div className="text-[13px] font-bold text-slate-900">
-                      {s.readReceipts}
-                    </div>
-                    <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
-                      {s.readReceiptsDesc}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    dir="ltr"
-                    role="switch"
-                    aria-checked={prefs.readReceiptsEnabled !== false}
-                    onClick={() =>
-                      void updatePref({
-                        readReceiptsEnabled: prefs.readReceiptsEnabled === false,
-                      })
-                    }
-                    className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                      prefs.readReceiptsEnabled !== false ? "bg-[#167BE0]" : "bg-slate-300"
-                    }`}
-                  >
-                    <span
-                      className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                        prefs.readReceiptsEnabled !== false ? "translate-x-5" : "translate-x-0"
+              {/* Last Seen (Independent Floating Card) */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 space-y-1.5">
+                <div className="text-[13px] font-bold text-slate-900">{s.lastSeen}</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "everyone", label: s.everyone },
+                      { id: "contacts", label: s.contactsOnly },
+                      { id: "nobody", label: s.nobody },
+                    ] as Array<{ id: PrivacyAudience; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => void updatePref({ lastSeenVisibility: opt.id })}
+                      className={`h-[30px] px-1 sm:px-2 rounded-xl border text-[10.5px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                        prefs.lastSeenVisibility === opt.id
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
+                          : "bg-slate-50 border-slate-200/80 text-slate-700"
                       }`}
-                    />
-                  </button>
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </section>
 
+              {/* Profile Photo (Independent Floating Card) */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 space-y-1.5">
+                <div className="text-[13px] font-bold text-slate-900">{s.profilePhoto}</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "everyone", label: s.everyone },
+                      { id: "contacts", label: s.contactsOnly },
+                      { id: "nobody", label: s.nobody },
+                    ] as Array<{ id: PrivacyAudience; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => void updatePref({ profilePhotoVisibility: opt.id })}
+                      className={`h-[30px] px-1 sm:px-2 rounded-xl border text-[10.5px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                        prefs.profilePhotoVisibility === opt.id
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
+                          : "bg-slate-50 border-slate-200/80 text-slate-700"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* Who Can Call Me (Independent Floating Card) */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 space-y-1.5">
+                <div className="text-[13px] font-bold text-slate-900">{s.whoCanCallMe}</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "everyone", label: s.everyone },
+                      { id: "contacts", label: s.contactsOnly },
+                      { id: "nobody", label: s.nobody },
+                    ] as Array<{ id: PrivacyAudience; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => void updatePref({ whoCanCallMe: opt.id })}
+                      className={`h-[30px] px-1 sm:px-2 rounded-xl border text-[10.5px] sm:text-xs font-semibold whitespace-nowrap transition-colors ${
+                        (prefs.whoCanCallMe || "everyone") === opt.id
+                          ? "bg-[#167BE0] border-[#167BE0] text-white"
+                          : "bg-slate-50 border-slate-200/80 text-slate-700"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* Read Receipts (Independent Floating Card) */}
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <div className="text-[13px] font-bold text-slate-900">
+                    {s.readReceipts}
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-snug mt-0.5">
+                    {s.readReceiptsDesc}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  dir="ltr"
+                  role="switch"
+                  aria-checked={prefs.readReceiptsEnabled !== false}
+                  onClick={() =>
+                    void updatePref({
+                      readReceiptsEnabled: prefs.readReceiptsEnabled === false,
+                    })
+                  }
+                  className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
+                    prefs.readReceiptsEnabled !== false ? "bg-[#167BE0]" : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                      prefs.readReceiptsEnabled !== false ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </section>
+
               {/* App Lock (PIN / 3x3 Pattern) */}
-              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <Lock className="w-4 h-4 text-[#167BE0] shrink-0" />
@@ -3042,7 +3074,7 @@ export function ProfileModal({
               </section>
 
               {/* Two-Step Verification (Highlighted Save + Verified Change/Off) */}
-              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-2.5 space-y-2">
+              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-[13px] font-bold text-slate-900 min-w-0">
                     <KeyRound className="w-4 h-4 text-[#167BE0] shrink-0" />
@@ -3259,7 +3291,7 @@ export function ProfileModal({
                 )}
               </section>
 
-              {/* Active Devices (Collapsed clickable card opening dedicated subpage) */}
+              {/* Active Devices (Single-line clickable card opening dedicated subpage) */}
               <button
                 type="button"
                 onClick={() => {
@@ -3267,11 +3299,11 @@ export function ProfileModal({
                   setSavedMsg("");
                   setSubPage("active_devices");
                 }}
-                className="w-full bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors text-start"
+                className="w-full min-h-[46px] bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors text-start"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   <Smartphone className="w-4 h-4 text-[#167BE0] shrink-0" />
-                  <span className="text-sm font-bold text-slate-900 truncate">
+                  <span className="text-[13px] font-bold text-slate-900 truncate">
                     {s.activeDevices} ({totalActiveCount})
                   </span>
                 </div>
@@ -3279,7 +3311,7 @@ export function ProfileModal({
               </button>
 
               {/* End-to-End Encryption */}
-              <section className="bg-blue-50/70 rounded-2xl border border-blue-100 shadow-sm p-2.5 flex items-start gap-2.5">
+              <section className="bg-blue-50/70 rounded-2xl border border-blue-100 shadow-sm px-3 py-2 flex items-start gap-2.5">
                 <Lock className="w-4 h-4 text-[#167BE0] shrink-0 mt-0.5" />
                 <div className="space-y-0.5 min-w-0">
                   <div className="text-[13px] font-bold text-slate-900">{s.encryptionTitle}</div>
@@ -3287,40 +3319,39 @@ export function ProfileModal({
                 </div>
               </section>
 
-              {/* Privacy Policy & Delete Account */}
-              <section className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden divide-y divide-slate-100">
-                <a
-                  href="https://sites.google.com/view/sur-app-privacy/home"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <FileText className="w-4 h-4 text-[#167BE0] shrink-0" />
-                    <span className="text-sm font-bold text-slate-900 truncate">
-                      {s.privacyPolicy}
-                    </span>
-                  </div>
-                  <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
-                </a>
+              {/* Privacy Policy (Independent Floating Card) */}
+              <a
+                href="https://sites.google.com/view/sur-app-privacy/home"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full min-h-[46px] bg-white rounded-2xl border border-slate-200/80 shadow-sm px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <FileText className="w-4 h-4 text-[#167BE0] shrink-0" />
+                  <span className="text-[13px] font-bold text-slate-900 truncate">
+                    {s.privacyPolicy}
+                  </span>
+                </div>
+                <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
+              </a>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDeleteAccountError("");
-                    setDeleteAccountPopupOpen(true);
-                  }}
-                  className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-rose-50/60 transition-colors text-start"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
-                    <span className="text-sm font-bold text-rose-600 truncate">
-                      {s.deleteAccount}
-                    </span>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
-                </button>
-              </section>
+              {/* Delete Account (Independent Floating Card) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteAccountError("");
+                  setDeleteAccountPopupOpen(true);
+                }}
+                className="w-full min-h-[46px] bg-white rounded-2xl border border-rose-200/70 shadow-sm px-3 py-2 flex items-center justify-between gap-2.5 hover:bg-rose-50/60 transition-colors text-start"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Trash2 className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span className="text-[13px] font-bold text-rose-600 truncate">
+                    {s.deleteAccount}
+                  </span>
+                </div>
+                <ChevronRight className="w-4 h-4 text-rose-400 shrink-0 rtl:rotate-180" />
+              </button>
             </div>
           </div>
         );

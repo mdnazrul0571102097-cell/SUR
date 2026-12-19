@@ -84,6 +84,7 @@ export interface UserPreferences {
   soundEnabled: boolean;
   vibrationEnabled: boolean;
   callSoundEnabled?: boolean;
+  callVibrationEnabled?: boolean;
   callRingtone?: CallRingtoneId;
   customCallRingtoneName?: string;
   messageTone?: MessageToneId;
