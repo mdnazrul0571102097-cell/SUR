@@ -204,6 +204,24 @@ function stripUndefinedDeep<T>(value: T): T {
   return value;
 }
 
+function toMillisSafe(value: unknown, fallback = 0): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (
+    value &&
+    typeof value === "object" &&
+    "toMillis" in value &&
+    typeof (value as { toMillis?: unknown }).toMillis === "function"
+  ) {
+    const ms = (value as { toMillis: () => number }).toMillis();
+    if (Number.isFinite(ms)) return ms;
+  }
+  return fallback;
+}
+
 function sanitizeFirestoreUser(
   docId: string,
   raw: Partial<User> | undefined | null
@@ -223,6 +241,8 @@ function sanitizeFirestoreUser(
     rawLang && ["en", "bn", "ar", "ur", "hi", "es"].includes(rawLang)
       ? rawLang
       : "en";
+  const resolvedCreatedAt = toMillisSafe(data.createdAt, 0);
+  const resolvedLastSeenAt = toMillisSafe(data.lastSeenAt, 0);
   return {
     id: resolvedId,
     name: resolvedName,
@@ -234,15 +254,13 @@ function sanitizeFirestoreUser(
         ? data.status.trim()
         : "Available on SUR",
     preferredLanguage: resolvedLang,
-    online: isUserEffectivelyOnline(data),
-    createdAt:
-      typeof data.createdAt === "number" && Number.isFinite(data.createdAt)
-        ? data.createdAt
-        : 0,
-    lastSeenAt:
-      typeof data.lastSeenAt === "number" && Number.isFinite(data.lastSeenAt)
-        ? data.lastSeenAt
-        : 0,
+    online: isUserEffectivelyOnline({
+      id: resolvedId,
+      online: Boolean(data.online),
+      lastSeenAt: resolvedLastSeenAt,
+    }),
+    createdAt: resolvedCreatedAt,
+    lastSeenAt: resolvedLastSeenAt,
     ...(data.lastSeenVisibility === "everyone" ||
     data.lastSeenVisibility === "contacts" ||
     data.lastSeenVisibility === "nobody"
@@ -296,85 +314,110 @@ function requireFirebaseUid(): string {
   return uid;
 }
 
-async function hydrateMessage(rec: FirestoreMessageRecord): Promise<Message> {
-  messageConvIndex.set(rec.id, rec.conversationId);
+async function hydrateMessage(
+  rec: Partial<FirestoreMessageRecord> | null | undefined,
+  fallbackId = "",
+  fallbackConvId = ""
+): Promise<Message> {
+  const raw = (rec && typeof rec === "object" ? rec : {}) as Partial<FirestoreMessageRecord>;
+  const safeId =
+    (typeof raw.id === "string" && raw.id.trim()) || fallbackId || makeId("msg");
+  const safeConvId =
+    (typeof raw.conversationId === "string" && raw.conversationId.trim()) ||
+    fallbackConvId ||
+    "";
+  const safeType = (
+    typeof raw.type === "string" && raw.type.trim() ? raw.type : "text"
+  ) as Message["type"];
+  const safeStatus = (
+    typeof raw.status === "string" && raw.status.trim() ? raw.status : "sent"
+  ) as Message["status"];
+  const safeCreatedAt = toMillisSafe(raw.createdAt, Date.now());
+  if (safeConvId) {
+    messageConvIndex.set(safeId, safeConvId);
+  }
   const isExpirableChatMedia =
-    rec.type === "image" || rec.type === "video" || rec.type === "voice";
+    safeType === "image" || safeType === "video" || safeType === "voice";
+  const rawExp = raw.expiresAt !== undefined ? toMillisSafe(raw.expiresAt, 0) : 0;
   const computedExp = isExpirableChatMedia
-    ? rec.expiresAt ?? rec.createdAt + MEDIA_EXPIRY_MS
-    : rec.expiresAt;
+    ? rawExp > 0
+      ? rawExp
+      : safeCreatedAt + MEDIA_EXPIRY_MS
+    : rawExp > 0
+      ? rawExp
+      : undefined;
   const isExpired = Boolean(
-    rec.mediaExpired ||
+    raw.mediaExpired ||
       (isExpirableChatMedia && computedExp && computedExp <= Date.now())
   );
 
-  if (isExpired && isExpirableChatMedia && !rec.mediaExpired) {
+  if (isExpired && isExpirableChatMedia && !raw.mediaExpired && safeConvId) {
     // Automatically scrub expired chat photo/video media after 30 days (offline-safe)
-    if (rec.mediaStoragePath) {
-      deleteStorageObjectSafe(rec.mediaStoragePath).catch(() => {});
+    if (raw.mediaStoragePath) {
+      deleteStorageObjectSafe(raw.mediaStoragePath).catch(() => {});
     }
     updateDoc(
-      doc(firebaseDb, "conversations", rec.conversationId, "messages", rec.id),
+      doc(firebaseDb, "conversations", safeConvId, "messages", safeId),
       { mediaExpired: true, mediaUrl: "", audioUrl: "", hasMedia: false }
     ).catch(() => {});
   }
 
-  if (rec.mediaUrl && !isExpired && !rec.viewOnceViewed) {
-    messageMediaUrlCache.set(rec.id, {
-      mediaUrl: rec.mediaUrl,
-      mediaMimeType: rec.mediaMimeType,
-      fileName: rec.fileName,
-      fileSize: rec.fileSize,
-      mediaQuality: rec.mediaQuality,
+  if (raw.mediaUrl && !isExpired && !raw.viewOnceViewed) {
+    messageMediaUrlCache.set(safeId, {
+      mediaUrl: raw.mediaUrl,
+      mediaMimeType: raw.mediaMimeType,
+      fileName: raw.fileName,
+      fileSize: raw.fileSize,
+      mediaQuality: raw.mediaQuality,
       expiresAt: computedExp,
     });
   }
 
   const msg: Message = {
-    id: rec.id,
-    conversationId: rec.conversationId,
-    senderId: rec.senderId,
-    receiverId: rec.receiverId,
-    senderName: rec.senderName,
-    isGroup: rec.isGroup,
-    type: rec.type,
-    text: typeof rec.text === "string" ? rec.text : "",
-    audioMimeType: rec.audioMimeType,
-    durationSec: rec.durationSec,
-    mediaMimeType: rec.mediaMimeType,
+    id: safeId,
+    conversationId: safeConvId,
+    senderId: typeof raw.senderId === "string" ? raw.senderId : "",
+    receiverId: typeof raw.receiverId === "string" ? raw.receiverId : "",
+    senderName: typeof raw.senderName === "string" ? raw.senderName : undefined,
+    isGroup: Boolean(raw.isGroup),
+    type: safeType,
+    text: typeof raw.text === "string" ? raw.text : "",
+    audioMimeType: raw.audioMimeType,
+    durationSec: typeof raw.durationSec === "number" ? raw.durationSec : undefined,
+    mediaMimeType: raw.mediaMimeType,
     mediaUrl:
-      rec.mediaUrl && !isExpired && !rec.viewOnce && !rec.viewOnceViewed
-        ? rec.mediaUrl
+      raw.mediaUrl && !isExpired && !raw.viewOnce && !raw.viewOnceViewed
+        ? raw.mediaUrl
         : undefined,
-    mediaQuality: rec.mediaQuality,
-    viewOnce: Boolean(rec.viewOnce),
-    viewOnceViewed: Boolean(rec.viewOnceViewed),
-    hasMedia: Boolean(rec.mediaUrl || rec.hasMedia) && !isExpired && !rec.viewOnceViewed,
+    mediaQuality: raw.mediaQuality,
+    viewOnce: Boolean(raw.viewOnce),
+    viewOnceViewed: Boolean(raw.viewOnceViewed),
+    hasMedia: Boolean(raw.mediaUrl || raw.hasMedia) && !isExpired && !raw.viewOnceViewed,
     mediaExpired: isExpired,
     expiresAt: computedExp,
-    fileName: rec.fileName,
-    fileSize: rec.fileSize,
-    location: rec.location,
-    sharedContact: rec.sharedContact,
-    callType: rec.callType,
-    replyTo: rec.replyTo,
-    forwarded: rec.forwarded,
-    isPrivate: Boolean(rec.isPrivate),
-    status: rec.status,
-    createdAt: rec.createdAt,
+    fileName: raw.fileName,
+    fileSize: typeof raw.fileSize === "number" ? raw.fileSize : undefined,
+    location: raw.location,
+    sharedContact: raw.sharedContact,
+    callType: raw.callType,
+    replyTo: raw.replyTo,
+    forwarded: raw.forwarded,
+    isPrivate: Boolean(raw.isPrivate),
+    status: safeStatus,
+    createdAt: safeCreatedAt,
   };
 
-  if (rec.type === "voice" && rec.audioUrl && !isExpired) {
-    msg.audioUrl = rec.audioUrl;
+  if (safeType === "voice" && raw.audioUrl && !isExpired) {
+    msg.audioUrl = raw.audioUrl;
     try {
-      msg.audioBase64 = await fetchUrlAsBase64(rec.audioUrl);
+      msg.audioBase64 = await fetchUrlAsBase64(raw.audioUrl);
     } catch {
       // Keep direct audioUrl playable on weak network
     }
   }
-  if (rec.type === "file" && rec.mediaUrl && (rec.fileSize || 0) <= 1_500_000) {
+  if (safeType === "file" && raw.mediaUrl && (raw.fileSize || 0) <= 1_500_000) {
     try {
-      msg.mediaBase64 = await fetchUrlAsBase64(rec.mediaUrl);
+      msg.mediaBase64 = await fetchUrlAsBase64(raw.mediaUrl);
     } catch {
       // Download on demand if offline
     }
@@ -631,18 +674,28 @@ class SurDatabaseService {
             .preferences || {})
         : {};
     const deletedSet = new Set([
-      ...(settingsPrefs.deletedContactIds || []),
+      ...(Array.isArray(settingsPrefs.deletedContactIds)
+        ? settingsPrefs.deletedContactIds
+        : []),
       ...readLocalDeletedContacts(uid),
     ]);
-    const pinnedSet = new Set(settingsPrefs.pinnedConversationIds || []);
+    const pinnedSet = new Set(
+      Array.isArray(settingsPrefs.pinnedConversationIds)
+        ? settingsPrefs.pinnedConversationIds
+        : []
+    );
 
     const peerLastMessage = new Map<string, ConversationDoc["lastMessage"]>();
     const directPeerIds = new Set<string>();
 
     for (const d of contactsDocs) {
-      const data = d.data() as { contactUserId: string };
-      if (data.contactUserId && data.contactUserId !== uid) {
-        directPeerIds.add(data.contactUserId);
+      const data = d.data() as { contactUserId?: string };
+      const contactUid =
+        typeof data?.contactUserId === "string" && data.contactUserId.trim()
+          ? data.contactUserId.trim()
+          : d.id;
+      if (contactUid && !contactUid.startsWith("grp_") && contactUid !== uid) {
+        directPeerIds.add(contactUid);
       }
     }
 
@@ -655,7 +708,7 @@ class SurDatabaseService {
         const peerId = conv.participantIds.find((p) => p !== uid);
         if (peerId) {
           directPeerIds.add(peerId);
-          if (conv.lastMessage) {
+          if (conv.lastMessage && typeof conv.lastMessage === "object") {
             peerLastMessage.set(peerId, conv.lastMessage);
           }
         }
@@ -695,10 +748,15 @@ class SurDatabaseService {
       const existingConv = convsById.get(convId);
       let lastMessage = peerLastMessage.get(peerId) || null;
       // Preserve Privacy Chat auto-delete rules only for private messages; never hide normal messages
-      const isPrivacyPeer = (settingsPrefs.privacyConversationIds || []).includes(peerId);
+      const isPrivacyPeer =
+        Array.isArray(settingsPrefs.privacyConversationIds) &&
+        settingsPrefs.privacyConversationIds.includes(peerId);
       if (isPrivacyPeer && lastMessage?.isPrivate) {
         const timerMode: AutoDeleteDuration =
-          settingsPrefs.autoDeleteTimers?.[peerId] || "on_exit";
+          (settingsPrefs.autoDeleteTimers &&
+          typeof settingsPrefs.autoDeleteTimers === "object"
+            ? settingsPrefs.autoDeleteTimers[peerId]
+            : undefined) || "on_exit";
         const ttlMs = AUTO_DELETE_MS[timerMode] || 0;
         if (timerMode === "on_exit" || (ttlMs > 0 && lastMessage.createdAt <= Date.now() - ttlMs)) {
           lastMessage = null;
@@ -964,7 +1022,9 @@ class SurDatabaseService {
         const sSnap = await getDoc(settingsRef);
         if (sSnap.exists()) {
           const sData = sSnap.data() as { preferences?: Partial<UserPreferences> };
-          const deleted = sData.preferences?.deletedContactIds || [];
+          const deleted = Array.isArray(sData.preferences?.deletedContactIds)
+            ? sData.preferences!.deletedContactIds
+            : [];
           if (deleted.includes(contactUserId)) {
             await setDoc(
               settingsRef,
@@ -1045,11 +1105,16 @@ class SurDatabaseService {
         const existingPrefs = sSnap.exists()
           ? ((sSnap.data() as { preferences?: Partial<UserPreferences> }).preferences || {})
           : {};
-        const nextTimers = { ...(existingPrefs.autoDeleteTimers || {}) };
+        const nextTimers =
+          existingPrefs.autoDeleteTimers && typeof existingPrefs.autoDeleteTimers === "object"
+            ? { ...existingPrefs.autoDeleteTimers }
+            : {};
         delete nextTimers[targetUserId];
         const mergedDeleted = Array.from(
           new Set([
-            ...(existingPrefs.deletedContactIds || []),
+            ...(Array.isArray(existingPrefs.deletedContactIds)
+              ? existingPrefs.deletedContactIds
+              : []),
             ...readLocalDeletedContacts(uid),
             targetUserId,
           ])
@@ -1061,18 +1126,26 @@ class SurDatabaseService {
               preferences: stripUndefinedDeep({
                 ...existingPrefs,
                 deletedContactIds: mergedDeleted,
-                pinnedConversationIds: (existingPrefs.pinnedConversationIds || []).filter(
-                  (id) => id !== targetUserId
-                ),
-                mutedConversationIds: (existingPrefs.mutedConversationIds || []).filter(
-                  (id) => id !== targetUserId
-                ),
-                privacyConversationIds: (existingPrefs.privacyConversationIds || []).filter(
-                  (id) => id !== targetUserId
-                ),
-                hiddenConversationIds: (existingPrefs.hiddenConversationIds || []).filter(
-                  (id) => id !== targetUserId
-                ),
+                pinnedConversationIds: (
+                  Array.isArray(existingPrefs.pinnedConversationIds)
+                    ? existingPrefs.pinnedConversationIds
+                    : []
+                ).filter((id) => id !== targetUserId),
+                mutedConversationIds: (
+                  Array.isArray(existingPrefs.mutedConversationIds)
+                    ? existingPrefs.mutedConversationIds
+                    : []
+                ).filter((id) => id !== targetUserId),
+                privacyConversationIds: (
+                  Array.isArray(existingPrefs.privacyConversationIds)
+                    ? existingPrefs.privacyConversationIds
+                    : []
+                ).filter((id) => id !== targetUserId),
+                hiddenConversationIds: (
+                  Array.isArray(existingPrefs.hiddenConversationIds)
+                    ? existingPrefs.hiddenConversationIds
+                    : []
+                ).filter((id) => id !== targetUserId),
                 autoDeleteTimers: nextTimers,
               }),
               updatedAt: Date.now(),
@@ -2114,9 +2187,13 @@ class SurDatabaseService {
       const sSnap = await getDoc(doc(firebaseDb, "users", uid, "private", "settings"));
       if (sSnap.exists()) {
         const sPrefs = (sSnap.data() as { preferences?: Partial<UserPreferences> }).preferences;
-        const isPrivacy = (sPrefs?.privacyConversationIds || []).includes(peerId);
+        const isPrivacy =
+          Array.isArray(sPrefs?.privacyConversationIds) &&
+          sPrefs!.privacyConversationIds.includes(peerId);
         autoDeleteDuration = isPrivacy
-          ? sPrefs?.autoDeleteTimers?.[peerId] || "on_exit"
+          ? (sPrefs?.autoDeleteTimers && typeof sPrefs.autoDeleteTimers === "object"
+              ? sPrefs.autoDeleteTimers[peerId]
+              : undefined) || "on_exit"
           : "off";
       }
     } catch {
@@ -2151,7 +2228,9 @@ class SurDatabaseService {
         )
       );
       const realMsgs = await Promise.all(
-        msgSnap.docs.map((d) => hydrateMessage(d.data() as FirestoreMessageRecord))
+        msgSnap.docs.map((d) =>
+          hydrateMessage(d.data() as FirestoreMessageRecord, d.id, convId)
+        )
       );
       if (cutoff > 0) {
         const expiredMsgs = realMsgs.filter((m) => Boolean(m.isPrivate) && m.createdAt <= cutoff);
@@ -3443,10 +3522,15 @@ class SurDatabaseService {
         async (snapshot) => {
           if (disposed || !firebaseAuth.currentUser) return;
           markConversationKnown(convId);
-          const records = snapshot.docs
-            .map((d) => d.data() as FirestoreMessageRecord)
-            .reverse();
-          const hydrated = await Promise.all(records.map((r) => hydrateMessage(r)));
+          const hydrated = await Promise.all(
+            snapshot.docs
+              .map((d) => ({
+                id: d.id,
+                data: d.data() as FirestoreMessageRecord,
+              }))
+              .reverse()
+              .map((item) => hydrateMessage(item.data, item.id, convId))
+          );
           if (!disposed) {
             onMessages(hydrated);
           }
@@ -3521,20 +3605,20 @@ class SurDatabaseService {
       conv: ConversationDoc,
       lm: NonNullable<ConversationDoc["lastMessage"]>
     ): Message => ({
-      id: lm.id,
+      id: lm.id || makeId("msg"),
       conversationId: conv.id,
-      senderId: lm.senderId,
-      receiverId: lm.receiverId,
+      senderId: typeof lm.senderId === "string" ? lm.senderId : "",
+      receiverId: typeof lm.receiverId === "string" ? lm.receiverId : "",
       senderName: lm.senderName,
-      isGroup: lm.isGroup ?? conv.isGroup,
-      type: lm.type,
-      text: lm.text || "",
+      isGroup: lm.isGroup ?? Boolean(conv.isGroup),
+      type: (lm.type || "text") as Message["type"],
+      text: typeof lm.text === "string" ? lm.text : "",
       durationSec: lm.durationSec,
       callType: lm.callType,
       fileName: lm.fileName,
-      isPrivate: lm.isPrivate,
-      status: lm.status,
-      createdAt: lm.createdAt,
+      isPrivate: Boolean(lm.isPrivate),
+      status: (lm.status || "sent") as Message["status"],
+      createdAt: toMillisSafe(lm.createdAt, Date.now()),
     });
 
     const attach = () => {
@@ -3618,7 +3702,9 @@ class SurDatabaseService {
                 );
                 if (!disconnected && msgSnap.exists()) {
                   const hydrated = await hydrateMessage(
-                    msgSnap.data() as FirestoreMessageRecord
+                    msgSnap.data() as FirestoreMessageRecord,
+                    msgSnap.id,
+                    convId
                   );
                   handlers.onNewMessage?.(hydrated);
                   delivered = true;

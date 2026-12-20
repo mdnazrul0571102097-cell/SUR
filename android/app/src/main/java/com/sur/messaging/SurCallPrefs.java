@@ -85,6 +85,11 @@ final class SurCallPrefs {
         ed.apply();
     }
 
+    static void invalidateIdToken(Context ctx) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putLong(KEY_TOKEN_UPDATED_AT, 0L).apply();
+    }
+
     static void clearCredentials(Context ctx) {
         if (ctx == null) return;
         prefs(ctx).edit().clear().apply();
@@ -223,7 +228,7 @@ final class SurCallPrefs {
         String current = prefs(ctx).getString(KEY_NOTIFIED_MSG_IDS, "");
         String[] parts = current.isEmpty() ? new String[0] : current.split(",");
         StringBuilder sb = new StringBuilder();
-        int start = Math.max(0, parts.length - 60);
+        int start = Math.max(0, parts.length - 150);
         for (int i = start; i < parts.length; i++) {
             String p = parts[i].trim();
             if (!p.isEmpty() && !p.equals(msgId)) {

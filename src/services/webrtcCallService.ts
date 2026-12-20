@@ -144,6 +144,24 @@ function isCallDocActiveStatus(status: CallSignalStatus): boolean {
   return status === "ringing" || status === "accepted";
 }
 
+function toCallMillis(value: unknown, fallback: number): number {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (
+    value &&
+    typeof value === "object" &&
+    "toMillis" in value &&
+    typeof (value as { toMillis?: unknown }).toMillis === "function"
+  ) {
+    const ms = (value as { toMillis: () => number }).toMillis();
+    if (Number.isFinite(ms)) return ms;
+  }
+  return fallback;
+}
+
 /**
  * Tunes Opus SDP fmtp for mono speech clarity and Discontinuous Transmission (usedtx=1)
  * so silent rooms don't recirculate comfort noise or acoustic feedback between nearby phones.
@@ -319,19 +337,19 @@ export function subscribeToIncomingCalls(
     const now = Date.now();
     // Process newest calls first so the latest ring always wins
     const sorted = [...docs].sort((a, b) => {
-      const ta = typeof a.data.createdAt === "number" ? a.data.createdAt : 0;
-      const tb = typeof b.data.createdAt === "number" ? b.data.createdAt : 0;
+      const ta = toCallMillis(a.data?.createdAt, 0);
+      const tb = toCallMillis(b.data?.createdAt, 0);
       return tb - ta;
     });
 
     let dispatchedOne = false;
     for (const item of sorted) {
-      const data = item.data;
-      const callId = data.id || item.id;
+      const data = item.data || {};
+      const callId = (typeof data.id === "string" && data.id.trim()) ? data.id.trim() : item.id;
       if (!callId) continue;
 
-      const createdAt = typeof data.createdAt === "number" ? data.createdAt : now;
-      const updatedAt = typeof data.updatedAt === "number" ? data.updatedAt : createdAt;
+      const createdAt = toCallMillis(data.createdAt, now);
+      const updatedAt = toCallMillis(data.updatedAt, createdAt);
 
       // Background-clean ancient completed/stale call docs (> 5 min old) so limit(50) stays clean forever
       if (data.status !== "ringing") {

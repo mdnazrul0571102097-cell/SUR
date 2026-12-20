@@ -321,6 +321,10 @@ export async function initDeviceSessionIdentity(): Promise<void> {
     }
 
     writeCachedMeta(base);
+    if (isCapacitorApp()) {
+      // Allow a retry later if the native Capacitor bridge wasn't ready yet during cold start/update
+      initPromise = null;
+    }
   })();
   return initPromise;
 }
@@ -482,12 +486,13 @@ export function getSessionInvalidationReason(
     return "signed_in_elsewhere";
   }
 
-  const revoked = prefs.revokedSessionIds || [];
+  const revoked = Array.isArray(prefs.revokedSessionIds) ? prefs.revokedSessionIds : [];
   if (revoked.includes(currentId)) return "revoked";
   if (legacyId && legacyId !== currentId && revoked.includes(legacyId)) return "revoked";
 
-  const entry = (prefs.activeSessions || []).find(
-    (s) => s.id === currentId || (legacyId && s.id === legacyId)
+  const sessionsList = Array.isArray(prefs.activeSessions) ? prefs.activeSessions : [];
+  const entry = sessionsList.find(
+    (s) => s && (s.id === currentId || (legacyId && s.id === legacyId))
   );
   if (entry && (entry.isRevoked || entry.status === "logged_out")) {
     return "revoked";

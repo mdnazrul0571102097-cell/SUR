@@ -8,17 +8,22 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.util.Base64;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.Person;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.drawable.IconCompat;
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -28,6 +33,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class SurCallNotificationHelper {
@@ -36,6 +42,7 @@ final class SurCallNotificationHelper {
     static final String WATCH_SERVICE_CHANNEL_ID = "sur_call_watch_service_v1";
     static final String ACTION_DECLINE_CALL = "com.sur.messaging.ACTION_DECLINE_CALL";
     static final String ACTION_DISMISS_INCOMING_UI = "com.sur.messaging.ACTION_DISMISS_INCOMING_UI";
+    static final String ACTION_AVATAR_LOADED = "com.sur.messaging.ACTION_AVATAR_LOADED";
 
     static final String EXTRA_CALL_ID = "surCallId";
     static final String EXTRA_CALL_ACTION = "surCallAction";
@@ -46,15 +53,74 @@ final class SurCallNotificationHelper {
 
     private static final int FALLBACK_CALL_NOTIF_ID = 77001;
     private static final ExecutorService NETWORK_EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService AVATAR_EXEC = Executors.newSingleThreadExecutor();
     private static final Object AUDIO_LOCK = new Object();
+    private static final Object AVATAR_LOCK = new Object();
     private static Ringtone activeRingtone = null;
     private static Vibrator activeVibrator = null;
+
+    private static volatile String resumedActivityCallId = "";
+    private static volatile String cachedAvatarCallId = "";
+    private static volatile String cachedAvatarCallerId = "";
+    private static volatile Bitmap cachedAvatarBitmap = null;
+
+    interface AvatarCallback {
+        void onAvatarReady(Bitmap bitmap);
+    }
 
     private SurCallNotificationHelper() {}
 
     static int notifIdForCall(String callId) {
         if (callId == null || callId.trim().isEmpty()) return FALLBACK_CALL_NOTIF_ID;
         return 70000 + (Math.abs(callId.hashCode()) % 9000);
+    }
+
+    static void setIncomingActivityResumed(String callId, boolean resumed) {
+        if (resumed) {
+            resumedActivityCallId = callId != null ? callId.trim() : "";
+        } else {
+            String clean = callId != null ? callId.trim() : "";
+            if (clean.isEmpty() || clean.equals(resumedActivityCallId)) {
+                resumedActivityCallId = "";
+            }
+        }
+    }
+
+    static boolean isIncomingActivityResumedFor(String callId) {
+        String clean = callId != null ? callId.trim() : "";
+        return !clean.isEmpty() && clean.equals(resumedActivityCallId);
+    }
+
+    static Bitmap getCachedCallerAvatar(String callId, String callerId) {
+        synchronized (AVATAR_LOCK) {
+            if (cachedAvatarBitmap == null || cachedAvatarBitmap.isRecycled()) return null;
+            if (callId != null && !callId.isEmpty() && callId.equals(cachedAvatarCallId)) {
+                return cachedAvatarBitmap;
+            }
+            if (callerId != null && !callerId.isEmpty() && callerId.equals(cachedAvatarCallerId)) {
+                return cachedAvatarBitmap;
+            }
+            return null;
+        }
+    }
+
+    private static void cacheCallerAvatar(String callId, String callerId, Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return;
+        synchronized (AVATAR_LOCK) {
+            cachedAvatarCallId = callId != null ? callId.trim() : "";
+            cachedAvatarCallerId = callerId != null ? callerId.trim() : "";
+            cachedAvatarBitmap = bmp;
+        }
+    }
+
+    private static void clearCachedAvatarForCall(String callId) {
+        synchronized (AVATAR_LOCK) {
+            if (callId == null || callId.isEmpty() || callId.equals(cachedAvatarCallId)) {
+                cachedAvatarCallId = "";
+                cachedAvatarCallerId = "";
+                cachedAvatarBitmap = null;
+            }
+        }
     }
 
     static Uri getCallRingtoneUri(Context ctx) {
@@ -209,28 +275,75 @@ final class SurCallNotificationHelper {
         }
     }
 
-    static void showIncomingCallNotification(
+    static void cancelIncomingBannerOnly(Context ctx, String callId) {
+        if (ctx == null) return;
+        try {
+            NotificationManager nm =
+                (NotificationManager) ctx.getApplicationContext().getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                if (callId != null && !callId.trim().isEmpty()) {
+                    nm.cancel(notifIdForCall(callId.trim()));
+                } else {
+                    nm.cancel(FALLBACK_CALL_NOTIF_ID);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void wakeScreenBrieflyForCall(Context appCtx) {
+        try {
+            PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) {
+                @SuppressWarnings("deprecation")
+                PowerManager.WakeLock wl = pm.newWakeLock(
+                    PowerManager.FULL_WAKE_LOCK
+                        | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                        | PowerManager.ON_AFTER_RELEASE,
+                    "sur:incomingCallWake"
+                );
+                wl.setReferenceCounted(false);
+                wl.acquire(10_000L);
+            }
+        } catch (Throwable ignored) {
+            try {
+                PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null) {
+                    PowerManager.WakeLock pwl = pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "sur:incomingCallPartialWake"
+                    );
+                    pwl.setReferenceCounted(false);
+                    pwl.acquire(10_000L);
+                }
+            } catch (Throwable ignored2) {
+            }
+        }
+    }
+
+    static void postIncomingCallBanner(
         Context ctx,
         String callId,
         String callerId,
         String callerName,
         String callerPhone,
         String callType,
-        boolean playSound,
-        boolean vibrate
+        Bitmap avatarBitmap
     ) {
         if (ctx == null || callId == null || callId.trim().isEmpty()) return;
-        Context appCtx = ctx.getApplicationContext();
-        ensureCallNotificationChannels(appCtx);
+        if (isIncomingActivityResumedFor(callId)) return;
 
+        Context appCtx = ctx.getApplicationContext();
         String safeName = (callerName != null && !callerName.trim().isEmpty())
             ? callerName.trim()
             : "SUR User";
         String safeType = "video".equalsIgnoreCase(callType) ? "video" : "audio";
         String safePhone = callerPhone != null ? callerPhone.trim() : "";
 
-        SurCallPrefs.setActiveIncomingCallId(appCtx, callId);
-        startNativeRingtoneAndVibration(appCtx, playSound, vibrate);
+        boolean canPostNotifs = Build.VERSION.SDK_INT < 33
+            || ContextCompat.checkSelfPermission(appCtx, "android.permission.POST_NOTIFICATIONS")
+                == PackageManager.PERMISSION_GRANTED;
+        if (!canPostNotifs) return;
 
         int notifId = notifIdForCall(callId);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
@@ -238,22 +351,9 @@ final class SurCallNotificationHelper {
             piFlags |= PendingIntent.FLAG_IMMUTABLE;
         }
 
-        // Full-Screen Intent -> Dedicated lock-screen / floating full-screen IncomingCallActivity
-        Intent fullScreenIntent = new Intent(appCtx, IncomingCallActivity.class);
-        fullScreenIntent.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK
-                | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                | Intent.FLAG_ACTIVITY_NO_USER_ACTION
-        );
-        fullScreenIntent.putExtra(EXTRA_CALL_ID, callId);
-        fullScreenIntent.putExtra(EXTRA_CALLER_ID, callerId != null ? callerId : "");
-        fullScreenIntent.putExtra(EXTRA_CALLER_NAME, safeName);
-        fullScreenIntent.putExtra(EXTRA_CALLER_PHONE, safePhone);
-        fullScreenIntent.putExtra(EXTRA_CALL_TYPE, safeType);
+        Intent fullScreenIntent = buildFullScreenCallIntent(appCtx, callId, callerId, safeName, safePhone, safeType);
         PendingIntent fullScreenPi = PendingIntent.getActivity(appCtx, notifId + 1, fullScreenIntent, piFlags);
 
-        // Answer Action -> Launch MainActivity directly into active call acceptance
         Intent answerIntent = new Intent(appCtx, MainActivity.class);
         answerIntent.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK
@@ -268,10 +368,8 @@ final class SurCallNotificationHelper {
         answerIntent.putExtra(EXTRA_CALL_TYPE, safeType);
         PendingIntent answerPi = PendingIntent.getActivity(appCtx, notifId + 2, answerIntent, piFlags);
 
-        // Content Tap -> Launch IncomingCallActivity (full screen answer/decline)
         PendingIntent contentPi = PendingIntent.getActivity(appCtx, notifId + 3, fullScreenIntent, piFlags);
 
-        // Decline Action -> BroadcastReceiver (declines cleanly even if app is closed)
         Intent declineIntent = new Intent(appCtx, SurCallActionReceiver.class);
         declineIntent.setAction(ACTION_DECLINE_CALL);
         declineIntent.putExtra(EXTRA_CALL_ID, callId);
@@ -279,60 +377,318 @@ final class SurCallNotificationHelper {
         declineIntent.putExtra(EXTRA_CALL_TYPE, safeType);
         PendingIntent declinePi = PendingIntent.getBroadcast(appCtx, notifId + 4, declineIntent, piFlags);
 
-        boolean canPostNotifs = Build.VERSION.SDK_INT < 33
-            || ContextCompat.checkSelfPermission(appCtx, "android.permission.POST_NOTIFICATIONS")
-                == PackageManager.PERMISSION_GRANTED;
+        try {
+            NotificationManager nm =
+                (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
 
-        if (canPostNotifs) {
-            try {
-                NotificationManager nm =
-                    (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
-                if (nm != null) {
-                    String subtitle = "video".equals(safeType)
-                        ? "Incoming SUR video call"
-                        : "Incoming SUR audio call";
+            String subtitle = "video".equals(safeType)
+                ? "Incoming SUR video call"
+                : "Incoming SUR audio call";
 
-                    NotificationCompat.Builder builder = new NotificationCompat.Builder(appCtx, CALL_CHANNEL_ID)
-                        .setSmallIcon(appCtx.getApplicationInfo().icon)
-                        .setContentTitle(safeName)
-                        .setContentText(subtitle)
-                        .setCategory(NotificationCompat.CATEGORY_CALL)
-                        .setPriority(NotificationCompat.PRIORITY_MAX)
-                        .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-                        .setOngoing(true)
-                        .setAutoCancel(false)
-                        .setOnlyAlertOnce(true)
-                        .setSilent(true)
-                        .setTimeoutAfter(32_000L)
-                        .setContentIntent(contentPi)
-                        .setFullScreenIntent(fullScreenPi, true);
+            NotificationCompat.Builder builder = new NotificationCompat.Builder(appCtx, CALL_CHANNEL_ID)
+                .setSmallIcon(appCtx.getApplicationInfo().icon)
+                .setContentTitle(safeName)
+                .setContentText(subtitle)
+                .setCategory(NotificationCompat.CATEGORY_CALL)
+                .setPriority(NotificationCompat.PRIORITY_MAX)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setSilent(true)
+                .setTimeoutAfter(32_000L)
+                .setContentIntent(contentPi)
+                .setFullScreenIntent(fullScreenPi, true);
 
-                    try {
-                        Person callerPerson = new Person.Builder()
-                            .setName(safeName)
-                            .setImportant(true)
-                            .build();
-                        builder.setStyle(
-                            NotificationCompat.CallStyle.forIncomingCall(callerPerson, declinePi, answerPi)
-                                .setIsVideo("video".equals(safeType))
-                        );
-                    } catch (Throwable ignored) {
-                        builder.addAction(0, "Decline", declinePi);
-                        builder.addAction(0, "Answer", answerPi);
-                    }
-
-                    nm.notify(notifId, builder.build());
-                }
-            } catch (Throwable ignored) {
+            if (avatarBitmap != null && !avatarBitmap.isRecycled()) {
+                builder.setLargeIcon(avatarBitmap);
             }
+
+            try {
+                Person.Builder personBuilder = new Person.Builder()
+                    .setName(safeName)
+                    .setImportant(true);
+                if (avatarBitmap != null && !avatarBitmap.isRecycled()) {
+                    personBuilder.setIcon(IconCompat.createWithBitmap(avatarBitmap));
+                }
+                builder.setStyle(
+                    NotificationCompat.CallStyle.forIncomingCall(personBuilder.build(), declinePi, answerPi)
+                        .setIsVideo("video".equals(safeType))
+                );
+            } catch (Throwable ignored) {
+                builder.addAction(0, "Decline", declinePi);
+                builder.addAction(0, "Answer", answerPi);
+            }
+
+            nm.notify(notifId, builder.build());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static Intent buildFullScreenCallIntent(
+        Context appCtx,
+        String callId,
+        String callerId,
+        String safeName,
+        String safePhone,
+        String safeType
+    ) {
+        Intent fullScreenIntent = new Intent(appCtx, IncomingCallActivity.class);
+        fullScreenIntent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_NO_USER_ACTION
+        );
+        fullScreenIntent.putExtra(EXTRA_CALL_ID, callId);
+        fullScreenIntent.putExtra(EXTRA_CALLER_ID, callerId != null ? callerId : "");
+        fullScreenIntent.putExtra(EXTRA_CALLER_NAME, safeName);
+        fullScreenIntent.putExtra(EXTRA_CALLER_PHONE, safePhone);
+        fullScreenIntent.putExtra(EXTRA_CALL_TYPE, safeType);
+        return fullScreenIntent;
+    }
+
+    static void showIncomingCallNotification(
+        Context ctx,
+        String callId,
+        String callerId,
+        String callerName,
+        String callerPhone,
+        String callType,
+        boolean playSound,
+        boolean vibrate
+    ) {
+        showIncomingCallNotification(ctx, callId, callerId, callerName, callerPhone, callType, "", playSound, vibrate);
+    }
+
+    static void showIncomingCallNotification(
+        Context ctx,
+        String callId,
+        String callerId,
+        String callerName,
+        String callerPhone,
+        String callType,
+        String callerAvatarHint,
+        boolean playSound,
+        boolean vibrate
+    ) {
+        if (ctx == null || callId == null || callId.trim().isEmpty()) return;
+        Context appCtx = ctx.getApplicationContext();
+        ensureCallNotificationChannels(appCtx);
+
+        String safeName = (callerName != null && !callerName.trim().isEmpty())
+            ? callerName.trim()
+            : "SUR User";
+        String safeType = "video".equalsIgnoreCase(callType) ? "video" : "audio";
+        String safePhone = callerPhone != null ? callerPhone.trim() : "";
+
+        SurCallPrefs.setActiveIncomingCallId(appCtx, callId);
+        wakeScreenBrieflyForCall(appCtx);
+        startNativeRingtoneAndVibration(appCtx, playSound, vibrate);
+
+        Bitmap existingAvatar = getCachedCallerAvatar(callId, callerId);
+
+        // Try launching full-screen IncomingCallActivity immediately when screen is locked or permitted.
+        // If IncomingCallActivity resumes, it cancels any overlapping heads-up CallStyle banner so
+        // the incoming call design stays 100% consistent every single time.
+        Intent fullScreenIntent = buildFullScreenCallIntent(appCtx, callId, callerId, safeName, safePhone, safeType);
+
+        if (!isIncomingActivityResumedFor(callId)) {
+            postIncomingCallBanner(appCtx, callId, callerId, safeName, safePhone, safeType, existingAvatar);
         }
 
-        // Proactively pop IncomingCallActivity if screen is locked or background full-screen is permitted
         try {
             appCtx.startActivity(fullScreenIntent);
         } catch (Throwable ignored) {
-            // Android 10+ background activity restrictions fall back cleanly to FullScreenIntent + Heads-Up CallStyle banner
+            // Android 10+ background restrictions fall back cleanly to FullScreenIntent + CallStyle banner
         }
+
+        // Load real caller photo (respecting Profile Photo privacy) asynchronously without blocking ringing
+        resolveCallerAvatarAsync(appCtx, callId, callerId, callerAvatarHint, bmp -> {
+            if (bmp == null || bmp.isRecycled()) return;
+            if (!callId.equals(SurCallPrefs.getActiveIncomingCallId(appCtx))) return;
+            // Notify IncomingCallActivity if open
+            try {
+                Intent loaded = new Intent(ACTION_AVATAR_LOADED);
+                loaded.setPackage(appCtx.getPackageName());
+                loaded.putExtra(EXTRA_CALL_ID, callId);
+                appCtx.sendBroadcast(loaded);
+            } catch (Throwable ignored) {
+            }
+            // Update heads-up banner only if IncomingCallActivity is NOT covering the screen
+            if (!isIncomingActivityResumedFor(callId)) {
+                postIncomingCallBanner(appCtx, callId, callerId, safeName, safePhone, safeType, bmp);
+            }
+        });
+    }
+
+    static void resolveCallerAvatarAsync(
+        Context ctx,
+        String callId,
+        String callerId,
+        String avatarHint,
+        AvatarCallback callback
+    ) {
+        if (ctx == null || callback == null) return;
+        Bitmap cached = getCachedCallerAvatar(callId, callerId);
+        if (cached != null) {
+            callback.onAvatarReady(cached);
+            return;
+        }
+        final Context appCtx = ctx.getApplicationContext();
+        final String cleanCallId = callId != null ? callId.trim() : "";
+        final String cleanCallerId = callerId != null ? callerId.trim() : "";
+        final String cleanHint = avatarHint != null ? avatarHint.trim() : "";
+
+        AVATAR_EXEC.execute(() -> {
+            try {
+                Bitmap bmp = null;
+                if (!cleanHint.isEmpty()) {
+                    bmp = decodeAvatarString(cleanHint);
+                }
+                if (bmp == null && !cleanCallerId.isEmpty()) {
+                    bmp = fetchAllowedCallerAvatarFromFirestore(appCtx, cleanCallerId);
+                }
+                if (bmp != null && !bmp.isRecycled()) {
+                    cacheCallerAvatar(cleanCallId, cleanCallerId, bmp);
+                    callback.onAvatarReady(bmp);
+                }
+            } catch (Throwable ignored) {
+            }
+        });
+    }
+
+    private static Bitmap fetchAllowedCallerAvatarFromFirestore(Context ctx, String callerId) {
+        String myUid = SurCallPrefs.getUid(ctx);
+        String projectId = SurCallPrefs.getProjectId(ctx);
+        if (projectId.isEmpty() || callerId.isEmpty()) return null;
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String idToken = ensureValidFirebaseIdToken(ctx, attempt > 0);
+            if (idToken.isEmpty()) return null;
+            HttpURLConnection conn = null;
+            try {
+                String endpoint =
+                    "https://firestore.googleapis.com/v1/projects/"
+                        + projectId
+                        + "/databases/(default)/documents/users/"
+                        + Uri.encode(callerId);
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Authorization", "Bearer " + idToken);
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                int code = conn.getResponseCode();
+                if (code == 401 && attempt == 0) {
+                    continue;
+                }
+                if (code != 200) return null;
+
+                String resp = readStream(conn.getInputStream());
+                if (resp.isEmpty()) return null;
+                JSONObject doc = new JSONObject(resp);
+                JSONObject fields = doc.optJSONObject("fields");
+                if (fields == null) return null;
+
+                // Enforce caller's Profile Photo privacy setting
+                String vis = readJsonStr(fields, "profilePhotoVisibility");
+                if ("nobody".equalsIgnoreCase(vis)) {
+                    return null;
+                }
+                if ("contacts".equalsIgnoreCase(vis)) {
+                    if (myUid.isEmpty() || !arrayContainsStr(fields, "privacyContactIds", myUid)) {
+                        return null;
+                    }
+                }
+
+                String avatarVal = readJsonStr(fields, "avatar");
+                if (avatarVal.isEmpty()) return null;
+                return decodeAvatarString(avatarVal);
+            } catch (Throwable ignored) {
+                return null;
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private static Bitmap decodeAvatarString(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        String clean = raw.trim();
+        try {
+            Bitmap decoded = null;
+            if (clean.startsWith("data:image")) {
+                int commaIdx = clean.indexOf(',');
+                if (commaIdx > 0 && commaIdx + 1 < clean.length()) {
+                    byte[] data = Base64.decode(clean.substring(commaIdx + 1), Base64.DEFAULT);
+                    decoded = BitmapFactory.decodeByteArray(data, 0, data.length);
+                }
+            } else if (clean.startsWith("http://") || clean.startsWith("https://")) {
+                HttpURLConnection conn = null;
+                try {
+                    URL url = new URL(clean);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(6000);
+                    conn.setInstanceFollowRedirects(true);
+                    if (conn.getResponseCode() == 200) {
+                        try (InputStream is = conn.getInputStream()) {
+                            decoded = BitmapFactory.decodeStream(is);
+                        }
+                    }
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+            if (decoded == null) return null;
+            return centerCropSquare(decoded, 288);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static Bitmap centerCropSquare(Bitmap src, int targetSize) {
+        int w = src.getWidth();
+        int h = src.getHeight();
+        if (w <= 0 || h <= 0) return src;
+        int side = Math.min(w, h);
+        int x = (w - side) / 2;
+        int y = (h - side) / 2;
+        Bitmap cropped = (x == 0 && y == 0 && w == h)
+            ? src
+            : Bitmap.createBitmap(src, x, y, side, side);
+        if (cropped.getWidth() > targetSize) {
+            Bitmap scaled = Bitmap.createScaledBitmap(cropped, targetSize, targetSize, true);
+            if (cropped != src && cropped != scaled) {
+                cropped.recycle();
+            }
+            return scaled;
+        }
+        return cropped;
+    }
+
+    private static String readJsonStr(JSONObject fields, String key) {
+        JSONObject f = fields.optJSONObject(key);
+        return f != null ? f.optString("stringValue", "").trim() : "";
+    }
+
+    private static boolean arrayContainsStr(JSONObject fields, String key, String target) {
+        JSONObject f = fields.optJSONObject(key);
+        if (f == null) return false;
+        JSONObject arrVal = f.optJSONObject("arrayValue");
+        if (arrVal == null) return false;
+        JSONArray values = arrVal.optJSONArray("values");
+        if (values == null) return false;
+        for (int i = 0; i < values.length(); i++) {
+            JSONObject item = values.optJSONObject(i);
+            if (item != null && target.equals(item.optString("stringValue", ""))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static void dismissIncomingCall(Context ctx, String callId, boolean markHandled) {
@@ -348,19 +704,9 @@ final class SurCallNotificationHelper {
             SurCallPrefs.markCallHandled(appCtx, targetId);
         }
         SurCallPrefs.setActiveIncomingCallId(appCtx, "");
+        clearCachedAvatarForCall(targetId);
 
-        try {
-            NotificationManager nm =
-                (NotificationManager) appCtx.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm != null) {
-                if (targetId != null && !targetId.isEmpty()) {
-                    nm.cancel(notifIdForCall(targetId));
-                } else {
-                    nm.cancel(FALLBACK_CALL_NOTIF_ID);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
+        cancelIncomingBannerOnly(appCtx, targetId);
 
         try {
             Intent dismissIntent = new Intent(ACTION_DISMISS_INCOMING_UI);
@@ -388,12 +734,16 @@ final class SurCallNotificationHelper {
     }
 
     static String ensureValidFirebaseIdToken(Context ctx) {
+        return ensureValidFirebaseIdToken(ctx, false);
+    }
+
+    static String ensureValidFirebaseIdToken(Context ctx, boolean forceRefresh) {
         String idToken = SurCallPrefs.getIdToken(ctx);
         String refreshToken = SurCallPrefs.getRefreshToken(ctx);
         String apiKey = SurCallPrefs.getApiKey(ctx);
         long ageMs = System.currentTimeMillis() - SurCallPrefs.getTokenUpdatedAt(ctx);
 
-        boolean needsRefresh = idToken.isEmpty() || ageMs > 45L * 60_000L;
+        boolean needsRefresh = forceRefresh || idToken.isEmpty() || ageMs > 45L * 60_000L;
         if (!needsRefresh) return idToken;
         if (refreshToken.isEmpty() || apiKey.isEmpty()) return idToken;
 
@@ -427,48 +777,56 @@ final class SurCallNotificationHelper {
         } finally {
             if (conn != null) conn.disconnect();
         }
-        return idToken;
+        return forceRefresh ? "" : idToken;
     }
 
     private static void patchCallRejectedInFirestore(Context ctx, String callId) {
         String uid = SurCallPrefs.getUid(ctx);
         String projectId = SurCallPrefs.getProjectId(ctx);
-        String idToken = ensureValidFirebaseIdToken(ctx);
-        if (uid.isEmpty() || projectId.isEmpty() || idToken.isEmpty()) return;
+        if (uid.isEmpty() || projectId.isEmpty()) return;
 
-        HttpURLConnection conn = null;
-        try {
-            String endpoint =
-                "https://firestore.googleapis.com/v1/projects/"
-                    + projectId
-                    + "/databases/(default)/documents/calls/"
-                    + callId
-                    + "?updateMask.fieldPaths=status&updateMask.fieldPaths=endedBy&updateMask.fieldPaths=updatedAt";
-            URL url = new URL(endpoint);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
-            conn.setRequestProperty("Authorization", "Bearer " + idToken);
-            conn.setRequestProperty("Content-Type", "application/json");
-            conn.setConnectTimeout(8000);
-            conn.setReadTimeout(8000);
-            conn.setDoOutput(true);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            String idToken = ensureValidFirebaseIdToken(ctx, attempt > 0);
+            if (idToken.isEmpty()) return;
+            HttpURLConnection conn = null;
+            try {
+                String endpoint =
+                    "https://firestore.googleapis.com/v1/projects/"
+                        + projectId
+                        + "/databases/(default)/documents/calls/"
+                        + callId
+                        + "?updateMask.fieldPaths=status&updateMask.fieldPaths=endedBy&updateMask.fieldPaths=updatedAt";
+                URL url = new URL(endpoint);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("X-HTTP-Method-Override", "PATCH");
+                conn.setRequestProperty("Authorization", "Bearer " + idToken);
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(8000);
+                conn.setDoOutput(true);
 
-            long now = System.currentTimeMillis();
-            JSONObject fields = new JSONObject();
-            fields.put("status", new JSONObject().put("stringValue", "rejected"));
-            fields.put("endedBy", new JSONObject().put("stringValue", uid));
-            fields.put("updatedAt", new JSONObject().put("integerValue", String.valueOf(now)));
+                long now = System.currentTimeMillis();
+                JSONObject fields = new JSONObject();
+                fields.put("status", new JSONObject().put("stringValue", "rejected"));
+                fields.put("endedBy", new JSONObject().put("stringValue", uid));
+                fields.put("updatedAt", new JSONObject().put("integerValue", String.valueOf(now)));
 
-            JSONObject payload = new JSONObject().put("fields", fields);
-            byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
-            try (OutputStream os = conn.getOutputStream()) {
-                os.write(bytes);
+                JSONObject payload = new JSONObject().put("fields", fields);
+                byte[] bytes = payload.toString().getBytes(StandardCharsets.UTF_8);
+                try (OutputStream os = conn.getOutputStream()) {
+                    os.write(bytes);
+                }
+                int code = conn.getResponseCode();
+                if (code == 401 && attempt == 0) {
+                    continue;
+                }
+                return;
+            } catch (Throwable ignored) {
+                return;
+            } finally {
+                if (conn != null) conn.disconnect();
             }
-            conn.getResponseCode();
-        } catch (Throwable ignored) {
-        } finally {
-            if (conn != null) conn.disconnect();
         }
     }
 

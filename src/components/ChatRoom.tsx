@@ -19,6 +19,8 @@ import {
   CornerUpLeft,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileText,
   Flag,
   Forward,
@@ -506,6 +508,7 @@ export function ChatRoom({
   const [forwardingToId, setForwardingToId] = useState<string | null>(null);
   const [actionToast, setActionToast] = useState("");
   const [copiedPeerField, setCopiedPeerField] = useState<"phone" | "id" | null>(null);
+  const [showPeerPhone, setShowPeerPhone] = useState(false);
   const [selectedMsgIds, setSelectedMsgIds] = useState<string[]>([]);
   const [deletingSelected, setDeletingSelected] = useState(false);
   const suppressNextClickRef = useRef(false);
@@ -4031,6 +4034,7 @@ export function ChatRoom({
               type="button"
               onClick={() => {
                 setMenuOpen(false);
+                setShowPeerPhone(false);
                 setPeerProfileOpen(true);
               }}
               aria-label={t.chatRoom.contactInfoTitle}
@@ -7621,72 +7625,7 @@ export function ChatRoom({
 
           <div className="flex-1 overflow-y-auto sur-scroll pb-safe">
             <div className="max-w-lg mx-auto p-4 space-y-4">
-              {/* Peer Identity Card */}
-              <div className="bg-white rounded-3xl p-5 border border-slate-200/80 shadow-xs flex flex-col items-center text-center space-y-3">
-                {peerVisibleAvatar ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const dummyMsg: Message = {
-                        id: `avatar_${peer.id}`,
-                        conversationId: peer.id,
-                        senderId: peer.id,
-                        receiverId: currentUser.id,
-                        type: "image",
-                        text: peer.name,
-                        mediaUrl: peerVisibleAvatar,
-                        status: "seen",
-                        createdAt: peer.createdAt || Date.now(),
-                      };
-                      setLightboxMenuOpen(false);
-                      setLightboxMedia({
-                        msg: dummyMsg,
-                        src: peerVisibleAvatar,
-                        kind: "image",
-                      });
-                    }}
-                    aria-label={peer.name}
-                    className="w-28 h-28 rounded-full overflow-hidden shadow-md border-4 border-blue-50 bg-slate-100 active:scale-95 transition-transform"
-                  >
-                    <img
-                      src={peerVisibleAvatar}
-                      alt={peer.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  </button>
-                ) : (
-                  <div className="border-4 border-blue-50 rounded-full shadow-md">
-                    <Avatar name={peer.name} src="" size="xl" />
-                  </div>
-                )}
-
-                <div className="space-y-1 max-w-full">
-                  <h2 className="font-display font-bold text-xl text-slate-900 truncate">
-                    {peer.name}
-                  </h2>
-                  {statusText && (
-                    <p className="text-xs font-medium text-slate-500 inline-flex items-center justify-center gap-1.5">
-                      {peerOnlineVisible && (
-                        <span className="w-2 h-2 rounded-full bg-[#1FD142] shrink-0" />
-                      )}
-                      <span>{statusText}</span>
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Bio / Status Card */}
-              <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-1">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-[#167BE0]">
-                  {t.chatRoom.bioLabel}
-                </div>
-                <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
-                  {peer.status && peer.status.trim() ? peer.status : "Available on SUR"}
-                </p>
-              </div>
-
-              {/* Compact Phone & User ID Card */}
+              {/* Peer Identity Card: Avatar left, Name + Phone (hide/show + copy) + User ID (copy) right, Last seen bottom */}
               {(() => {
                 const rawPhone = typeof peer.phone === "string" ? peer.phone.trim() : "";
                 const phoneHidden = !rawPhone || !peerLastSeenVisible;
@@ -7740,80 +7679,165 @@ export function ChatRoom({
                 };
 
                 return (
-                  <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs divide-y divide-slate-100 overflow-hidden">
-                    <div className="px-4 py-2.5 flex items-center justify-between gap-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="w-8 h-8 rounded-full bg-blue-50 text-[#167BE0] flex items-center justify-center shrink-0">
-                          <Phone className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400 leading-tight">
-                            {t.phoneLabel}
-                          </div>
-                          <div
-                            className={`text-sm font-medium truncate ${
-                              phoneHidden
-                                ? "text-slate-400 italic"
-                                : "text-slate-900 tabular-nums ltr-isolate"
-                            }`}
-                            dir={phoneHidden ? undefined : "ltr"}
-                          >
-                            {phoneHidden ? t.chats.hiddenFolderName : maskedPhone}
-                          </div>
-                        </div>
-                      </div>
-                      {!phoneHidden && (
+                  <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-3">
+                    <div className="flex items-center gap-3.5 text-start">
+                      {/* Left: Profile Photo */}
+                      {peerVisibleAvatar ? (
                         <button
                           type="button"
-                          onClick={() => void handleCopyPeerField("phone", rawPhone)}
-                          aria-label={t.phoneLabel}
-                          className={`min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                            copiedPeerField === "phone"
-                              ? "bg-emerald-50 text-emerald-600"
-                              : "bg-slate-100 hover:bg-slate-200/80 text-slate-600"
-                          }`}
+                          onClick={() => {
+                            const dummyMsg: Message = {
+                              id: `avatar_${peer.id}`,
+                              conversationId: peer.id,
+                              senderId: peer.id,
+                              receiverId: currentUser.id,
+                              type: "image",
+                              text: peer.name,
+                              mediaUrl: peerVisibleAvatar,
+                              status: "seen",
+                              createdAt: peer.createdAt || Date.now(),
+                            };
+                            setLightboxMenuOpen(false);
+                            setLightboxMedia({
+                              msg: dummyMsg,
+                              src: peerVisibleAvatar,
+                              kind: "image",
+                            });
+                          }}
+                          aria-label={peer.name}
+                          className="w-20 h-20 rounded-full overflow-hidden shadow-md border-3 border-blue-50 bg-slate-100 active:scale-95 transition-transform shrink-0"
                         >
-                          {copiedPeerField === "phone" ? (
-                            <Check className="w-4 h-4" />
-                          ) : (
-                            <Copy className="w-4 h-4" />
-                          )}
+                          <img
+                            src={peerVisibleAvatar}
+                            alt={peer.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
                         </button>
-                      )}
-                    </div>
-
-                    <div className="px-4 py-2.5 flex items-center justify-between gap-2.5">
-                      <div className="min-w-0">
-                        <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400 leading-tight">
-                          {t.profilePage.userIdLabel}
+                      ) : (
+                        <div className="border-3 border-blue-50 rounded-full shadow-md shrink-0">
+                          <Avatar name={peer.name} src="" size="lg" />
                         </div>
-                        <div
-                          className="text-xs font-mono font-medium text-slate-800 truncate ltr-isolate mt-0.5"
-                          dir="ltr"
-                        >
-                          {peer.id}
+                      )}
+
+                      {/* Right: Name, Phone (show/hide + copy), User ID (copy) */}
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <h2 className="font-display font-bold text-lg text-slate-900 truncate leading-tight">
+                          {peer.name}
+                        </h2>
+
+                        {/* Phone Row */}
+                        <div className="flex items-center justify-between gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Phone className="w-3.5 h-3.5 text-[#167BE0] shrink-0" />
+                            <span
+                              className={`text-[13px] font-medium truncate ${
+                                phoneHidden
+                                  ? "text-slate-400 italic"
+                                  : "text-slate-800 tabular-nums ltr-isolate"
+                              }`}
+                              dir={phoneHidden ? undefined : "ltr"}
+                            >
+                              {phoneHidden
+                                ? t.chats.hiddenFolderName
+                                : showPeerPhone
+                                  ? rawPhone
+                                  : maskedPhone}
+                            </span>
+                          </div>
+                          {!phoneHidden && (
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setShowPeerPhone((prev) => !prev)}
+                                aria-label={showPeerPhone ? "Hide phone number" : "Show phone number"}
+                                className={`min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center transition-colors ${
+                                  showPeerPhone
+                                    ? "bg-blue-50 text-[#167BE0]"
+                                    : "bg-slate-100 hover:bg-slate-200/80 text-slate-600"
+                                }`}
+                              >
+                                {showPeerPhone ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyPeerField("phone", rawPhone)}
+                                aria-label={t.phoneLabel}
+                                className={`min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center transition-colors ${
+                                  copiedPeerField === "phone"
+                                    ? "bg-emerald-50 text-emerald-600"
+                                    : "bg-slate-100 hover:bg-slate-200/80 text-slate-600"
+                                }`}
+                              >
+                                {copiedPeerField === "phone" ? (
+                                  <Check className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* User ID Row */}
+                        <div className="flex items-center justify-between gap-1.5 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400 shrink-0">
+                              ID
+                            </span>
+                            <span
+                              className="text-[11.5px] font-mono font-medium text-slate-600 truncate ltr-isolate"
+                              dir="ltr"
+                            >
+                              {peer.id}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPeerField("id", peer.id)}
+                            aria-label={t.profilePage.userIdLabel}
+                            className={`min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                              copiedPeerField === "id"
+                                ? "bg-emerald-50 text-emerald-600"
+                                : "bg-slate-100 hover:bg-slate-200/80 text-slate-600"
+                            }`}
+                          >
+                            {copiedPeerField === "id" ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                          </button>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyPeerField("id", peer.id)}
-                        aria-label={t.profilePage.userIdLabel}
-                        className={`min-h-[34px] min-w-[34px] rounded-xl flex items-center justify-center shrink-0 transition-colors ${
-                          copiedPeerField === "id"
-                            ? "bg-emerald-50 text-emerald-600"
-                            : "bg-slate-100 hover:bg-slate-200/80 text-slate-600"
-                        }`}
-                      >
-                        {copiedPeerField === "id" ? (
-                          <Check className="w-4 h-4" />
-                        ) : (
-                          <Copy className="w-4 h-4" />
-                        )}
-                      </button>
                     </div>
+
+                    {/* Bottom: Last Seen */}
+                    {statusText && (
+                      <div className="pt-2.5 border-t border-slate-100 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-500">
+                        {peerOnlineVisible && (
+                          <span className="w-2 h-2 rounded-full bg-[#1FD142] shrink-0" />
+                        )}
+                        <span>{statusText}</span>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
+
+              {/* Bio / Status Card */}
+              <div className="bg-white rounded-3xl p-4 border border-slate-200/80 shadow-xs space-y-1">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[#167BE0]">
+                  {t.chatRoom.bioLabel}
+                </div>
+                <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap break-words">
+                  {peer.status && peer.status.trim() ? peer.status : "Available on SUR"}
+                </p>
+              </div>
 
               {/* Shared Media Card */}
               <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">

@@ -503,7 +503,7 @@ export default function App() {
     triggerVibration(prefs?.vibrationEnabled !== false, 60);
     playMessageSound(
       prefs?.soundEnabled !== false,
-      prefs?.messageTone ?? "sur_note"
+      prefs?.messageTone || "sur_note"
     );
   }, []);
 
@@ -1077,7 +1077,7 @@ export default function App() {
                 iconUrl: senderAvatar || SUR_ICON_SRC,
                 soundEnabled: prefs?.soundEnabled !== false,
                 vibrationEnabled: prefs?.vibrationEnabled !== false,
-                messageTone: prefs?.messageTone ?? "sur_note",
+                messageTone: prefs?.messageTone || "sur_note",
                 onSelectPeer: (targetPeerId) => {
                   setProfileOpen(false);
                   setPlusMenuOpen(false);
@@ -1456,7 +1456,7 @@ export default function App() {
             .join(","),
           msgSoundEnabled: prefs?.soundEnabled !== false,
           msgVibrationEnabled: prefs?.vibrationEnabled !== false,
-          messageTone: prefs?.messageTone ?? "sur_note",
+          messageTone: prefs?.messageTone || "sur_note",
           mutedIdsCsv: (prefs?.mutedConversationIds || []).join(","),
         });
       } catch {
@@ -2563,7 +2563,7 @@ export default function App() {
               !isQuietHoursActive(session.user.preferences) &&
               !(callState.peer.id && hiddenSet.has(callState.peer.id))
             }
-            callRingtone={session.user.preferences?.callRingtone ?? "sur_chime"}
+            callRingtone={session.user.preferences?.callRingtone || "sur_chime"}
             vibrationEnabled={
               (session.user.preferences?.callVibrationEnabled ??
                 session.user.preferences?.vibrationEnabled ??

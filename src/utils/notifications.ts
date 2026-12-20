@@ -28,6 +28,7 @@ interface SurBackNotificationsPlugin {
     callerId: string;
     callerName: string;
     callerPhone?: string;
+    callerAvatar?: string;
     callType: "audio" | "video";
     sound: boolean;
     vibrate: boolean;
@@ -250,6 +251,7 @@ export function showIncomingCallOverlayNotification(params: {
         callerId: params.callerId,
         callerName: params.callerName || "SUR User",
         callerPhone: params.callerPhone || "",
+        callerAvatar: params.iconUrl || "",
         callType: params.callType,
         sound: params.soundEnabled,
         vibrate: params.vibrationEnabled,

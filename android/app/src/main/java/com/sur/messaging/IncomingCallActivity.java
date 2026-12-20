@@ -5,7 +5,9 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -13,8 +15,11 @@ import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.View;
+import android.view.ViewOutlineProvider;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
@@ -27,7 +32,10 @@ public class IncomingCallActivity extends AppCompatActivity {
     private String callerPhone = "";
     private String callType = "audio";
 
+    private ImageView avatarImageView;
+    private TextView initialTextView;
     private BroadcastReceiver dismissReceiver;
+    private BroadcastReceiver avatarReceiver;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,8 +54,11 @@ public class IncomingCallActivity extends AppCompatActivity {
         getWindow().setNavigationBarColor(Color.parseColor("#1166C2"));
 
         extractExtras(getIntent());
+        SurCallNotificationHelper.setIncomingActivityResumed(callId, true);
+        SurCallNotificationHelper.cancelIncomingBannerOnly(this, callId);
         buildUi();
-        registerDismissReceiver();
+        loadCallerAvatar();
+        registerReceivers();
     }
 
     @Override
@@ -55,7 +66,41 @@ public class IncomingCallActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         extractExtras(intent);
+        SurCallNotificationHelper.setIncomingActivityResumed(callId, true);
+        SurCallNotificationHelper.cancelIncomingBannerOnly(this, callId);
         buildUi();
+        loadCallerAvatar();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        SurCallNotificationHelper.setIncomingActivityResumed(callId, true);
+        // Remove any overlapping system CallStyle heads-up banner so the call design stays 100% consistent
+        SurCallNotificationHelper.cancelIncomingBannerOnly(this, callId);
+        applyCachedAvatarIfAvailable();
+    }
+
+    @Override
+    protected void onPause() {
+        SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
+        // If user leaves this screen without answering/declining while still ringing, keep the silent CallStyle banner available
+        if (!isFinishing()
+            && !callId.isEmpty()
+            && callId.equals(SurCallPrefs.getActiveIncomingCallId(this))
+            && !SurCallPrefs.isCallHandled(this, callId)) {
+            Bitmap bmp = SurCallNotificationHelper.getCachedCallerAvatar(callId, callerId);
+            SurCallNotificationHelper.postIncomingCallBanner(
+                this,
+                callId,
+                callerId,
+                callerName,
+                callerPhone,
+                callType,
+                bmp
+            );
+        }
+        super.onPause();
     }
 
     private void extractExtras(Intent intent) {
@@ -149,22 +194,42 @@ public class IncomingCallActivity extends AppCompatActivity {
         innerLp.gravity = Gravity.CENTER;
         outerRing.addView(innerCircle, innerLp);
 
-        TextView initialTv = new TextView(this);
+        initialTextView = new TextView(this);
         String initial = callerName.isEmpty()
             ? "S"
             : String.valueOf(callerName.charAt(0)).toUpperCase();
-        initialTv.setText(initial);
-        initialTv.setTextColor(Color.WHITE);
-        initialTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48);
-        initialTv.setTypeface(Typeface.DEFAULT_BOLD);
-        initialTv.setGravity(Gravity.CENTER);
+        initialTextView.setText(initial);
+        initialTextView.setTextColor(Color.WHITE);
+        initialTextView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 48);
+        initialTextView.setTypeface(Typeface.DEFAULT_BOLD);
+        initialTextView.setGravity(Gravity.CENTER);
         innerCircle.addView(
-            initialTv,
+            initialTextView,
             new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         );
+
+        avatarImageView = new ImageView(this);
+        avatarImageView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatarImageView.setVisibility(View.GONE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            avatarImageView.setOutlineProvider(new ViewOutlineProvider() {
+                @Override
+                public void getOutline(View view, Outline outline) {
+                    outline.setOval(0, 0, view.getWidth(), view.getHeight());
+                }
+            });
+            avatarImageView.setClipToOutline(true);
+        }
+        int inset = dp(4);
+        FrameLayout.LayoutParams avatarLp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        );
+        avatarLp.setMargins(inset, inset, inset, inset);
+        innerCircle.addView(avatarImageView, avatarLp);
 
         TextView nameTv = new TextView(this);
         nameTv.setText(callerName);
@@ -224,6 +289,36 @@ public class IncomingCallActivity extends AppCompatActivity {
         ));
 
         setContentView(root);
+        applyCachedAvatarIfAvailable();
+    }
+
+    private void applyCachedAvatarIfAvailable() {
+        Bitmap bmp = SurCallNotificationHelper.getCachedCallerAvatar(callId, callerId);
+        if (bmp != null && !bmp.isRecycled() && avatarImageView != null && initialTextView != null) {
+            avatarImageView.setImageBitmap(bmp);
+            avatarImageView.setVisibility(View.VISIBLE);
+            initialTextView.setVisibility(View.GONE);
+        }
+    }
+
+    private void loadCallerAvatar() {
+        Bitmap cached = SurCallNotificationHelper.getCachedCallerAvatar(callId, callerId);
+        if (cached != null) {
+            applyCachedAvatarIfAvailable();
+            return;
+        }
+        if (callerId.isEmpty()) return;
+        SurCallNotificationHelper.resolveCallerAvatarAsync(this, callId, callerId, "", bmp -> {
+            if (bmp == null || bmp.isRecycled()) return;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (avatarImageView != null && initialTextView != null) {
+                    avatarImageView.setImageBitmap(bmp);
+                    avatarImageView.setVisibility(View.VISIBLE);
+                    initialTextView.setVisibility(View.GONE);
+                }
+            });
+        });
     }
 
     private LinearLayout buildActionColumn(
@@ -266,6 +361,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     }
 
     private void onAnswerTapped() {
+        SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
 
         Intent launch = new Intent(this, MainActivity.class);
@@ -315,12 +411,13 @@ public class IncomingCallActivity extends AppCompatActivity {
     }
 
     private void onDeclineTapped() {
+        SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         SurCallNotificationHelper.declineCallEverywhere(this, callId);
         finish();
     }
 
-    private void registerDismissReceiver() {
-        unregisterDismissReceiver();
+    private void registerReceivers() {
+        unregisterReceivers();
         dismissReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -331,11 +428,24 @@ public class IncomingCallActivity extends AppCompatActivity {
                 }
             }
         };
-        IntentFilter filter = new IntentFilter(SurCallNotificationHelper.ACTION_DISMISS_INCOMING_UI);
-        ContextCompat.registerReceiver(this, dismissReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED);
+        IntentFilter dismissFilter = new IntentFilter(SurCallNotificationHelper.ACTION_DISMISS_INCOMING_UI);
+        ContextCompat.registerReceiver(this, dismissReceiver, dismissFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
+
+        avatarReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null) return;
+                String targetCallId = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_ID);
+                if (targetCallId == null || targetCallId.isEmpty() || targetCallId.equals(callId)) {
+                    applyCachedAvatarIfAvailable();
+                }
+            }
+        };
+        IntentFilter avatarFilter = new IntentFilter(SurCallNotificationHelper.ACTION_AVATAR_LOADED);
+        ContextCompat.registerReceiver(this, avatarReceiver, avatarFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
-    private void unregisterDismissReceiver() {
+    private void unregisterReceivers() {
         if (dismissReceiver != null) {
             try {
                 unregisterReceiver(dismissReceiver);
@@ -343,11 +453,19 @@ public class IncomingCallActivity extends AppCompatActivity {
             }
             dismissReceiver = null;
         }
+        if (avatarReceiver != null) {
+            try {
+                unregisterReceiver(avatarReceiver);
+            } catch (Throwable ignored) {
+            }
+            avatarReceiver = null;
+        }
     }
 
     @Override
     protected void onDestroy() {
-        unregisterDismissReceiver();
+        SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
+        unregisterReceivers();
         super.onDestroy();
     }
 }

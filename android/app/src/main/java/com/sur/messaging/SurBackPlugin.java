@@ -787,6 +787,7 @@ public class SurBackPlugin extends Plugin {
         String callerName = call.getString("callerName", "SUR User");
         String callerPhone = call.getString("callerPhone", "");
         String callType = call.getString("callType", "audio");
+        String callerAvatar = call.getString("callerAvatar", "");
         boolean sound = Boolean.TRUE.equals(call.getBoolean("sound", true));
         boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", true));
 
@@ -797,6 +798,7 @@ public class SurBackPlugin extends Plugin {
             callerName,
             callerPhone,
             callType,
+            callerAvatar,
             sound,
             vibrate
         );
@@ -891,7 +893,9 @@ public class SurBackPlugin extends Plugin {
         if (appForeground && !foreground) {
             Context ctx = getContext();
             if (ctx != null) {
-                SurCallPrefs.setLastMsgCheckedAt(ctx, System.currentTimeMillis());
+                long now = System.currentTimeMillis();
+                SurCallPrefs.setLastMsgCheckedAt(ctx, Math.max(0L, now - 3_000L));
+                SurCallWatchService.ensureRunning(ctx);
             }
         }
         appForeground = foreground;

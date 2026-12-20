@@ -170,6 +170,115 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   deletedContactIds: [],
 };
 
+const ALLOWED_MESSAGE_TONES = new Set([
+  "sur_note",
+  "crystal_drop",
+  "feather_chime",
+  "crisp_snap",
+  "custom",
+]);
+const ALLOWED_CALL_RINGTONES = new Set([
+  "sur_chime",
+  "soft_marimba",
+  "crystal_bell",
+  "classic_ring",
+  "gentle_pulse",
+  "custom",
+]);
+const ALLOWED_CHAT_FONT_SIZES = new Set(["small", "medium", "large"]);
+const ALLOWED_AUTO_DOWNLOAD = new Set(["always", "wifi", "never"]);
+
+function ensureStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
+}
+
+export function normalizePreferences(
+  raw?: Partial<UserPreferences> | Record<string, unknown> | null
+): UserPreferences {
+  const src = (raw && typeof raw === "object" ? raw : {}) as Partial<UserPreferences>;
+  const rawAutoTimers =
+    src.autoDeleteTimers && typeof src.autoDeleteTimers === "object" && !Array.isArray(src.autoDeleteTimers)
+      ? src.autoDeleteTimers
+      : {};
+  return {
+    ...DEFAULT_PREFERENCES,
+    ...src,
+    soundEnabled: typeof src.soundEnabled === "boolean" ? src.soundEnabled : DEFAULT_PREFERENCES.soundEnabled,
+    vibrationEnabled:
+      typeof src.vibrationEnabled === "boolean" ? src.vibrationEnabled : DEFAULT_PREFERENCES.vibrationEnabled,
+    callSoundEnabled:
+      typeof src.callSoundEnabled === "boolean" ? src.callSoundEnabled : DEFAULT_PREFERENCES.callSoundEnabled,
+    callVibrationEnabled:
+      typeof src.callVibrationEnabled === "boolean" ? src.callVibrationEnabled : undefined,
+    callRingtone:
+      typeof src.callRingtone === "string" && ALLOWED_CALL_RINGTONES.has(src.callRingtone)
+        ? src.callRingtone
+        : DEFAULT_PREFERENCES.callRingtone,
+    messageTone:
+      typeof src.messageTone === "string" && ALLOWED_MESSAGE_TONES.has(src.messageTone)
+        ? src.messageTone
+        : DEFAULT_PREFERENCES.messageTone,
+    quietHoursEnabled:
+      typeof src.quietHoursEnabled === "boolean" ? src.quietHoursEnabled : DEFAULT_PREFERENCES.quietHoursEnabled,
+    quietHoursStart:
+      typeof src.quietHoursStart === "string" && src.quietHoursStart.trim()
+        ? src.quietHoursStart
+        : DEFAULT_PREFERENCES.quietHoursStart,
+    quietHoursEnd:
+      typeof src.quietHoursEnd === "string" && src.quietHoursEnd.trim()
+        ? src.quietHoursEnd
+        : DEFAULT_PREFERENCES.quietHoursEnd,
+    chatBackground:
+      typeof src.chatBackground === "string" && src.chatBackground.trim()
+        ? src.chatBackground
+        : DEFAULT_PREFERENCES.chatBackground,
+    chatFontSize:
+      typeof src.chatFontSize === "string" && ALLOWED_CHAT_FONT_SIZES.has(src.chatFontSize)
+        ? src.chatFontSize
+        : DEFAULT_PREFERENCES.chatFontSize,
+    weakNetworkMode:
+      typeof src.weakNetworkMode === "boolean" ? src.weakNetworkMode : DEFAULT_PREFERENCES.weakNetworkMode,
+    autoDownloadMedia:
+      typeof src.autoDownloadMedia === "string" && ALLOWED_AUTO_DOWNLOAD.has(src.autoDownloadMedia)
+        ? src.autoDownloadMedia
+        : DEFAULT_PREFERENCES.autoDownloadMedia,
+    autoClearCache:
+      typeof src.autoClearCache === "boolean" ? src.autoClearCache : DEFAULT_PREFERENCES.autoClearCache,
+    lastSeenVisibility: normalizePrivacyAudience(src.lastSeenVisibility),
+    profilePhotoVisibility: normalizePrivacyAudience(src.profilePhotoVisibility),
+    whoCanCallMe: normalizePrivacyAudience(src.whoCanCallMe),
+    readReceiptsEnabled:
+      typeof src.readReceiptsEnabled === "boolean"
+        ? src.readReceiptsEnabled
+        : DEFAULT_PREFERENCES.readReceiptsEnabled,
+    appLockEnabled:
+      typeof src.appLockEnabled === "boolean" ? src.appLockEnabled : DEFAULT_PREFERENCES.appLockEnabled,
+    hiddenLockEnabled:
+      typeof src.hiddenLockEnabled === "boolean" ? src.hiddenLockEnabled : DEFAULT_PREFERENCES.hiddenLockEnabled,
+    twoStepEnabled:
+      typeof src.twoStepEnabled === "boolean" ? src.twoStepEnabled : DEFAULT_PREFERENCES.twoStepEnabled,
+    translationVoiceGender:
+      src.translationVoiceGender === "male" || src.translationVoiceGender === "female"
+        ? src.translationVoiceGender
+        : DEFAULT_PREFERENCES.translationVoiceGender,
+    autoTranslateIncoming:
+      typeof src.autoTranslateIncoming === "boolean"
+        ? src.autoTranslateIncoming
+        : DEFAULT_PREFERENCES.autoTranslateIncoming,
+    activeSessions: Array.isArray(src.activeSessions)
+      ? src.activeSessions.filter((s) => s && typeof s === "object" && typeof s.id === "string")
+      : [],
+    revokedSessionIds: ensureStringArray(src.revokedSessionIds),
+    mutedConversationIds: ensureStringArray(src.mutedConversationIds),
+    privacyConversationIds: ensureStringArray(src.privacyConversationIds),
+    pinnedConversationIds: ensureStringArray(src.pinnedConversationIds),
+    hiddenConversationIds: ensureStringArray(src.hiddenConversationIds),
+    deletedContactIds: ensureStringArray(src.deletedContactIds),
+    autoDeleteTimers: { ...rawAutoTimers },
+  };
+}
+
 function inferCountryCode(e164: string): string {
   const sorted = [...COUNTRY_CODES].sort(
     (a, b) => b.dialCode.length - a.dialCode.length
@@ -661,7 +770,9 @@ function sanitizeAuthUser(
   };
 }
 
-async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
+async function fetchUserProfileResult(
+  uid: string
+): Promise<{ user: User | null; notFoundConfirmed: boolean }> {
   const userPath = `users/${uid}`;
   const [userRes, settingsRes] = await Promise.allSettled([
     getDoc(doc(firebaseDb, "users", uid)),
@@ -672,38 +783,46 @@ async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
     if (isNetworkFailure(userRes.reason) || isTransientNetworkError(userRes.reason)) {
       const cached = getCachedUser();
       if (cached && cached.id === uid) {
-        return sanitizeAuthUser(
-          uid,
-          cached,
-          { ...DEFAULT_PREFERENCES, ...(cached.preferences || {}) },
-          cached
-        );
+        return {
+          user: sanitizeAuthUser(uid, cached, normalizePreferences(cached.preferences), cached),
+          notFoundConfirmed: false,
+        };
       }
       const saved = loadDeviceAccounts().find((a) => a.id === uid);
       if (saved) {
-        return sanitizeAuthUser(uid, saved, { ...DEFAULT_PREFERENCES }, null);
+        return {
+          user: sanitizeAuthUser(uid, saved, normalizePreferences(null), null),
+          notFoundConfirmed: false,
+        };
       }
-      return null;
+      return { user: null, notFoundConfirmed: false };
     }
     handleFirestoreError(userRes.reason, OperationType.GET, userPath);
   }
 
   const userSnap = userRes.status === "fulfilled" ? userRes.value : null;
-  if (!userSnap || !userSnap.exists()) return null;
+  if (!userSnap || !userSnap.exists()) {
+    return { user: null, notFoundConfirmed: Boolean(userSnap && !userSnap.exists()) };
+  }
 
   const base = userSnap.data() as Partial<User>;
-  let prefs: UserPreferences = { ...DEFAULT_PREFERENCES };
+  let prefs: UserPreferences = normalizePreferences(null);
   if (settingsRes.status === "fulfilled" && settingsRes.value.exists()) {
     const settingsData = settingsRes.value.data() as {
       preferences?: Partial<UserPreferences>;
     };
-    prefs = {
-      ...DEFAULT_PREFERENCES,
-      ...(settingsData.preferences || {}),
-    };
+    prefs = normalizePreferences(settingsData?.preferences);
   }
 
-  return sanitizeAuthUser(uid, base, prefs, getCachedUser());
+  return {
+    user: sanitizeAuthUser(uid, base, prefs, getCachedUser()),
+    notFoundConfirmed: false,
+  };
+}
+
+async function fetchUserProfileWithSettings(uid: string): Promise<User | null> {
+  const res = await fetchUserProfileResult(uid);
+  return res.user;
 }
 
 async function findExistingProfileByPhone(
@@ -816,10 +935,7 @@ class SurAuthService implements AuthProvider {
     if (pendingUid && pendingUid === cachedUser.id.trim()) {
       return null;
     }
-    const mergedPrefs: UserPreferences = {
-      ...DEFAULT_PREFERENCES,
-      ...(cachedUser.preferences || {}),
-    };
+    const mergedPrefs = normalizePreferences(cachedUser.preferences);
     return {
       user: sanitizeAuthUser(cachedUser.id.trim(), cachedUser, mergedPrefs, cachedUser),
       token: savedToken,
@@ -846,7 +962,8 @@ class SurAuthService implements AuthProvider {
           }
           return null;
         }
-        let profile = await fetchUserProfileWithSettings(firebaseUser.uid);
+        const profileResult = await fetchUserProfileResult(firebaseUser.uid);
+        let profile = profileResult.user;
 
         // If Firebase Auth is still signed in after an app update/cache reset and Firestore profile wasn't returned yet,
         // recover from cached user / device account / phone lookup rather than silently logging out or creating a duplicate user.
@@ -892,34 +1009,37 @@ class SurAuthService implements AuthProvider {
               : null);
 
           if (fallbackBase) {
-            const mergedFallbackPrefs: UserPreferences = {
-              ...DEFAULT_PREFERENCES,
-              ...(cached?.id === firebaseUser.uid ? cached.preferences || {} : {}),
-            };
+            const mergedFallbackPrefs = normalizePreferences(
+              cached?.id === firebaseUser.uid ? cached.preferences : null
+            );
             profile = sanitizeAuthUser(
               firebaseUser.uid,
               fallbackBase,
               mergedFallbackPrefs,
               cached
             );
-            const sanitizedSeed = buildSanitizedProfileDoc(
-              firebaseUser.uid,
-              profile,
-              {
-                name: profile.name,
-                phone: profile.phone,
-                countryCode: profile.countryCode,
-                avatar: profile.avatar,
-                status: profile.status,
-                preferredLanguage: profile.preferredLanguage,
-                online: true,
-                lastSeenAt: Date.now(),
-              },
-              profile.createdAt || Date.now()
-            );
-            setDoc(doc(firebaseDb, "users", firebaseUser.uid), sanitizedSeed).catch(
-              () => {}
-            );
+            // Only seed the Firestore document when Firestore confirmed it does not exist yet
+            // (never overwrite an existing user profile on a transient offline/network blip).
+            if (profileResult.notFoundConfirmed) {
+              const sanitizedSeed = buildSanitizedProfileDoc(
+                firebaseUser.uid,
+                profile,
+                {
+                  name: profile.name,
+                  phone: profile.phone,
+                  countryCode: profile.countryCode,
+                  avatar: profile.avatar,
+                  status: profile.status,
+                  preferredLanguage: profile.preferredLanguage,
+                  online: true,
+                  lastSeenAt: Date.now(),
+                },
+                profile.createdAt || Date.now()
+              );
+              setDoc(doc(firebaseDb, "users", firebaseUser.uid), sanitizedSeed, {
+                merge: true,
+              }).catch(() => {});
+            }
           }
         }
 
@@ -1003,9 +1123,17 @@ class SurAuthService implements AuthProvider {
         }
       }
     } catch {
+      const fbUser = firebaseAuth.currentUser;
       const cached = getCachedUser();
-      if (cached && savedToken && firebaseAuth.currentUser?.uid === cached.id) {
-        return { user: cached, token: savedToken, isNew: false };
+      if (fbUser && cached && cached.id === fbUser.uid) {
+        const fallbackToken = savedToken || (await fbUser.getIdToken().catch(() => fbUser.uid));
+        const normalizedUser = sanitizeAuthUser(
+          fbUser.uid,
+          cached,
+          normalizePreferences(cached.preferences),
+          cached
+        );
+        return { user: normalizedUser, token: fallbackToken, isNew: false };
       }
     }
 
@@ -2222,11 +2350,10 @@ class SurAuthService implements AuthProvider {
     if (!uid) throw new Error("Authentication required.");
 
     const current = await fetchUserProfileWithSettings(uid);
-    const mergedPrefs: UserPreferences = {
-      ...DEFAULT_PREFERENCES,
+    const mergedPrefs: UserPreferences = normalizePreferences({
       ...(current?.preferences || {}),
       ...updates,
-    };
+    });
 
     try {
       await writePrivateSettingsSafe(uid, mergedPrefs, Date.now(), {
@@ -2346,10 +2473,7 @@ class SurAuthService implements AuthProvider {
           preferences?: Partial<UserPreferences>;
         };
         existingPin = data.twoStepPin || "";
-        currentPrefs = {
-          ...DEFAULT_PREFERENCES,
-          ...(data.preferences || {}),
-        };
+        currentPrefs = normalizePreferences(data.preferences);
       }
     } catch (err) {
       handleFirestoreError(
@@ -2521,10 +2645,7 @@ class SurAuthService implements AuthProvider {
       (snap) => {
         if (revokedTriggered || !snap.exists()) return;
         const data = snap.data() as { preferences?: Partial<UserPreferences> };
-        const mergedPrefs: UserPreferences = {
-          ...DEFAULT_PREFERENCES,
-          ...(data?.preferences || {}),
-        };
+        const mergedPrefs: UserPreferences = normalizePreferences(data?.preferences);
         const invalidReason = getSessionInvalidationReason(mergedPrefs);
         if (invalidReason) {
           // Never falsely kick out a freshly logged-in user from stale local cache;

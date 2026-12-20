@@ -88,6 +88,7 @@ export function PlusActionSheet({
 
   // New Group state
   const [groupName, setGroupName] = useState("");
+  const [hasLiveGroupName, setHasLiveGroupName] = useState(false);
   const [groupPhoto, setGroupPhoto] = useState("");
   const [memberSearchQuery, setMemberSearchQuery] = useState("");
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
@@ -118,6 +119,64 @@ export function PlusActionSheet({
   const holdStartPosRef = useRef<{ id: string; x: number; y: number; startedAt: number } | null>(null);
   const suppressClickUserRef = useRef<string | null>(null);
   const creatingGroupRef = useRef(false);
+  const composingTextRef = useRef("");
+
+  const syncLiveGroupName = useCallback((composingHint?: string) => {
+    const domVal = groupNameInputRef.current?.value ?? "";
+    const effective = domVal || (composingHint ?? composingTextRef.current) || "";
+    const hasText = effective.trim().length > 0;
+    setHasLiveGroupName((prev) => (prev === hasText ? prev : hasText));
+    if (domVal) {
+      setGroupName((prev) => (prev === domVal ? prev : domVal));
+    } else if (!composingHint && !composingTextRef.current) {
+      setGroupName((prev) => (prev === "" ? prev : ""));
+    }
+  }, []);
+
+  // Keep Create button responsive during Bengali/Arabic/Hindi/CJK IME composition
+  // even when the user hasn't tapped space or committed the word yet.
+  useEffect(() => {
+    if (!open || subView !== "new_group") {
+      composingTextRef.current = "";
+      return;
+    }
+    const el = groupNameInputRef.current;
+    const handleNativeSync = () => syncLiveGroupName();
+    const handleCompUpdate = (ev: Event) => {
+      const compEv = ev as CompositionEvent;
+      composingTextRef.current = compEv.data || "";
+      syncLiveGroupName(compEv.data || "");
+    };
+    const handleCompEnd = () => {
+      composingTextRef.current = "";
+      syncLiveGroupName("");
+    };
+    if (el) {
+      el.addEventListener("input", handleNativeSync);
+      el.addEventListener("keyup", handleNativeSync);
+      el.addEventListener("change", handleNativeSync);
+      el.addEventListener("paste", handleNativeSync);
+      el.addEventListener("compositionstart", handleCompUpdate);
+      el.addEventListener("compositionupdate", handleCompUpdate);
+      el.addEventListener("compositionend", handleCompEnd);
+    }
+    syncLiveGroupName();
+    const pollId = window.setInterval(() => {
+      syncLiveGroupName();
+    }, 120);
+    return () => {
+      window.clearInterval(pollId);
+      if (el) {
+        el.removeEventListener("input", handleNativeSync);
+        el.removeEventListener("keyup", handleNativeSync);
+        el.removeEventListener("change", handleNativeSync);
+        el.removeEventListener("paste", handleNativeSync);
+        el.removeEventListener("compositionstart", handleCompUpdate);
+        el.removeEventListener("compositionupdate", handleCompUpdate);
+        el.removeEventListener("compositionend", handleCompEnd);
+      }
+    };
+  }, [open, subView, syncLiveGroupName]);
 
   const stopCamera = useCallback(() => {
     if (scanIntervalRef.current) {
@@ -550,6 +609,8 @@ export function PlusActionSheet({
     setSearched(false);
     setScannedFriend(null);
     setGroupName("");
+    setHasLiveGroupName(false);
+    composingTextRef.current = "";
     if (groupNameInputRef.current) {
       groupNameInputRef.current.value = "";
     }
@@ -699,7 +760,8 @@ export function PlusActionSheet({
   };
 
   const submitCreateGroup = async () => {
-    const rawName = groupNameInputRef.current?.value ?? groupName;
+    const rawName =
+      groupNameInputRef.current?.value || composingTextRef.current || groupName;
     const cleanName = rawName.trim();
     if (!cleanName || creatingGroupRef.current) return;
     creatingGroupRef.current = true;
@@ -1163,11 +1225,22 @@ export function PlusActionSheet({
                   <input
                     ref={groupNameInputRef}
                     type="text"
-                    defaultValue={groupName}
-                    onChange={(e) => setGroupName(e.currentTarget.value)}
-                    onInput={(e) => setGroupName(e.currentTarget.value)}
-                    onCompositionUpdate={(e) => setGroupName(e.currentTarget.value)}
-                    onCompositionEnd={(e) => setGroupName(e.currentTarget.value)}
+                    defaultValue=""
+                    onChange={() => syncLiveGroupName()}
+                    onInput={() => syncLiveGroupName()}
+                    onKeyUp={() => syncLiveGroupName()}
+                    onCompositionStart={(e) => {
+                      composingTextRef.current = e.data || "";
+                      syncLiveGroupName(e.data || "");
+                    }}
+                    onCompositionUpdate={(e) => {
+                      composingTextRef.current = e.data || "";
+                      syncLiveGroupName(e.data || "");
+                    }}
+                    onCompositionEnd={(e) => {
+                      composingTextRef.current = "";
+                      syncLiveGroupName(e.currentTarget.value);
+                    }}
                     placeholder={t.plusMenu.groupNamePlaceholder}
                     maxLength={60}
                     autoFocus
@@ -1263,7 +1336,7 @@ export function PlusActionSheet({
               )}
               <button
                 type="button"
-                disabled={creatingGroup || !groupName.trim()}
+                disabled={creatingGroup || (!hasLiveGroupName && !groupName.trim())}
                 onClick={() => void submitCreateGroup()}
                 className="w-full min-h-[42px] rounded-xl bg-[#167BE0] hover:bg-[#1268C4] disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold transition-colors"
               >
