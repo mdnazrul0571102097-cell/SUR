@@ -873,3 +873,52 @@ export function startCallRingback(
     }
   });
 }
+
+/**
+ * Plays a short, unmistakable two-beep descending tone on the caller's phone
+ * when the callee declines/rejects an incoming call or is busy.
+ */
+export function playCallDeclinedTone(soundEnabled = true): void {
+  if (!soundEnabled) return;
+  try {
+    playSynthSteps([
+      { freq: 480, startSec: 0, durationSec: 0.18, type: "sine", gain: 0.16 },
+      { freq: 360, startSec: 0.28, durationSec: 0.26, type: "sine", gain: 0.16 },
+    ]);
+  } catch {
+    // Ignore audio errors on restricted devices
+  }
+}
+
+/**
+ * Plays a classic 3-pip busy signal on the caller's device when the callee
+ * is already on another active call.
+ */
+export function playCallBusyTone(soundEnabled = true): void {
+  if (!soundEnabled) return;
+  try {
+    playSynthSteps([
+      { freq: 480, startSec: 0.0, durationSec: 0.2, type: "sine", gain: 0.16 },
+      { freq: 480, startSec: 0.34, durationSec: 0.2, type: "sine", gain: 0.16 },
+      { freq: 480, startSec: 0.68, durationSec: 0.22, type: "sine", gain: 0.16 },
+    ]);
+  } catch {
+    // Ignore audio errors on restricted devices
+  }
+}
+
+/**
+ * Plays a quiet, non-intrusive double-pip call-waiting alert while the user
+ * is already in an active call so the current conversation isn't disrupted.
+ */
+export function playCallWaitingBeep(soundEnabled = true): void {
+  if (!soundEnabled) return;
+  try {
+    playSynthSteps([
+      { freq: 440, startSec: 0.0, durationSec: 0.11, type: "sine", gain: 0.09 },
+      { freq: 440, startSec: 0.2, durationSec: 0.11, type: "sine", gain: 0.09 },
+    ]);
+  } catch {
+    // Ignore audio errors on restricted devices
+  }
+}

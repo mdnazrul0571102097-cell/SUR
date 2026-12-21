@@ -1882,6 +1882,33 @@ class LocalSurStore {
     });
   }
 
+  sendDeclinedCallMessage(
+    token: string,
+    receiverId: string,
+    callType: "audio" | "video"
+  ): Message {
+    return this.addMessage(token, receiverId, {
+      type: "missed_call",
+      callType,
+      text: callType === "video" ? "Declined Video Call" : "Declined Audio Call",
+    });
+  }
+
+  sendBusyCallMessage(
+    token: string,
+    receiverId: string,
+    callType: "audio" | "video"
+  ): Message {
+    return this.addMessage(token, receiverId, {
+      type: "missed_call",
+      callType,
+      text:
+        callType === "video"
+          ? "Outgoing Video Call (Busy)"
+          : "Outgoing Audio Call (Busy)",
+    });
+  }
+
   translateText(text: string, targetLanguage: LanguageCode): TextTranslationResult {
     const clean = text.trim();
     const builtin = BUILTIN_TRANSLATIONS[clean]?.[targetLanguage];

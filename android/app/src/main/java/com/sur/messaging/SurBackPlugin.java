@@ -6,6 +6,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
@@ -14,11 +15,18 @@ import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
+import android.media.MediaScannerConnection;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
+import android.util.Base64;
 import android.view.WindowManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
@@ -31,7 +39,13 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.List;
 
 @CapacitorPlugin(
@@ -39,7 +53,8 @@ import java.util.List;
     permissions = {
         @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO }),
         @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
-        @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" })
+        @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" }),
+        @Permission(alias = "storage", strings = { Manifest.permission.WRITE_EXTERNAL_STORAGE })
     }
 )
 public class SurBackPlugin extends Plugin {
@@ -58,6 +73,8 @@ public class SurBackPlugin extends Plugin {
     private static volatile boolean callActive = false;
     private static volatile boolean videoCallActive = false;
     private static volatile boolean appForeground = true;
+    private static volatile String desiredAudioRoute = "earpiece";
+    private static final Handler AUDIO_ROUTE_HANDLER = new Handler(Looper.getMainLooper());
     private static volatile JSObject pendingCallAction = null;
     private static volatile SurBackPlugin activePluginInstance = null;
     private volatile boolean outgoingRingbackActive = false;
@@ -288,6 +305,29 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
+    private void scheduleAudioRouteReapply(Context ctx, String mode) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String targetMode = (mode != null && !mode.trim().isEmpty()) ? mode.trim() : "earpiece";
+        AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
+        long[] delays = new long[] { 250L, 750L };
+        for (long delayMs : delays) {
+            AUDIO_ROUTE_HANDLER.postDelayed(() -> {
+                if (!callActive || !targetMode.equals(desiredAudioRoute)) return;
+                try {
+                    AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                    if (am != null) {
+                        if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                        }
+                        applyCommunicationRoute(appCtx, am, targetMode);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }, delayMs);
+        }
+    }
+
     private void applyCommunicationRoute(Context ctx, AudioManager am, String mode) {
         if (ctx == null || am == null) return;
         try {
@@ -302,7 +342,10 @@ public class SurBackPlugin extends Plugin {
                     }
                     for (AudioDeviceInfo dev : devices) {
                         if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            am.setCommunicationDevice(dev);
+                            boolean ok = am.setCommunicationDevice(dev);
+                            if (!ok) {
+                                am.setSpeakerphoneOn(true);
+                            }
                             return;
                         }
                     }
@@ -322,14 +365,17 @@ public class SurBackPlugin extends Plugin {
                         }
                     }
                 } else {
-                    // Earpiece or wired/USB headset: never mix setCommunicationDevice with setSpeakerphoneOn on API 31+
                     for (AudioDeviceInfo dev : devices) {
                         int type = dev.getType();
                         if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
                             || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
                             || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
                             if (currentType != type) {
-                                am.setCommunicationDevice(dev);
+                                boolean ok = am.setCommunicationDevice(dev);
+                                if (!ok) {
+                                    am.clearCommunicationDevice();
+                                    am.setSpeakerphoneOn(false);
+                                }
                             }
                             return;
                         }
@@ -337,12 +383,17 @@ public class SurBackPlugin extends Plugin {
                     for (AudioDeviceInfo dev : devices) {
                         if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
                             if (currentType != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                                am.setCommunicationDevice(dev);
+                                am.clearCommunicationDevice();
+                                boolean ok = am.setCommunicationDevice(dev);
+                                if (!ok) {
+                                    am.setSpeakerphoneOn(false);
+                                }
                             }
                             return;
                         }
                     }
                     am.clearCommunicationDevice();
+                    am.setSpeakerphoneOn(false);
                 }
                 return;
             }
@@ -545,11 +596,14 @@ public class SurBackPlugin extends Plugin {
                 AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 if (am != null) {
                     if (active) {
+                        desiredAudioRoute = isVideo ? "speaker" : "earpiece";
                         am.setMicrophoneMute(false);
                         requestCallAudioFocus(am);
                         am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                        applyCommunicationRoute(ctx, am, isVideo ? "speaker" : "earpiece");
+                        applyCommunicationRoute(ctx, am, desiredAudioRoute);
+                        scheduleAudioRouteReapply(ctx, desiredAudioRoute);
                     } else {
+                        AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
                         stopOutgoingRingbackInternal();
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             try {
@@ -583,6 +637,8 @@ public class SurBackPlugin extends Plugin {
     @PluginMethod
     public void setAudioOutputMode(PluginCall call) {
         final String mode = call.getString("mode", "earpiece");
+        final String normalized = (mode != null && !mode.trim().isEmpty()) ? mode.trim() : "earpiece";
+        desiredAudioRoute = normalized;
         try {
             Context ctx = getContext();
             if (ctx != null) {
@@ -591,7 +647,10 @@ public class SurBackPlugin extends Plugin {
                     if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
                         am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                     }
-                    applyCommunicationRoute(ctx, am, mode);
+                    applyCommunicationRoute(ctx, am, normalized);
+                    if (callActive) {
+                        scheduleAudioRouteReapply(ctx, normalized);
+                    }
                 }
             }
         } catch (Throwable ignored) {
@@ -733,7 +792,26 @@ public class SurBackPlugin extends Plugin {
                 builder.setSilent(true);
             }
 
-            nm.notify(notifId, builder.build());
+            PowerManager.WakeLock alertWl = null;
+            try {
+                PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm != null && !pm.isInteractive()) {
+                    alertWl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sur:msgNotifAlert");
+                    alertWl.setReferenceCounted(false);
+                    alertWl.acquire(4_000L);
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                nm.notify(notifId, builder.build());
+            } finally {
+                if (alertWl != null && alertWl.isHeld()) {
+                    try {
+                        alertWl.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
         } catch (Throwable ignored) {
         }
     }
@@ -833,6 +911,7 @@ public class SurBackPlugin extends Plugin {
             boolean msgVibrationEnabled = Boolean.TRUE.equals(call.getBoolean("msgVibrationEnabled", true));
             String messageTone = call.getString("messageTone", "sur_note");
             String mutedIdsCsv = call.getString("mutedIdsCsv", "");
+            String blockedIdsCsv = call.getString("blockedIdsCsv", "");
 
             SurCallPrefs.saveCredentials(
                 ctx,
@@ -854,6 +933,7 @@ public class SurBackPlugin extends Plugin {
                 messageTone,
                 mutedIdsCsv
             );
+            SurCallPrefs.saveBlockedIds(ctx, blockedIdsCsv);
             ensureMessageChannel(ctx, messageTone, msgSoundEnabled, msgVibrationEnabled);
             if (uid != null && !uid.trim().isEmpty()) {
                 SurCallWatchService.ensureRunning(ctx);
@@ -1002,5 +1082,287 @@ public class SurBackPlugin extends Plugin {
         result.put("platform", "Android");
         result.put("clientType", "app");
         call.resolve(result);
+    }
+
+    private static String sanitizeDownloadFileName(String rawName, String mimeType) {
+        String ext = inferExtensionFromMime(mimeType);
+        String name = rawName != null ? rawName.trim() : "";
+        name = name.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]+", "_");
+        while (name.startsWith(".")) {
+            name = name.substring(1);
+        }
+        if (name.isEmpty()) {
+            name = "SUR_" + System.currentTimeMillis() + "." + ext;
+        } else if (!name.contains(".")) {
+            name = name + "." + ext;
+        }
+        return name;
+    }
+
+    private static String inferExtensionFromMime(String mimeType) {
+        if (mimeType == null) return "bin";
+        String m = mimeType.toLowerCase(java.util.Locale.US).trim();
+        if (m.contains("png")) return "png";
+        if (m.contains("webp")) return "webp";
+        if (m.contains("gif")) return "gif";
+        if (m.contains("jpeg") || m.contains("jpg")) return "jpg";
+        if (m.contains("webm")) return "webm";
+        if (m.contains("mp4") || m.contains("video/")) return "mp4";
+        if (m.contains("pdf")) return "pdf";
+        if (m.contains("mpeg") || m.contains("mp3")) return "mp3";
+        if (m.contains("ogg")) return "ogg";
+        if (m.contains("wav")) return "wav";
+        if (m.contains("zip")) return "zip";
+        if (m.contains("text/plain")) return "txt";
+        if (m.contains("image/")) return "jpg";
+        return "bin";
+    }
+
+    private static String inferMimeFromFileName(String fileName, String fallbackMime) {
+        if (fallbackMime != null && !fallbackMime.trim().isEmpty() && !fallbackMime.equalsIgnoreCase("application/octet-stream")) {
+            return fallbackMime.trim();
+        }
+        if (fileName == null) return "application/octet-stream";
+        String lower = fileName.toLowerCase(java.util.Locale.US);
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".mp4")) return "video/mp4";
+        if (lower.endsWith(".webm")) return "video/webm";
+        if (lower.endsWith(".pdf")) return "application/pdf";
+        if (lower.endsWith(".mp3")) return "audio/mpeg";
+        if (lower.endsWith(".wav")) return "audio/wav";
+        if (lower.endsWith(".txt")) return "text/plain";
+        return (fallbackMime != null && !fallbackMime.trim().isEmpty()) ? fallbackMime.trim() : "application/octet-stream";
+    }
+
+    @PluginMethod
+    public void saveMediaToDevice(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            if (getPermissionState("storage") != PermissionState.GRANTED) {
+                requestPermissionForAlias("storage", call, "saveMediaStoragePermCallback");
+                return;
+            }
+        }
+        performSaveMediaToDevice(call);
+    }
+
+    @PermissionCallback
+    private void saveMediaStoragePermCallback(PluginCall call) {
+        // Even if denied on legacy devices, try saving to app-specific external dir fallback
+        performSaveMediaToDevice(call);
+    }
+
+    private void performSaveMediaToDevice(PluginCall call) {
+        final Context ctx = getContext();
+        if (ctx == null) {
+            call.reject("Context unavailable");
+            return;
+        }
+        final String rawBase64 = call.getString("base64", "");
+        final String remoteUrl = call.getString("url", "");
+        final String rawMime = call.getString("mimeType", "");
+        final String rawFileName = call.getString("fileName", "");
+
+        if ((rawBase64 == null || rawBase64.trim().isEmpty()) && (remoteUrl == null || remoteUrl.trim().isEmpty())) {
+            call.reject("No media data provided");
+            return;
+        }
+
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            InputStream remoteIn = null;
+            OutputStream out = null;
+            Uri insertedUri = null;
+            try {
+                byte[] decodedBytes = null;
+                String effectiveMime = rawMime != null ? rawMime.trim() : "";
+
+                if (rawBase64 != null && !rawBase64.trim().isEmpty()) {
+                    String b64 = rawBase64.trim();
+                    if (b64.startsWith("data:")) {
+                        int commaIdx = b64.indexOf(',');
+                        if (commaIdx > 0) {
+                            String header = b64.substring(5, commaIdx);
+                            int semiIdx = header.indexOf(';');
+                            String headerMime = semiIdx > 0 ? header.substring(0, semiIdx).trim() : header.trim();
+                            if (!headerMime.isEmpty()) {
+                                effectiveMime = headerMime;
+                            }
+                            b64 = b64.substring(commaIdx + 1);
+                        }
+                    }
+                    decodedBytes = Base64.decode(b64, Base64.DEFAULT);
+                    if (decodedBytes == null || decodedBytes.length == 0) {
+                        call.reject("Decoded media is empty");
+                        return;
+                    }
+                } else {
+                    String cleanUrl = remoteUrl.trim();
+                    if (!cleanUrl.startsWith("https://") && !cleanUrl.startsWith("http://")) {
+                        call.reject("Unsupported media URL");
+                        return;
+                    }
+                    conn = (HttpURLConnection) new URL(cleanUrl).openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(30000);
+                    conn.setInstanceFollowRedirects(true);
+                    conn.connect();
+                    int code = conn.getResponseCode();
+                    if (code < 200 || code >= 300) {
+                        call.reject("Download failed (HTTP " + code + ")");
+                        return;
+                    }
+                    String ct = conn.getContentType();
+                    if (ct != null && !ct.trim().isEmpty()) {
+                        int semi = ct.indexOf(';');
+                        String headerMime = semi > 0 ? ct.substring(0, semi).trim() : ct.trim();
+                        if (!headerMime.isEmpty() && (effectiveMime.isEmpty() || effectiveMime.equalsIgnoreCase("application/octet-stream"))) {
+                            effectiveMime = headerMime;
+                        }
+                    }
+                    remoteIn = conn.getInputStream();
+                }
+
+                effectiveMime = inferMimeFromFileName(rawFileName, effectiveMime);
+                final String finalFileName = sanitizeDownloadFileName(rawFileName, effectiveMime);
+                final boolean isImage = effectiveMime.startsWith("image/");
+                final boolean isVideo = effectiveMime.startsWith("video/");
+
+                String savedLocation = "";
+                String savedUriStr = "";
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentResolver resolver = ctx.getContentResolver();
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.MediaColumns.DISPLAY_NAME, finalFileName);
+                    values.put(MediaStore.MediaColumns.MIME_TYPE, effectiveMime);
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                    Uri collection;
+                    String relPath;
+                    if (isImage) {
+                        collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                        relPath = Environment.DIRECTORY_PICTURES + "/SUR";
+                    } else if (isVideo) {
+                        collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+                        relPath = Environment.DIRECTORY_MOVIES + "/SUR";
+                    } else {
+                        collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+                        relPath = Environment.DIRECTORY_DOWNLOADS + "/SUR";
+                    }
+                    values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+                    savedLocation = relPath;
+
+                    insertedUri = resolver.insert(collection, values);
+                    if (insertedUri == null) {
+                        call.reject("Could not create destination file");
+                        return;
+                    }
+
+                    out = resolver.openOutputStream(insertedUri);
+                    if (out == null) {
+                        resolver.delete(insertedUri, null, null);
+                        insertedUri = null;
+                        call.reject("Could not open destination stream");
+                        return;
+                    }
+
+                    if (decodedBytes != null) {
+                        out.write(decodedBytes);
+                    } else if (remoteIn != null) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = remoteIn.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+                    out.flush();
+                    out.close();
+                    out = null;
+
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                    resolver.update(insertedUri, done, null, null);
+                    savedUriStr = insertedUri.toString();
+                    insertedUri = null;
+                } else {
+                    String dirType = isImage
+                        ? Environment.DIRECTORY_PICTURES
+                        : (isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_DOWNLOADS);
+                    File baseDir = null;
+                    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+                        baseDir = new File(Environment.getExternalStoragePublicDirectory(dirType), "SUR");
+                    } else {
+                        File extDir = ctx.getExternalFilesDir(dirType);
+                        baseDir = extDir != null ? new File(extDir, "SUR") : new File(ctx.getFilesDir(), "SUR");
+                    }
+                    if (!baseDir.exists() && !baseDir.mkdirs()) {
+                        call.reject("Could not create storage directory");
+                        return;
+                    }
+                    File target = new File(baseDir, finalFileName);
+                    if (target.exists()) {
+                        int dot = finalFileName.lastIndexOf('.');
+                        String stem = dot > 0 ? finalFileName.substring(0, dot) : finalFileName;
+                        String ext = dot > 0 ? finalFileName.substring(dot) : "";
+                        target = new File(baseDir, stem + "_" + System.currentTimeMillis() + ext);
+                    }
+
+                    out = new FileOutputStream(target);
+                    if (decodedBytes != null) {
+                        out.write(decodedBytes);
+                    } else if (remoteIn != null) {
+                        byte[] buf = new byte[16384];
+                        int n;
+                        while ((n = remoteIn.read(buf)) != -1) {
+                            out.write(buf, 0, n);
+                        }
+                    }
+                    out.flush();
+                    out.close();
+                    out = null;
+
+                    savedLocation = target.getAbsolutePath();
+                    savedUriStr = Uri.fromFile(target).toString();
+                    try {
+                        MediaScannerConnection.scanFile(
+                            ctx,
+                            new String[] { target.getAbsolutePath() },
+                            new String[] { effectiveMime },
+                            null
+                        );
+                    } catch (Throwable ignored) {
+                    }
+                }
+
+                JSObject res = new JSObject();
+                res.put("saved", true);
+                res.put("fileName", finalFileName);
+                res.put("location", savedLocation);
+                res.put("uri", savedUriStr);
+                call.resolve(res);
+            } catch (Throwable e) {
+                if (insertedUri != null) {
+                    try {
+                        ctx.getContentResolver().delete(insertedUri, null, null);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                String msg = e.getMessage();
+                call.reject(msg != null && !msg.trim().isEmpty() ? msg : "Failed to save file");
+            } finally {
+                if (out != null) {
+                    try { out.close(); } catch (Throwable ignored) {}
+                }
+                if (remoteIn != null) {
+                    try { remoteIn.close(); } catch (Throwable ignored) {}
+                }
+                if (conn != null) {
+                    try { conn.disconnect(); } catch (Throwable ignored) {}
+                }
+            }
+        }).start();
     }
 }

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, X } from "lucide-react";
+import { Check, PhoneIncoming, PhoneOff, X } from "lucide-react";
 import { AuthScreen } from "./components/AuthScreen";
 import { SurHeaderLogo } from "./components/SurHeaderLogo";
 import { Avatar } from "./components/Avatar";
@@ -8,11 +8,13 @@ import { BottomNav } from "./components/BottomNav";
 import { PlusActionSheet } from "./components/PlusActionSheet";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { onAuthStateChanged } from "firebase/auth";
+import { doc, onSnapshot } from "firebase/firestore";
 import { authService, DEFAULT_PREFERENCES } from "./services/authService";
-import { dbService } from "./services/dbService";
+import { BLOCKED_USERS_CHANGED_EVENT, dbService } from "./services/dbService";
 import {
   firebaseAuth,
   firebaseConfig,
+  firebaseDb,
   isUserEffectivelyOnline,
 } from "./services/firebaseClient";
 import {
@@ -26,6 +28,7 @@ import {
 } from "./utils/backNavigation";
 import {
   installAudioAutoplayUnlock,
+  playCallWaitingBeep,
   playMessageSound,
   triggerVibration,
 } from "./utils/sound";
@@ -283,6 +286,8 @@ export default function App() {
   const [nativeAlertCallId, setNativeAlertCallId] = useState<string | null>(null);
   const [showDeleteToast, setShowDeleteToast] = useState(false);
   const [callBlockedToast, setCallBlockedToast] = useState("");
+  const [blockedUserIds, setBlockedUserIds] = useState<string[]>([]);
+  const blockedUserIdsRef = useRef<Set<string>>(new Set());
   const [isAppLocked, setIsAppLocked] = useState(() => {
     const u = initialCachedSession?.user;
     if (!u) return false;
@@ -323,6 +328,17 @@ export default function App() {
   const viewingHiddenChatRef = useRef(false);
   const callStateRef = useRef(callState);
   callStateRef.current = callState;
+  const [callWaiting, setCallWaiting] = useState<{
+    callId: string;
+    callType: "audio" | "video";
+    caller: User;
+    createdAt: number;
+  } | null>(null);
+  const callWaitingRef = useRef(callWaiting);
+  callWaitingRef.current = callWaiting;
+  const handleMessageSentRef = useRef<(msg: Message, tempId?: string) => void>(
+    () => {}
+  );
   const activeCallIdRef = useRef<string | null>(null);
   const isAppLockedRef = useRef(isAppLocked);
   isAppLockedRef.current = isAppLocked;
@@ -903,6 +919,9 @@ export default function App() {
       },
       onConversationAdded: (peerId) => {
         if (!peerId || peerId === uid) return;
+        if (!peerId.startsWith("grp_") && blockedUserIdsRef.current.has(peerId)) {
+          return;
+        }
         const isDeleted =
           (prefsRef.current?.deletedContactIds || []).includes(peerId) ||
           dbService.isContactDeleted(uid, peerId);
@@ -925,6 +944,15 @@ export default function App() {
           : msg.senderId === uid
             ? msg.receiverId
             : msg.senderId;
+
+        if (
+          msg.senderId !== uid &&
+          !msg.isGroup &&
+          (blockedUserIdsRef.current.has(peerId) ||
+            blockedUserIdsRef.current.has(msg.senderId))
+        ) {
+          return;
+        }
 
         setMessagesByPeer((prev) => {
           const existing = prev[peerId] || [];
@@ -1323,13 +1351,57 @@ export default function App() {
         const currentSession = sessionRef.current;
         if (!currentSession || currentSession.user.id !== sessionUserId) return;
 
-        // If already in a call on this device, signal busy immediately
+        // If already in a call on this device, show non-intrusive Call Waiting popup (or signal busy for 3rd call)
         if (callStateRef.current) {
-          void endCallSignal(incoming.callId, "busy");
+          if (
+            callStateRef.current.callId === incoming.callId ||
+            callStateRef.current.peer.id === incoming.caller.id
+          ) {
+            return;
+          }
+          if (blockedUserIdsRef.current.has(incoming.caller.id)) {
+            void endCallSignal(incoming.callId, "rejected");
+            return;
+          }
+          const activePrefs = prefsRef.current;
+          const activeHidden = new Set(activePrefs?.hiddenConversationIds || []);
+          if (activeHidden.has(incoming.caller.id)) {
+            void endCallSignal(incoming.callId, "rejected");
+            return;
+          }
+          const activeWhoCanCall = activePrefs?.whoCanCallMe || "everyone";
+          if (
+            activeWhoCanCall === "nobody" ||
+            (activeWhoCanCall === "contacts" &&
+              !contactsRef.current.some((c) => c.user.id === incoming.caller.id))
+          ) {
+            void endCallSignal(incoming.callId, "rejected");
+            return;
+          }
+          if (callWaitingRef.current) {
+            if (callWaitingRef.current.callId !== incoming.callId) {
+              void endCallSignal(incoming.callId, "busy");
+            }
+            return;
+          }
+          const waitingEntry = {
+            callId: incoming.callId,
+            callType: incoming.callType,
+            caller: incoming.caller,
+            createdAt: Date.now(),
+          };
+          callWaitingRef.current = waitingEntry;
+          setCallWaiting(waitingEntry);
+          const quiet = isQuietHoursActive(activePrefs);
+          playCallWaitingBeep((activePrefs?.callSoundEnabled ?? true) && !quiet);
           return;
         }
 
-        // Respect hidden chats and Who Can Call Me privacy settings (allow incoming calls over App Lock)
+        // Respect blocked users, hidden chats and Who Can Call Me privacy settings (allow incoming calls over App Lock)
+        if (blockedUserIdsRef.current.has(incoming.caller.id)) {
+          void endCallSignal(incoming.callId, "rejected");
+          return;
+        }
         const prefs = prefsRef.current;
         const hiddenIds = new Set(prefs?.hiddenConversationIds || []);
         if (hiddenIds.has(incoming.caller.id)) {
@@ -1420,6 +1492,55 @@ export default function App() {
     };
   }, [sessionUserId, sessionToken, firebaseReady, loadContacts]);
 
+  // Watch active Call Waiting call document so caller hang-up clears the top banner and timeout logs a single Missed call
+  useEffect(() => {
+    if (!callWaiting || !sessionToken || !firebaseReady || sessionToken.startsWith("local_tok_")) {
+      return;
+    }
+    const watched = callWaiting;
+    let disposed = false;
+
+    const unsub = onSnapshot(
+      doc(firebaseDb, "calls", watched.callId),
+      (snap) => {
+        if (disposed) return;
+        const status = snap.exists() ? String(snap.data()?.status || "") : "";
+        if (!snap.exists() || (status && status !== "ringing")) {
+          if (callWaitingRef.current?.callId === watched.callId) {
+            callWaitingRef.current = null;
+            setCallWaiting(null);
+          }
+        }
+      },
+      () => {
+        // Ignore transient network errors
+      }
+    );
+
+    const timer = setTimeout(() => {
+      if (disposed) return;
+      if (callWaitingRef.current?.callId !== watched.callId) return;
+      callWaitingRef.current = null;
+      setCallWaiting(null);
+      void endCallSignal(watched.callId, "missed");
+      void dbService
+        .sendMissedCallMessage(
+          sessionToken,
+          watched.caller.id,
+          watched.callType,
+          watched.callId
+        )
+        .then((saved) => handleMessageSentRef.current(saved))
+        .catch(() => {});
+    }, 25_000);
+
+    return () => {
+      disposed = true;
+      unsub();
+      clearTimeout(timer);
+    };
+  }, [callWaiting, sessionToken, firebaseReady]);
+
   // Sync Firebase credentials & privacy filters to native Android call watcher so incoming calls appear even when app is closed
   useEffect(() => {
     if (
@@ -1458,6 +1579,7 @@ export default function App() {
           msgVibrationEnabled: prefs?.vibrationEnabled !== false,
           messageTone: prefs?.messageTone || "sur_note",
           mutedIdsCsv: (prefs?.mutedConversationIds || []).join(","),
+          blockedIdsCsv: blockedUserIds.join(","),
         });
       } catch {
         // Ignore credential sync errors offline
@@ -1479,7 +1601,38 @@ export default function App() {
     firebaseReady,
     session?.user.preferences,
     contacts,
+    blockedUserIds,
   ]);
+
+  // Keep blockedUserIds synced with Firestore and immediate block/unblock actions
+  useEffect(() => {
+    if (!sessionUserId || !sessionToken) {
+      blockedUserIdsRef.current = new Set();
+      setBlockedUserIds([]);
+      return;
+    }
+    let cancelled = false;
+    const syncBlockedList = async () => {
+      try {
+        const list = await dbService.fetchBlockedUsers(sessionToken);
+        if (cancelled) return;
+        const ids = list.map((u) => u.id).filter(Boolean);
+        blockedUserIdsRef.current = new Set(ids);
+        setBlockedUserIds(ids);
+      } catch {
+        // Keep existing cached blocked set if offline
+      }
+    };
+    void syncBlockedList();
+    const handleBlockedEvent = () => {
+      void syncBlockedList();
+    };
+    window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, handleBlockedEvent);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, handleBlockedEvent);
+    };
+  }, [sessionUserId, sessionToken, firebaseReady]);
 
   // Handle Answer / Decline actions triggered from Android Full-Screen IncomingCallActivity or floating heads-up banner
   useEffect(() => {
@@ -1491,6 +1644,19 @@ export default function App() {
 
       if (payload.action === "decline") {
         void endCallSignal(payload.callId, "rejected");
+        const callerId = (payload.callerId || "").trim();
+        if (
+          callerId &&
+          !callerId.startsWith("grp_") &&
+          sessionToken &&
+          !blockedUserIdsRef.current.has(callerId)
+        ) {
+          const callKind = payload.callType === "video" ? "video" : "audio";
+          void dbService
+            .sendDeclinedCallMessage(sessionToken, callerId, callKind, payload.callId)
+            .then((saved) => handleMessageSent(saved))
+            .catch(() => {});
+        }
         if (
           callStateRef.current?.callId === payload.callId ||
           activeCallIdRef.current === payload.callId
@@ -1901,6 +2067,7 @@ export default function App() {
       )
     );
   };
+  handleMessageSentRef.current = handleMessageSent;
 
   const handleUserUpdated = (updatedUser: User) => {
     const prefs = updatedUser.preferences;
@@ -2600,28 +2767,133 @@ export default function App() {
                 handleOpenChat(callState.peer.id);
               }
             }}
-            onClose={async (endedAsMissed) => {
+            onClose={async (endedAsMissed, endedAsDeclined, endedAsBusy) => {
               const currentCall = callState;
               dismissIncomingCallOverlayNotification(currentCall?.callId);
               setNativeAlertCallId(null);
               activeCallIdRef.current = null;
               callStateRef.current = null;
               setCallState(null);
-              if (endedAsMissed && currentCall && !currentCall.peer.id.startsWith("grp_")) {
-                try {
-                  const saved = await dbService.sendMissedCallMessage(
-                    session.token,
-                    currentCall.peer.id,
-                    currentCall.callType
-                  );
-                  handleMessageSent(saved);
-                } catch {
-                  // Ignore if network offline
+              if (currentCall && !currentCall.peer.id.startsWith("grp_")) {
+                if (endedAsBusy) {
+                  try {
+                    const saved = await dbService.sendBusyCallMessage(
+                      session.token,
+                      currentCall.peer.id,
+                      currentCall.callType,
+                      currentCall.callId
+                    );
+                    handleMessageSent(saved);
+                  } catch {
+                    // Ignore if network offline
+                  }
+                } else if (endedAsDeclined) {
+                  try {
+                    const saved = await dbService.sendDeclinedCallMessage(
+                      session.token,
+                      currentCall.peer.id,
+                      currentCall.callType,
+                      currentCall.callId
+                    );
+                    handleMessageSent(saved);
+                  } catch {
+                    // Ignore if network offline
+                  }
+                } else if (endedAsMissed) {
+                  try {
+                    const saved = await dbService.sendMissedCallMessage(
+                      session.token,
+                      currentCall.peer.id,
+                      currentCall.callType,
+                      currentCall.callId
+                    );
+                    handleMessageSent(saved);
+                  } catch {
+                    // Ignore if network offline
+                  }
                 }
               }
             }}
           />
         </Suspense>
+      )}
+
+      {/* Non-intrusive top Call Waiting banner while already in an active call */}
+      {callWaiting && (
+        <div
+          className="fixed top-3 left-3 right-3 z-[140] mx-auto max-w-md rounded-2xl bg-slate-900/95 text-white border border-white/15 shadow-2xl backdrop-blur-md px-3.5 py-2.5 flex items-center gap-3"
+          role="alert"
+        >
+          <Avatar
+            name={callWaiting.caller.name}
+            src={getVisibleAvatar(
+              callWaiting.caller,
+              session.user.id,
+              contacts.some((c) => c.user.id === callWaiting.caller.id)
+            )}
+            size="sm"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-[13.5px] font-bold truncate leading-tight">
+              {callWaiting.caller.name}
+            </div>
+            <div className="text-[11px] text-sky-300 font-medium truncate">
+              {t.callModal.callWaiting} ·{" "}
+              {callWaiting.callType === "video"
+                ? t.callModal.surVideoCall
+                : t.callModal.surAudioCall}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              const w = callWaiting;
+              callWaitingRef.current = null;
+              setCallWaiting(null);
+              void endCallSignal(w.callId, "rejected");
+              try {
+                const saved = await dbService.sendDeclinedCallMessage(
+                  session.token,
+                  w.caller.id,
+                  w.callType,
+                  w.callId
+                );
+                handleMessageSent(saved);
+              } catch {
+                // Ignore if network offline
+              }
+            }}
+            className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-rose-500 hover:bg-rose-600 active:scale-95 text-white text-[11.5px] font-semibold px-2.5 py-1.5 transition"
+          >
+            <PhoneOff className="w-3.5 h-3.5" />
+            <span>{t.callModal.decline}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const w = callWaiting;
+              callWaitingRef.current = null;
+              setCallWaiting(null);
+              window.dispatchEvent(new CustomEvent("sur:force-end-call-for-waiting"));
+              const nextState = {
+                peer: w.caller,
+                callType: w.callType,
+                direction: "incoming" as const,
+                callId: w.callId,
+                autoAccept: true,
+              };
+              activeCallIdRef.current = w.callId;
+              callStateRef.current = nextState;
+              setTimeout(() => {
+                setCallState(nextState);
+              }, 80);
+            }}
+            className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white text-[11.5px] font-semibold px-2.5 py-1.5 transition"
+          >
+            <PhoneIncoming className="w-3.5 h-3.5" />
+            <span>{t.callModal.endAndAnswer}</span>
+          </button>
+        </div>
       )}
 
       {/* Full Profile Page (mounted only when open) */}

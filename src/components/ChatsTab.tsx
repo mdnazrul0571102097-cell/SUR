@@ -12,6 +12,7 @@ import {
   Mic,
   Phone,
   PhoneMissed,
+  PhoneOff,
   PhoneOutgoing,
   Pin,
   Plus,
@@ -366,7 +367,27 @@ export const ChatsTab = memo(function ChatsTab({
                   </span>
                 </span>
               ) : msg.type === "missed_call" ? (
-                msg.senderId === currentUser.id ? (
+                msg.text === "Outgoing Audio Call (Busy)" ||
+                msg.text === "Outgoing Video Call (Busy)" ? (
+                  <span className="inline-flex items-center gap-1 text-amber-600 font-medium">
+                    <PhoneOutgoing className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {msg.callType === "video"
+                        ? t.chatRoom.outgoingVideoCallBusy
+                        : t.chatRoom.outgoingAudioCallBusy}
+                    </span>
+                  </span>
+                ) : msg.text === "Declined Audio Call" ||
+                msg.text === "Declined Video Call" ? (
+                  <span className="inline-flex items-center gap-1 text-rose-600 font-medium">
+                    <PhoneOff className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {msg.callType === "video"
+                        ? t.chatRoom.declinedVideoCall
+                        : t.chatRoom.declinedAudioCall}
+                    </span>
+                  </span>
+                ) : msg.senderId === currentUser.id ? (
                   <span className="inline-flex items-center gap-1 text-slate-600">
                     <PhoneOutgoing className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                     <span>

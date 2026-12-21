@@ -40,6 +40,7 @@ import {
   Phone,
   PhoneIncoming,
   PhoneMissed,
+  PhoneOff,
   PhoneOutgoing,
   Pin,
   Play,
@@ -81,6 +82,7 @@ import {
   dataUrlToFile,
   type CompressedMediaResult,
 } from "../utils/mediaCompress";
+import { saveMediaFileToDevice } from "../utils/mediaDownload";
 import {
   hasDownloadedMediaOnDevice,
   markMediaDownloadedOnDevice,
@@ -419,6 +421,8 @@ export function ChatRoom({
   const [searchMatchIdx, setSearchMatchIdx] = useState(0);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [mediaTab, setMediaTab] = useState<MediaTabKey>("album");
+  const [pendingDeleteMediaMsg, setPendingDeleteMediaMsg] = useState<Message | null>(null);
+  const [deletingMediaBusy, setDeletingMediaBusy] = useState(false);
   const [addMembersOpen, setAddMembersOpen] = useState(false);
   const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
   const [newGroupNameDraft, setNewGroupNameDraft] = useState("");
@@ -494,6 +498,9 @@ export function ChatRoom({
   } | null>(null);
   const [lightboxMenuOpen, setLightboxMenuOpen] = useState(false);
   const [lightboxUiVisible, setLightboxUiVisible] = useState(true);
+  const [lightboxDownloading, setLightboxDownloading] = useState(false);
+  const [lightboxError, setLightboxError] = useState("");
+  const [lightboxReactionExpanded, setLightboxReactionExpanded] = useState(false);
   const lightboxTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const sendTextLockRef = useRef(false);
 
@@ -1910,36 +1917,48 @@ export function ChatRoom({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, currentUser.id, expiredMediaIds, lowDataMode, autoDownloadMedia]);
 
-  const handleDownloadMediaToDevice = async (m: Message) => {
+  const handleDownloadMediaToDevice = async (
+    m: Message,
+    sourceUrlOverride?: string
+  ) => {
+    if (lightboxDownloading) return;
+    setLightboxError("");
+    setComposerError("");
+    setLightboxDownloading(true);
     try {
-      const dataUrl = await ensureMediaDataUrl(m);
-      const fallbackExt = m.type === "video" ? "mp4" : "jpg";
-      const fileName = m.fileName || `sur_${m.type}_${Date.now()}.${fallbackExt}`;
-      let downloadHref = dataUrl;
-      let objectUrlToRevoke: string | null = null;
-      try {
-        const res = await fetch(dataUrl);
-        if (res.ok) {
-          const blob = await res.blob();
-          objectUrlToRevoke = URL.createObjectURL(blob);
-          downloadHref = objectUrlToRevoke;
-        }
-      } catch {
-        // Fallback to direct dataUrl href when offline or restricted
+      const resolvedUrl =
+        (sourceUrlOverride && sourceUrlOverride.trim()) ||
+        getMediaDataUrl(m) ||
+        (await ensureMediaDataUrl(m));
+      if (!resolvedUrl) {
+        throw new Error(t.errors.generic);
       }
-      const a = document.createElement("a");
-      a.href = downloadHref;
-      a.download = fileName;
-      a.rel = "noopener";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      if (objectUrlToRevoke) {
-        setTimeout(() => URL.revokeObjectURL(objectUrlToRevoke!), 3000);
-      }
+      const fallbackExt =
+        m.type === "video" ? "mp4" : m.type === "image" ? "jpg" : "bin";
+      const fileName =
+        m.fileName || `sur_${m.type}_${Date.now()}.${fallbackExt}`;
+      const mimeType =
+        m.mediaMimeType ||
+        (m.type === "video"
+          ? "video/mp4"
+          : m.type === "image"
+            ? "image/jpeg"
+            : "application/octet-stream");
+      await saveMediaFileToDevice({
+        sourceUrl: resolvedUrl,
+        fileName,
+        mimeType,
+      });
       showToast(t.chatRoom.savedToDeviceToast);
     } catch (err: unknown) {
-      setComposerError(err instanceof Error ? err.message : t.errors.generic);
+      const msg = err instanceof Error ? err.message : t.errors.generic;
+      setLightboxError(msg);
+      setComposerError(msg);
+      setTimeout(() => {
+        setLightboxError((curr) => (curr === msg ? "" : curr));
+      }, 3200);
+    } finally {
+      setLightboxDownloading(false);
     }
   };
 
@@ -4818,17 +4837,35 @@ export function ChatRoom({
           // 1. MODERN COMPACT CALL LOG CARD (clear direction icon, color, call type & time)
           if (msg.type === "missed_call") {
             const isVideoCall = msg.callType === "video";
-            const isOutgoingCall = isMine;
+            const isBusyCall =
+              msg.text === "Outgoing Audio Call (Busy)" ||
+              msg.text === "Outgoing Video Call (Busy)";
+            const isDeclinedCall =
+              msg.text === "Declined Audio Call" ||
+              msg.text === "Declined Video Call";
+            const isOutgoingCall = !isDeclinedCall && (isBusyCall || isMine);
             const isAnsweredIncoming =
-              !isMine && Boolean(msg.durationSec && msg.durationSec > 0);
-            const isMissedCall = !isOutgoingCall && !isAnsweredIncoming;
-            const callLabel = isOutgoingCall
+              !isDeclinedCall &&
+              !isBusyCall &&
+              !isMine &&
+              Boolean(msg.durationSec && msg.durationSec > 0);
+            const isMissedCall =
+              isDeclinedCall || (!isOutgoingCall && !isAnsweredIncoming);
+            const callLabel = isBusyCall
               ? isVideoCall
-                ? t.chatRoom.outgoingVideoCall
-                : t.chatRoom.outgoingAudioCall
-              : isVideoCall
-                ? t.chatRoom.missedVideoCall
-                : t.chatRoom.missedAudioCall;
+                ? t.chatRoom.outgoingVideoCallBusy
+                : t.chatRoom.outgoingAudioCallBusy
+              : isDeclinedCall
+                ? isVideoCall
+                  ? t.chatRoom.declinedVideoCall
+                  : t.chatRoom.declinedAudioCall
+                : isOutgoingCall
+                  ? isVideoCall
+                    ? t.chatRoom.outgoingVideoCall
+                    : t.chatRoom.outgoingAudioCall
+                  : isVideoCall
+                    ? t.chatRoom.missedVideoCall
+                    : t.chatRoom.missedAudioCall;
 
             return (
               <div
@@ -4851,20 +4888,26 @@ export function ChatRoom({
                 >
                   <span
                     className={`w-8 h-8 rounded-full border flex items-center justify-center shrink-0 ${
-                      isOutgoingCall
+                      isDeclinedCall
                         ? isPrivacyChat
-                          ? "bg-sky-500/15 border-sky-400/30 text-sky-300"
-                          : "bg-[#EBF4FF] border-[#C4DEFF] text-[#167BE0]"
-                        : isAnsweredIncoming
+                          ? "bg-rose-500/15 border-rose-400/30 text-rose-400"
+                          : "bg-rose-50 border-rose-200/80 text-rose-600"
+                        : isOutgoingCall
                           ? isPrivacyChat
-                            ? "bg-emerald-500/15 border-emerald-400/30 text-emerald-300"
-                            : "bg-emerald-50 border-emerald-200/80 text-emerald-600"
-                          : isPrivacyChat
-                            ? "bg-rose-500/15 border-rose-400/30 text-rose-400"
-                            : "bg-rose-50 border-rose-200/80 text-rose-600"
+                            ? "bg-sky-500/15 border-sky-400/30 text-sky-300"
+                            : "bg-[#EBF4FF] border-[#C4DEFF] text-[#167BE0]"
+                          : isAnsweredIncoming
+                            ? isPrivacyChat
+                              ? "bg-emerald-500/15 border-emerald-400/30 text-emerald-300"
+                              : "bg-emerald-50 border-emerald-200/80 text-emerald-600"
+                            : isPrivacyChat
+                              ? "bg-rose-500/15 border-rose-400/30 text-rose-400"
+                              : "bg-rose-50 border-rose-200/80 text-rose-600"
                     }`}
                   >
-                    {isOutgoingCall ? (
+                    {isDeclinedCall ? (
+                      <PhoneOff className="w-3.5 h-3.5" />
+                    ) : isOutgoingCall ? (
                       <PhoneOutgoing className="w-3.5 h-3.5" />
                     ) : isAnsweredIncoming ? (
                       <PhoneIncoming className="w-3.5 h-3.5" />
@@ -5735,14 +5778,17 @@ export function ChatRoom({
                         {formatBytes(msg.fileSize)}
                       </div>
                     </div>
-                    <a
-                      href={`data:${msg.mediaMimeType || "application/octet-stream"};base64,${msg.mediaBase64}`}
-                      download={msg.fileName || "sur_file"}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDownloadMediaToDevice(msg);
+                      }}
                       className="w-8 h-8 rounded-full bg-[#167BE0] text-white flex items-center justify-center shrink-0 hover:bg-[#1268C4]"
                       aria-label={t.chatRoom.downloadFile}
                     >
                       <Download className="w-4 h-4" />
-                    </a>
+                    </button>
                   </div>
                 )}
 
@@ -6712,7 +6758,10 @@ export function ChatRoom({
           <header className="h-[56px] px-3 bg-[#167BE0] text-white flex items-center gap-2 shrink-0 pt-safe">
             <button
               type="button"
-              onClick={() => setMediaModalOpen(false)}
+              onClick={() => {
+                setPendingDeleteMediaMsg(null);
+                setMediaModalOpen(false);
+              }}
               className="w-10 h-10 rounded-full hover:bg-white/15 flex items-center justify-center"
             >
               <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
@@ -6732,7 +6781,10 @@ export function ChatRoom({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setMediaTab(tab.id)}
+                onClick={() => {
+                  setPendingDeleteMediaMsg(null);
+                  setMediaTab(tab.id);
+                }}
                 className={`h-11 text-xs font-semibold border-b-2 transition-colors ${
                   mediaTab === tab.id
                     ? "border-[#167BE0] text-[#167BE0]"
@@ -6743,6 +6795,51 @@ export function ChatRoom({
               </button>
             ))}
           </div>
+
+          {pendingDeleteMediaMsg && (
+            <div className="px-4 py-2.5 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-2 shrink-0">
+              <span className="text-xs font-medium text-rose-700 truncate">
+                {pendingDeleteMediaMsg.fileName ||
+                  (pendingDeleteMediaMsg.type === "voice"
+                    ? t.chatRoom.voiceMessage
+                    : pendingDeleteMediaMsg.type === "video"
+                      ? t.chatRoom.videoLabel
+                      : t.chatRoom.photoLabel)}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={deletingMediaBusy}
+                  onClick={() => setPendingDeleteMediaMsg(null)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 text-xs font-semibold"
+                >
+                  {t.profilePage.sections.cancelLabel}
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingMediaBusy}
+                  onClick={async () => {
+                    const target = pendingDeleteMediaMsg;
+                    setDeletingMediaBusy(true);
+                    try {
+                      await handleDeleteSingleMessage(target);
+                      setPendingDeleteMediaMsg(null);
+                    } finally {
+                      setDeletingMediaBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-70 text-white text-xs font-semibold inline-flex items-center gap-1"
+                >
+                  {deletingMediaBusy ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="w-3 h-3" />
+                  )}
+                  <span>{t.chatRoom.actionDelete}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto sur-scroll p-4 pb-safe">
             {mediaTab === "album" &&
@@ -6756,58 +6853,96 @@ export function ChatRoom({
                     const src = getMediaDataUrl(m);
                     if (!src) {
                       return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => ensureMediaDataUrl(m).catch(() => {})}
-                          className="aspect-square rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-1 p-2 text-[#167BE0]"
-                        >
-                          <Download className="w-5 h-5" />
-                          <span className="text-[10px] font-semibold">
-                            {m.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal}
-                          </span>
-                        </button>
+                        <div key={m.id} className="relative aspect-square">
+                          <button
+                            type="button"
+                            onClick={() => ensureMediaDataUrl(m).catch(() => {})}
+                            className="w-full h-full rounded-xl bg-slate-100 border border-slate-200 flex flex-col items-center justify-center gap-1 p-2 text-[#167BE0]"
+                          >
+                            <Download className="w-5 h-5" />
+                            <span className="text-[10px] font-semibold">
+                              {m.mediaQuality === "hd" ? t.chatRoom.qualityHd : t.chatRoom.qualityNormal}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={t.chatRoom.actionDelete}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPendingDeleteMediaMsg(m);
+                            }}
+                            className="absolute top-1.5 end-1.5 w-7 h-7 rounded-full bg-black/60 hover:bg-rose-600 text-white flex items-center justify-center shadow-sm transition-colors"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       );
                     }
                     return m.type === "image" ? (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setMediaModalOpen(false);
-                          setLightboxMenuOpen(false);
-                          setLightboxMedia({ msg: m, src, kind: "image" });
-                        }}
-                        className="aspect-square rounded-xl overflow-hidden bg-slate-100"
-                      >
-                        <img
-                          src={src}
-                          alt={m.fileName || t.chatRoom.photoLabel}
-                          className="w-full h-full object-cover"
-                        />
-                      </button>
+                      <div key={m.id} className="relative aspect-square">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingDeleteMediaMsg(null);
+                            setMediaModalOpen(false);
+                            setLightboxMenuOpen(false);
+                            setLightboxMedia({ msg: m, src, kind: "image" });
+                          }}
+                          className="w-full h-full rounded-xl overflow-hidden bg-slate-100 block"
+                        >
+                          <img
+                            src={src}
+                            alt={m.fileName || t.chatRoom.photoLabel}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t.chatRoom.actionDelete}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteMediaMsg(m);
+                          }}
+                          className="absolute top-1.5 end-1.5 w-7 h-7 rounded-full bg-black/60 hover:bg-rose-600 text-white flex items-center justify-center shadow-sm transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     ) : (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => {
-                          setMediaModalOpen(false);
-                          setLightboxMenuOpen(false);
-                          setLightboxMedia({ msg: m, src, kind: "video" });
-                        }}
-                        className="relative aspect-square rounded-xl overflow-hidden bg-black"
-                      >
-                        <video
-                          muted
-                          playsInline
-                          preload="metadata"
-                          className="w-full h-full object-cover"
-                          src={src}
-                        />
-                        <span className="absolute inset-0 flex items-center justify-center">
-                          <Play className="w-6 h-6 text-white fill-current" />
-                        </span>
-                      </button>
+                      <div key={m.id} className="relative aspect-square">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPendingDeleteMediaMsg(null);
+                            setMediaModalOpen(false);
+                            setLightboxMenuOpen(false);
+                            setLightboxMedia({ msg: m, src, kind: "video" });
+                          }}
+                          className="relative w-full h-full rounded-xl overflow-hidden bg-black block"
+                        >
+                          <video
+                            muted
+                            playsInline
+                            preload="metadata"
+                            className="w-full h-full object-cover"
+                            src={src}
+                          />
+                          <span className="absolute inset-0 flex items-center justify-center">
+                            <Play className="w-6 h-6 text-white fill-current" />
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t.chatRoom.actionDelete}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteMediaMsg(m);
+                          }}
+                          className="absolute top-1.5 end-1.5 w-7 h-7 rounded-full bg-black/60 hover:bg-rose-600 text-white flex items-center justify-center shadow-sm transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     );
                   })}
                 </div>
@@ -6851,6 +6986,14 @@ export function ChatRoom({
                           {formatDuration(m.durationSec || 1)} · {formatTime(m.createdAt, locale)}
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        aria-label={t.chatRoom.actionDelete}
+                        onClick={() => setPendingDeleteMediaMsg(m)}
+                        className="w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50 flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -6866,9 +7009,9 @@ export function ChatRoom({
                   {fileMessages.map((m) => (
                     <div
                       key={m.id}
-                      className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-3"
+                      className="p-3 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-center justify-between gap-2.5"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
                         <FileText className="w-5 h-5 text-[#167BE0] shrink-0" />
                         <div className="min-w-0">
                           <div className="text-sm font-semibold text-slate-900 truncate">
@@ -6879,13 +7022,29 @@ export function ChatRoom({
                           </div>
                         </div>
                       </div>
-                      <a
-                        href={`data:${m.mediaMimeType || "application/octet-stream"};base64,${m.mediaBase64}`}
-                        download={m.fileName || "sur_file"}
-                        className="px-3 py-1.5 rounded-lg bg-[#167BE0] text-white text-xs font-semibold shrink-0"
-                      >
-                        {t.chatRoom.downloadFile}
-                      </a>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDownloadMediaToDevice(m);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#167BE0] text-white text-xs font-semibold shrink-0 hover:bg-[#1268C4]"
+                        >
+                          {t.chatRoom.downloadFile}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={t.chatRoom.actionDelete}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteMediaMsg(m);
+                          }}
+                          className="w-8 h-8 rounded-full text-rose-500 hover:bg-rose-50 flex items-center justify-center shrink-0 transition-colors"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -8976,6 +9135,8 @@ export function ChatRoom({
             onClick={() => {
               setLightboxMenuOpen(false);
               setLightboxUiVisible(true);
+              setLightboxReactionExpanded(false);
+              setLightboxError("");
               setLightboxMedia(null);
             }}
           >
@@ -9083,58 +9244,66 @@ export function ChatRoom({
               }`}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="min-h-12 pt-1 flex items-center justify-between text-white">
+              <div className="min-h-12 pt-1 flex items-center gap-2 text-white">
                 <button
                   type="button"
                   onClick={() => {
                     setLightboxMenuOpen(false);
                     setLightboxUiVisible(true);
+                    setLightboxReactionExpanded(false);
+                    setLightboxError("");
                     setLightboxMedia(null);
                   }}
                   aria-label={t.profilePage.sections.closeLabel}
-                  className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center"
+                  className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center shrink-0"
                 >
                   <X className="w-5 h-5" />
                 </button>
 
-                <div className="text-center min-w-0 px-2">
-                  <div className="text-xs font-semibold text-white truncate max-w-[180px] tabular-nums drop-shadow-sm">
-                    {isAlbum
-                      ? `${albumIdx + 1} / ${albumItems.length}`
-                      : lightboxMedia.kind === "video"
-                        ? t.chatRoom.videoLabel
-                        : t.chatRoom.photoLabel}
+                <div className="flex-1 min-w-0 flex items-center justify-end gap-2">
+                  <div className="min-w-0 flex items-center justify-end gap-1.5 text-[11px] leading-tight text-white/95 font-medium drop-shadow-sm text-end">
+                    <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                    <span className="line-clamp-2">
+                      {t.chatRoom.mediaRetention30dShort}
+                    </span>
                   </div>
-                  <div className="text-[10px] text-slate-200 uppercase drop-shadow-sm">
-                    {lightboxMedia.msg.mediaQuality === "hd"
-                      ? t.chatRoom.qualityHd
-                      : t.chatRoom.qualityNormal}
-                    {lightboxMedia.msg.fileSize
-                      ? ` · ${formatBytes(lightboxMedia.msg.fileSize)}`
-                      : ""}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
+                    disabled={lightboxDownloading}
+                    onClick={() =>
+                      handleDownloadMediaToDevice(
+                        lightboxMedia.msg,
+                        lightboxMedia.src
+                      )
+                    }
                     aria-label={t.chatRoom.downloadFile}
                     title={t.chatRoom.downloadFile}
-                    className="w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] text-white flex items-center justify-center shadow-sm"
+                    className="w-9 h-9 rounded-full bg-[#167BE0] hover:bg-[#1268C4] disabled:opacity-75 text-white flex items-center justify-center shadow-sm shrink-0"
                   >
-                    <Download className="w-4 h-4" />
+                    {lightboxDownloading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
                   </button>
                   <button
                     type="button"
                     onClick={() => setLightboxMenuOpen((v) => !v)}
                     aria-label={t.chatRoom.mediaActionsAria}
-                    className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center"
+                    className="w-9 h-9 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center shrink-0"
                   >
                     <MoreVertical className="w-5 h-5" />
                   </button>
                 </div>
               </div>
+
+              {isAlbum && (
+                <div className="mt-1 flex justify-center pointer-events-none">
+                  <span className="px-2.5 py-0.5 rounded-full bg-black/50 text-[11px] font-semibold text-white/95 tabular-nums backdrop-blur-xs">
+                    {albumIdx + 1} / {albumItems.length}
+                  </span>
+                </div>
+              )}
 
               {lightboxMenuOpen && (
                 <div className="absolute end-3 top-[calc(env(safe-area-inset-top,0px)+3.5rem)] z-30 w-48 rounded-2xl bg-white text-slate-900 shadow-2xl py-1.5 overflow-hidden">
@@ -9142,7 +9311,10 @@ export function ChatRoom({
                     type="button"
                     onClick={() => {
                       setLightboxMenuOpen(false);
-                      handleDownloadMediaToDevice(lightboxMedia.msg);
+                      handleDownloadMediaToDevice(
+                        lightboxMedia.msg,
+                        lightboxMedia.src
+                      );
                     }}
                     className="w-full px-4 py-2.5 text-sm font-medium flex items-center gap-3 hover:bg-slate-50 text-start"
                   >
@@ -9183,16 +9355,30 @@ export function ChatRoom({
               )}
             </header>
 
-            {/* Translucent Floating Bottom Bar (Album Filmstrip + 30-Day Notice) */}
+            {/* Translucent Floating Bottom Bar (Album Filmstrip + Emoji Reactions) */}
             <div
-              className={`absolute bottom-0 inset-x-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent pt-3 pb-safe transition-opacity duration-200 ${
+              className={`absolute bottom-0 inset-x-0 z-20 bg-gradient-to-t from-black/90 via-black/60 to-transparent pt-4 pb-safe transition-opacity duration-200 ${
                 showChrome ? "opacity-100" : "opacity-0 pointer-events-none"
               }`}
               onClick={(e) => e.stopPropagation()}
             >
+              {(actionToast || lightboxError) && (
+                <div className="px-4 pb-2 flex justify-center">
+                  <span
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium shadow-lg backdrop-blur-md ${
+                      lightboxError
+                        ? "bg-rose-600/90 text-white"
+                        : "bg-slate-900/90 text-white border border-white/15"
+                    }`}
+                  >
+                    {lightboxError || actionToast}
+                  </span>
+                </div>
+              )}
+
               {/* Album Filmstrip Thumbnail Switcher */}
               {isAlbum && (
-                <div className="px-3 pb-2 flex items-center justify-center gap-1.5 overflow-x-auto no-scrollbar">
+                <div className="px-3 pb-2.5 flex items-center justify-center gap-1.5 overflow-x-auto no-scrollbar">
                   {albumItems.map((it, idx) => {
                     const thumbSrc = getMediaDataUrl(it);
                     const isActive = idx === albumIdx;
@@ -9243,32 +9429,92 @@ export function ChatRoom({
                 </div>
               )}
 
-              {/* 30-Day Media Retention Notice + Quick Save Bar */}
-              <div className="px-3.5 py-2 flex items-center justify-between gap-3 text-white">
-                <div className="flex items-center gap-2 min-w-0 text-xs text-slate-100 drop-shadow-sm">
-                  <Clock className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span className="truncate">
-                    {(() => {
-                      const expAt =
-                        lightboxMedia.msg.expiresAt ??
-                        lightboxMedia.msg.createdAt + 30 * 24 * 60 * 60 * 1000;
-                      const daysLeft = Math.max(
-                        1,
-                        Math.ceil((expAt - Date.now()) / (24 * 60 * 60 * 1000))
-                      );
-                      return `${t.chatRoom.mediaRetention30dNotice} (${daysLeft} ${t.chatRoom.mediaDaysLeftSuffix})`;
-                    })()}
-                  </span>
+              {/* Quick Reaction Emoji Bar (same emojis as text messages) */}
+              {!lightboxMedia.msg.viewOnce && (
+                <div className="px-3 pb-3 flex justify-center">
+                  <div className="w-full max-w-sm rounded-2xl bg-black/55 border border-white/15 backdrop-blur-md px-2 py-1.5 space-y-2 shadow-xl">
+                    <div className="flex items-center justify-between gap-1">
+                      {QUICK_REACTION_EMOJIS.map((emoji) => {
+                        const currentEmoji =
+                          messageReactions[lightboxMedia.msg.id]?.[currentUser.id] ??
+                          lightboxMedia.msg.reactions?.[currentUser.id];
+                        const selected = currentEmoji === emoji;
+                        return (
+                          <button
+                            key={emoji}
+                            type="button"
+                            aria-label={emoji}
+                            onClick={() => {
+                              handleToggleMessageReaction(
+                                lightboxMedia.msg.id,
+                                emoji
+                              );
+                            }}
+                            className={`w-10 h-10 rounded-full flex items-center justify-center text-[22px] leading-none transition-all active:scale-125 ${
+                              selected
+                                ? "bg-[#167BE0]/30 ring-2 ring-[#167BE0] scale-105"
+                                : "hover:bg-white/15"
+                            }`}
+                          >
+                            {emoji}
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        aria-label="+"
+                        onClick={() =>
+                          setLightboxReactionExpanded((prev) => !prev)
+                        }
+                        className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                          lightboxReactionExpanded
+                            ? "bg-[#167BE0] text-white"
+                            : "bg-white/15 text-white/90 hover:bg-white/25"
+                        }`}
+                      >
+                        {lightboxReactionExpanded ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <Plus className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+
+                    {lightboxReactionExpanded && (
+                      <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-white/15">
+                        {EXTRA_REACTION_EMOJIS.map((emoji) => {
+                          const currentEmoji =
+                            messageReactions[lightboxMedia.msg.id]?.[
+                              currentUser.id
+                            ] ?? lightboxMedia.msg.reactions?.[currentUser.id];
+                          const selected = currentEmoji === emoji;
+                          return (
+                            <button
+                              key={emoji}
+                              type="button"
+                              aria-label={emoji}
+                              onClick={() => {
+                                handleToggleMessageReaction(
+                                  lightboxMedia.msg.id,
+                                  emoji
+                                );
+                                setLightboxReactionExpanded(false);
+                              }}
+                              className={`w-9 h-9 rounded-full flex items-center justify-center text-[20px] leading-none transition-all active:scale-125 ${
+                                selected
+                                  ? "bg-[#167BE0]/30 ring-2 ring-[#167BE0] scale-105"
+                                  : "hover:bg-white/15"
+                              }`}
+                            >
+                              {emoji}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => handleDownloadMediaToDevice(lightboxMedia.msg)}
-                  className="px-3 py-1.5 rounded-xl bg-[#167BE0] hover:bg-[#1268C4] text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 shadow-sm"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{t.chatRoom.downloadFile}</span>
-                </button>
-              </div>
+              )}
             </div>
           </div>
         );

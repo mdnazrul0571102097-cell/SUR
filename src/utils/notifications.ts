@@ -49,6 +49,7 @@ interface SurBackNotificationsPlugin {
     msgVibrationEnabled?: boolean;
     messageTone?: string;
     mutedIdsCsv?: string;
+    blockedIdsCsv?: string;
   }) => Promise<void>;
   clearCallWatchCredentials?: () => Promise<void>;
   consumePendingCallAction?: () => Promise<{
@@ -144,6 +145,21 @@ export function formatIncomingMessagePreview(
     return msg.text?.trim() || t.chatRoom.attachContacts;
   }
   if (msg.type === "missed_call") {
+    const isBusy =
+      msg.text === "Outgoing Audio Call (Busy)" ||
+      msg.text === "Outgoing Video Call (Busy)";
+    if (isBusy) {
+      return msg.callType === "video"
+        ? t.chatRoom.outgoingVideoCallBusy
+        : t.chatRoom.outgoingAudioCallBusy;
+    }
+    const isDeclined =
+      msg.text === "Declined Audio Call" || msg.text === "Declined Video Call";
+    if (isDeclined) {
+      return msg.callType === "video"
+        ? t.chatRoom.declinedVideoCall
+        : t.chatRoom.declinedAudioCall;
+    }
     return msg.callType === "video"
       ? t.chatRoom.missedVideoCall
       : t.chatRoom.missedAudioCall;
@@ -340,6 +356,7 @@ export async function syncNativeCallWatchCredentials(opts: {
   msgVibrationEnabled?: boolean;
   messageTone?: string;
   mutedIdsCsv?: string;
+  blockedIdsCsv?: string;
 }): Promise<void> {
   const nativePlugin = getSurBackPlugin();
   if (!nativePlugin?.syncCallWatchCredentials) return;

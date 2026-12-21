@@ -23,6 +23,8 @@ import { TRANSLATIONS } from "../i18n/translations";
 import { useBackHandler } from "../utils/backNavigation";
 import {
   CALL_RING_TIMEOUT_SEC,
+  playCallBusyTone,
+  playCallDeclinedTone,
   startCallRingback,
   startOutgoingDialTone,
   stopAllAppSounds,
@@ -68,7 +70,11 @@ interface VoiceCallModalProps {
   vibrationEnabled?: boolean;
   suppressIncomingRingback?: boolean;
   onCallIdReady?: (callId: string) => void;
-  onClose: (endedAsMissed?: boolean) => void;
+  onClose: (
+    endedAsMissed?: boolean,
+    endedAsDeclined?: boolean,
+    endedAsBusy?: boolean
+  ) => void;
   onDeclineWithMessage?: (text: string) => void | Promise<void>;
   onOpenPeerChat?: () => void;
 }
@@ -259,7 +265,10 @@ export function VoiceCallModal({
   audioOutputRef.current = audioOutput;
   const autoAcceptRef = useRef(autoAccept);
   autoAcceptRef.current = autoAccept;
+  const callSoundEnabledRef = useRef(callSoundEnabled);
+  callSoundEnabledRef.current = callSoundEnabled;
   const autoAcceptedForCallRef = useRef<string | null>(null);
+  const [remoteEndNotice, setRemoteEndNotice] = useState("");
 
   const isVideo = callType === "video";
   const isDemoOrGroupPeer = Boolean(
@@ -734,6 +743,7 @@ export function VoiceCallModal({
           facing: "user",
           wantAudio: initialPhase !== "incoming",
         });
+        void notifyNativeAudioOutput(audioOutputRef.current);
       }
 
       if (cancelled || !mountedRef.current) return;
@@ -759,7 +769,33 @@ export function VoiceCallModal({
               void rtcSessionRef.current?.close();
               rtcSessionRef.current = null;
               stopAllMediaResources();
-              onCloseRef.current(status === "missed");
+              if (status === "busy") {
+                setRemoteEndNotice(t.callModal.callBusy);
+                playCallBusyTone(callSoundEnabledRef.current);
+                setTimeout(() => {
+                  if (mountedRef.current) {
+                    setRemoteEndNotice("");
+                    onCloseRef.current(false, false, true);
+                  }
+                }, 1250);
+                return;
+              }
+              if (status === "rejected") {
+                setRemoteEndNotice(
+                  callType === "video"
+                    ? t.chatRoom.declinedVideoCall
+                    : t.chatRoom.declinedAudioCall
+                );
+                playCallDeclinedTone(callSoundEnabledRef.current);
+                setTimeout(() => {
+                  if (mountedRef.current) {
+                    setRemoteEndNotice("");
+                    onCloseRef.current(false, false, false);
+                  }
+                }, 950);
+                return;
+              }
+              onCloseRef.current(status === "missed", false, false);
             },
             onConnectionStateChange: (state) => {
               if (mountedRef.current) setRtcState(state);
@@ -1032,6 +1068,7 @@ export function VoiceCallModal({
 
   const handleEndCall = useCallback(() => {
     const wasMissed = phase === "outgoing";
+    const wasDeclined = phase === "incoming";
     const terminalStatus =
       phase === "incoming"
         ? "rejected"
@@ -1046,7 +1083,7 @@ export function VoiceCallModal({
     }
     broadcastSignal("call:end");
     stopAllMediaResources();
-    onClose(wasMissed);
+    onClose(wasMissed, wasDeclined);
   }, [broadcastSignal, callId, onClose, phase, stopAllMediaResources]);
 
   const handleAcceptCall = useCallback(async () => {
@@ -1071,8 +1108,10 @@ export function VoiceCallModal({
         facing: facingMode,
         wantAudio: true,
       });
+      void notifyNativeAudioOutput(audioOutputRef.current);
     } else if (stream) {
       enforceCallAudioTrackProcessing(stream);
+      void notifyNativeAudioOutput(audioOutputRef.current);
     }
 
     if (rtcSessionRef.current) {
@@ -1096,6 +1135,24 @@ export function VoiceCallModal({
     autoAcceptedForCallRef.current = key;
     void handleAcceptCall();
   }, [peer, autoAccept, phase, callId, handleAcceptCall]);
+
+  // Cleanly end active call when user accepts a Call Waiting call via "End & Answer"
+  useEffect(() => {
+    const onForceEndForWaiting = () => {
+      dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
+      stopAllAppSounds();
+      if (rtcSessionRef.current) {
+        void rtcSessionRef.current.close("ended");
+        rtcSessionRef.current = null;
+      }
+      broadcastSignal("call:end");
+      stopAllMediaResources();
+    };
+    window.addEventListener("sur:force-end-call-for-waiting", onForceEndForWaiting);
+    return () => {
+      window.removeEventListener("sur:force-end-call-for-waiting", onForceEndForWaiting);
+    };
+  }, [broadcastSignal, callId, stopAllMediaResources]);
 
   useEffect(() => {
     const onAutoAccept = (ev: Event) => {
@@ -1164,7 +1221,7 @@ export function VoiceCallModal({
       if (onDeclineWithMessage) {
         await onDeclineWithMessage(text);
       }
-      onClose(false);
+      onClose(false, true);
     },
     [broadcastSignal, onClose, onDeclineWithMessage, stopAllMediaResources]
   );
@@ -1177,7 +1234,7 @@ export function VoiceCallModal({
     }
     broadcastSignal("call:end");
     stopAllMediaResources();
-    onClose(false);
+    onClose(false, true);
     onOpenPeerChat?.();
   }, [broadcastSignal, onClose, onOpenPeerChat, stopAllMediaResources]);
 
@@ -1478,11 +1535,13 @@ export function VoiceCallModal({
               } ${phase !== "active" ? "animate-pulse" : ""}`}
             />
             <span className="tabular-nums">
-              {phase === "incoming"
-                ? t.callModal.incomingCall
-                : phase === "active"
-                  ? formattedTimer
-                  : t.callModal.calling}
+              {remoteEndNotice
+                ? remoteEndNotice
+                : phase === "incoming"
+                  ? t.callModal.incomingCall
+                  : phase === "active"
+                    ? formattedTimer
+                    : t.callModal.calling}
             </span>
           </div>
 

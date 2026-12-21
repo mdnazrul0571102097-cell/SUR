@@ -5,9 +5,12 @@ import android.app.KeyguardManager;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -28,13 +31,13 @@ public class SurCallWatchService extends Service {
     private static final int FOREGROUND_ID = 77099;
     private static final int ALARM_REQUEST_CODE = 77100;
     private static final long POLL_INTERVAL_SEC = 4L;
-    private static final long DOZE_HEARTBEAT_MS = 20_000L;
+    private static final long DOZE_HEARTBEAT_MS = 15_000L;
     private static final long MESSAGE_CLOCK_SKEW_MS = 5_000L;
     static final String ACTION_POLL_NOW = "com.sur.messaging.ACTION_POLL_NOW";
 
     private ScheduledExecutorService scheduler;
     private String currentRingingCallId = "";
-    private int pollTick = 0;
+    private BroadcastReceiver screenStateReceiver;
 
     static void ensureRunning(Context ctx) {
         startInternal(ctx, false);
@@ -145,8 +148,39 @@ public class SurCallWatchService extends Service {
         super.onCreate();
         SurCallNotificationHelper.ensureCallNotificationChannels(this);
         promoteForeground();
+        registerScreenStateReceiver();
         startPolling();
         scheduleNextDozeWakeup(this, DOZE_HEARTBEAT_MS);
+    }
+
+    private void registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return;
+        screenStateReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || SurCallPrefs.getUid(context).isEmpty()) return;
+                String action = intent.getAction();
+                if (Intent.ACTION_SCREEN_OFF.equals(action) || Intent.ACTION_USER_PRESENT.equals(action)) {
+                    scheduleNextDozeWakeup(context, DOZE_HEARTBEAT_MS);
+                    ScheduledExecutorService exec = scheduler;
+                    if (exec != null && !exec.isShutdown()) {
+                        exec.execute(() -> runBackgroundPollTick(true));
+                    }
+                }
+            }
+        };
+        try {
+            IntentFilter filter = new IntentFilter();
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(screenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenStateReceiver, filter);
+            }
+        } catch (Throwable ignored) {
+            screenStateReceiver = null;
+        }
     }
 
     @Override
@@ -186,6 +220,13 @@ public class SurCallWatchService extends Service {
 
     @Override
     public void onDestroy() {
+        if (screenStateReceiver != null) {
+            try {
+                unregisterReceiver(screenStateReceiver);
+            } catch (Throwable ignored) {
+            }
+            screenStateReceiver = null;
+        }
         if (scheduler != null) {
             scheduler.shutdownNow();
             scheduler = null;
@@ -243,6 +284,7 @@ public class SurCallWatchService extends Service {
         }
 
         PowerManager.WakeLock wl = null;
+        WifiManager.WifiLock wifiLock = null;
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
@@ -252,14 +294,30 @@ public class SurCallWatchService extends Service {
             }
         } catch (Throwable ignored) {
         }
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                @SuppressWarnings("deprecation")
+                int wifiMode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                wifiLock = wm.createWifiLock(wifiMode, "sur:callWatchWifi");
+                wifiLock.setReferenceCounted(false);
+                wifiLock.acquire();
+            }
+        } catch (Throwable ignored) {
+        }
 
         try {
             pollFirestoreForRingingCall();
-            pollTick++;
-            if (forceMessages || pollTick % 2 == 0) {
-                pollFirestoreForNewMessages();
-            }
+            pollFirestoreForNewMessages();
         } finally {
+            if (wifiLock != null) {
+                try {
+                    if (wifiLock.isHeld()) wifiLock.release();
+                } catch (Throwable ignored) {
+                }
+            }
             if (wl != null) {
                 try {
                     if (wl.isHeld()) wl.release();
@@ -383,8 +441,9 @@ public class SurCallWatchService extends Service {
                         return;
                     }
 
-                    // Enforce hidden chat & privacy call filters
-                    if (SurCallPrefs.isHiddenCaller(this, newestCallerId)) {
+                    // Enforce blocked users, hidden chat & privacy call filters
+                    if (SurCallPrefs.isBlockedUser(this, newestCallerId)
+                        || SurCallPrefs.isHiddenCaller(this, newestCallerId)) {
                         SurCallNotificationHelper.declineCallEverywhere(this, newestCallId);
                         return;
                     }
@@ -395,6 +454,12 @@ public class SurCallWatchService extends Service {
                     }
                     if ("contacts".equals(whoCanCall) && !SurCallPrefs.isKnownContact(this, newestCallerId)) {
                         SurCallNotificationHelper.declineCallEverywhere(this, newestCallId);
+                        return;
+                    }
+
+                    // Never ring or launch full-screen UI on top of an already active call
+                    if (SurBackPlugin.isCallActive()) {
+                        SurCallNotificationHelper.busyCallEverywhere(this, newestCallId);
                         return;
                     }
 
@@ -523,7 +588,8 @@ public class SurCallWatchService extends Service {
                         String peerId = isGroup ? convId : findOtherParticipant(fields, uid);
                         if (peerId.isEmpty()) peerId = senderId;
 
-                        if (SurCallPrefs.isMutedConversation(this, peerId)
+                        if ((!isGroup && (SurCallPrefs.isBlockedUser(this, peerId) || SurCallPrefs.isBlockedUser(this, senderId)))
+                            || SurCallPrefs.isMutedConversation(this, peerId)
                             || SurCallPrefs.isHiddenCaller(this, peerId)) {
                             SurCallPrefs.markMessageNotified(this, msgId);
                             continue;
@@ -602,7 +668,15 @@ public class SurCallWatchService extends Service {
                 base = text.isEmpty() ? "Contact" : text;
             } else if ("missed_call".equals(type)) {
                 String ct = readStr(msgFields, "callType");
-                base = "video".equals(ct) ? "Missed video call" : "Missed audio call";
+                boolean isDeclined = "Declined Audio Call".equals(text) || "Declined Video Call".equals(text);
+                boolean isBusy = "Outgoing Audio Call (Busy)".equals(text) || "Outgoing Video Call (Busy)".equals(text);
+                if (isBusy) {
+                    base = "video".equals(ct) ? "Outgoing video call (Busy)" : "Outgoing audio call (Busy)";
+                } else if (isDeclined) {
+                    base = "video".equals(ct) ? "Declined video call" : "Declined audio call";
+                } else {
+                    base = "video".equals(ct) ? "Missed video call" : "Missed audio call";
+                }
             } else {
                 base = text.isEmpty() ? "New message" : text;
             }

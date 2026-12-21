@@ -60,7 +60,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         SurBackPlugin.setAppForegroundState(false);
-        SurCallWatchService.ensureRunning(this);
+        SurCallWatchService.ensureRunningWithPollNow(this);
         super.onPause();
     }
 

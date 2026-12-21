@@ -247,6 +247,9 @@ export interface TranslationStrings {
     surVideoCall: string;
     accept: string;
     decline: string;
+    callBusy: string;
+    callWaiting: string;
+    endAndAnswer: string;
     message: string;
     quickReplyTitle: string;
     quickReply1: string;
@@ -310,6 +313,10 @@ export interface TranslationStrings {
     lastSeenPrefix: string;
     missedAudioCall: string;
     missedVideoCall: string;
+    declinedAudioCall: string;
+    declinedVideoCall: string;
+    outgoingAudioCallBusy: string;
+    outgoingVideoCallBusy: string;
     outgoingAudioCall: string;
     outgoingVideoCall: string;
     audioCallAction: string;
@@ -424,6 +431,7 @@ export interface TranslationStrings {
     autoDelete30d: string;
     autoDeleteBanner: string;
     mediaRetention30dNotice: string;
+    mediaRetention30dShort: string;
     mediaDaysLeftSuffix: string;
     savedToDeviceToast: string;
     menuReport: string;
@@ -1024,6 +1032,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       surVideoCall: "SUR VIDEO CALL",
       accept: "Accept",
       decline: "Decline",
+      callBusy: "Busy · On another call",
+      callWaiting: "Call waiting",
+      endAndAnswer: "End & Answer",
       message: "Message",
       quickReplyTitle: "Decline with message",
       quickReply1: "Can't talk right now.",
@@ -1087,6 +1098,10 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "Last seen",
       missedAudioCall: "Missed Audio Call",
       missedVideoCall: "Missed Video Call",
+      declinedAudioCall: "Declined Audio Call",
+      declinedVideoCall: "Declined Video Call",
+      outgoingAudioCallBusy: "Outgoing Audio Call (Busy)",
+      outgoingVideoCallBusy: "Outgoing Video Call (Busy)",
       outgoingAudioCall: "Outgoing Audio Call",
       outgoingVideoCall: "Outgoing Video Call",
       audioCallAction: "Audio Call",
@@ -1201,6 +1216,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       autoDelete30d: "30 Days",
       autoDeleteBanner: "Auto-Delete active",
       mediaRetention30dNotice: "Photos & videos auto-delete after 30 days · Save to keep",
+      mediaRetention30dShort: "Photos & videos delete after 30 days",
       mediaDaysLeftSuffix: "days left",
       savedToDeviceToast: "Saved to your phone",
       menuReport: "Report",
@@ -1766,6 +1782,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       surVideoCall: "SUR ভিডিও কল",
       accept: "রিসিভ",
       decline: "কেটে দিন",
+      callBusy: "ব্যস্ত · অন্য কলে আছেন",
+      callWaiting: "কল ওয়েটিং",
+      endAndAnswer: "কেটে ধরুন",
       message: "মেসেজ",
       quickReplyTitle: "মেসেজ দিয়ে কল কাটুন",
       quickReply1: "এখন কথা বলতে পারছি না।",
@@ -1829,6 +1848,10 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "শেষ দেখা",
       missedAudioCall: "মিসড অডিও কল",
       missedVideoCall: "মিসড ভিডিও কল",
+      declinedAudioCall: "কল কেটে দেওয়া হয়েছে",
+      declinedVideoCall: "ভিডিও কল কেটে দেওয়া হয়েছে",
+      outgoingAudioCallBusy: "আউটগোয়িং অডিও কল (ব্যস্ত)",
+      outgoingVideoCallBusy: "আউটগোয়িং ভিডিও কল (ব্যস্ত)",
       outgoingAudioCall: "আউটগোয়িং অডিও কল",
       outgoingVideoCall: "আউটগোয়িং ভিডিও কল",
       audioCallAction: "অডিও কল",
@@ -1943,6 +1966,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       autoDelete30d: "৩০ দিন",
       autoDeleteBanner: "অটো-ডিলিট চালু",
       mediaRetention30dNotice: "ফটো ও ভিডিও ৩০ দিন পর স্বয়ংক্রিয়ভাবে মুছে যায় · রাখতে সেভ করুন",
+      mediaRetention30dShort: "ফটো ও ভিডিও ৩০ দিন পর মুছে যাবে",
       mediaDaysLeftSuffix: "দিন বাকি",
       savedToDeviceToast: "ফোনে সেভ হয়েছে",
       menuReport: "রিপোর্ট",
@@ -2507,6 +2531,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       surVideoCall: "مكالمة فيديو SUR",
       accept: "رد",
       decline: "رفض",
+      callBusy: "مشغول · في مكالمة أخرى",
+      callWaiting: "مكالمة قيد الانتظار",
+      endAndAnswer: "إنهاء والرد",
       message: "رسالة",
       quickReplyTitle: "رفض مع رسالة",
       quickReply1: "لا أستطيع التحدث الآن.",
@@ -2570,6 +2597,10 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "آخر ظهور",
       missedAudioCall: "مكالمة صوتية فائتة",
       missedVideoCall: "مكالمة فيديو فائتة",
+      declinedAudioCall: "مكالمة صوتية مرفوضة",
+      declinedVideoCall: "مكالمة فيديو مرفوضة",
+      outgoingAudioCallBusy: "مكالمة صوتية صادرة (مشغول)",
+      outgoingVideoCallBusy: "مكالمة فيديو صادرة (مشغول)",
       outgoingAudioCall: "مكالمة صوتية صادرة",
       outgoingVideoCall: "مكالمة فيديو صادرة",
       audioCallAction: "مكالمة صوتية",
@@ -2684,6 +2715,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       autoDelete30d: "30 يوماً",
       autoDeleteBanner: "الحذف التلقائي مفعّل",
       mediaRetention30dNotice: "تُحذف الصور والفيديوهات تلقائياً بعد 30 يوماً · احفظها للاحتفاظ بها",
+      mediaRetention30dShort: "تُحذف الصور والفيديوهات بعد 30 يوماً",
       mediaDaysLeftSuffix: "أيام متبقية",
       savedToDeviceToast: "تم الحفظ في هاتفك",
       menuReport: "إبلاغ",
@@ -3248,6 +3280,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       surVideoCall: "SUR ویڈیو کال",
       accept: "قبول کریں",
       decline: "مسترد",
+      callBusy: "مصروف · دوسری کال پر ہیں",
+      callWaiting: "کال ویٹنگ",
+      endAndAnswer: "ختم کر کے اٹھائیں",
       message: "پیغام",
       quickReplyTitle: "پیغام کے ساتھ کال کاٹیں",
       quickReply1: "ابھی بات نہیں کر سکتا۔",
@@ -3311,6 +3346,10 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "آخری بار دیکھا گیا",
       missedAudioCall: "مسڈ آڈیو کال",
       missedVideoCall: "مسڈ ویڈیو کال",
+      declinedAudioCall: "رد شدہ آڈیو کال",
+      declinedVideoCall: "رد شدہ ویڈیو کال",
+      outgoingAudioCallBusy: "آؤٹ گوئنگ آڈیو کال (مصروف)",
+      outgoingVideoCallBusy: "آؤٹ گوئنگ ویڈیو کال (مصروف)",
       outgoingAudioCall: "آؤٹ گوئنگ آڈیو کال",
       outgoingVideoCall: "آؤٹ گوئنگ ویڈیو کال",
       audioCallAction: "آڈیو کال",
@@ -3425,6 +3464,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       autoDelete30d: "30 دن",
       autoDeleteBanner: "آٹو ڈیلیٹ فعال ہے",
       mediaRetention30dNotice: "تصاویر اور ویڈیوز 30 دن بعد خودکار حذف ہو جاتی ہیں · محفوظ کرنے کے لیے سیو کریں",
+      mediaRetention30dShort: "تصاویر اور ویڈیوز 30 دن بعد حذف ہو جائیں گی",
       mediaDaysLeftSuffix: "دن باقی",
       savedToDeviceToast: "فون میں محفوظ ہو گیا",
       menuReport: "رپورٹ",
@@ -3989,6 +4029,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       surVideoCall: "SUR वीडियो कॉल",
       accept: "उठाएं",
       decline: "काटें",
+      callBusy: "व्यस्त · दूसरी कॉल पर हैं",
+      callWaiting: "कॉल वेटिंग",
+      endAndAnswer: "काटकर उठाएं",
       message: "संदेश",
       quickReplyTitle: "संदेश भेजकर कॉल काटें",
       quickReply1: "अभी बात नहीं कर सकता।",
@@ -4053,6 +4096,10 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "अंतिम बार देखा गया",
       missedAudioCall: "मिस्ड ऑडियो कॉल",
       missedVideoCall: "मिस्ड वीडियो कॉल",
+      declinedAudioCall: "अस्वीकृत ऑडियो कॉल",
+      declinedVideoCall: "अस्वीकृत वीडियो कॉल",
+      outgoingAudioCallBusy: "आउटगोइंग ऑडियो कॉल (व्यस्त)",
+      outgoingVideoCallBusy: "आउटगोइंग वीडियो कॉल (व्यस्त)",
       outgoingAudioCall: "आउटगोइंग ऑडियो कॉल",
       outgoingVideoCall: "आउटगोइंग वीडियो कॉल",
       audioCallAction: "ऑडियो कॉल",
@@ -4167,6 +4214,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       autoDelete30d: "30 दिन",
       autoDeleteBanner: "ऑटो-डिलीट सक्रिय",
       mediaRetention30dNotice: "फ़ोटो और वीडियो 30 दिन बाद अपने आप हट जाते हैं · रखने के लिए सेव करें",
+      mediaRetention30dShort: "फ़ोटो व वीडियो 30 दिन बाद हट जाएंगे",
       mediaDaysLeftSuffix: "दिन शेष",
       savedToDeviceToast: "फ़ोन में सेव हो गया",
       menuReport: "रिपोर्ट",
@@ -4733,6 +4781,9 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       surVideoCall: "VIDEOLLAMADA SUR",
       accept: "Aceptar",
       decline: "Rechazar",
+      callBusy: "Ocupado · En otra llamada",
+      callWaiting: "Llamada en espera",
+      endAndAnswer: "Colgar y responder",
       message: "Mensaje",
       quickReplyTitle: "Rechazar con mensaje",
       quickReply1: "No puedo hablar ahora.",
@@ -4797,6 +4848,10 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       lastSeenPrefix: "Última vez",
       missedAudioCall: "Llamada de voz perdida",
       missedVideoCall: "Videollamada perdida",
+      declinedAudioCall: "Llamada de voz rechazada",
+      declinedVideoCall: "Videollamada rechazada",
+      outgoingAudioCallBusy: "Llamada de voz saliente (Ocupado)",
+      outgoingVideoCallBusy: "Videollamada saliente (Ocupado)",
       outgoingAudioCall: "Llamada de voz saliente",
       outgoingVideoCall: "Videollamada saliente",
       audioCallAction: "Llamada de voz",
@@ -4911,6 +4966,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       autoDelete30d: "30 días",
       autoDeleteBanner: "Auto-eliminar activo",
       mediaRetention30dNotice: "Fotos y videos se borran tras 30 días · Guarda para conservar",
+      mediaRetention30dShort: "Fotos y videos se borran tras 30 días",
       mediaDaysLeftSuffix: "días restantes",
       savedToDeviceToast: "Guardado en tu teléfono",
       menuReport: "Reportar",

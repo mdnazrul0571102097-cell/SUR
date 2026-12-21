@@ -26,6 +26,7 @@ final class SurCallPrefs {
     private static final String KEY_MSG_VIBRATE = "msg_vibrate";
     private static final String KEY_MSG_TONE = "msg_tone";
     private static final String KEY_MUTED_IDS = "muted_ids";
+    private static final String KEY_BLOCKED_IDS = "blocked_ids";
     private static final String KEY_LAST_MSG_CHECKED_AT = "last_msg_checked_at";
     private static final String KEY_NOTIFIED_MSG_IDS = "notified_msg_ids";
 
@@ -207,6 +208,16 @@ final class SurCallPrefs {
     static boolean isMutedConversation(Context ctx, String peerId) {
         if (peerId == null || peerId.isEmpty()) return false;
         return parseCsvSet(prefs(ctx).getString(KEY_MUTED_IDS, "")).contains(peerId);
+    }
+
+    static void saveBlockedIds(Context ctx, String blockedIdsCsv) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putString(KEY_BLOCKED_IDS, blockedIdsCsv != null ? blockedIdsCsv : "").apply();
+    }
+
+    static boolean isBlockedUser(Context ctx, String userId) {
+        if (ctx == null || userId == null || userId.isEmpty()) return false;
+        return parseCsvSet(prefs(ctx).getString(KEY_BLOCKED_IDS, "")).contains(userId);
     }
 
     static long getLastMsgCheckedAt(Context ctx) {

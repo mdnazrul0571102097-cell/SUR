@@ -37,8 +37,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 final class SurCallNotificationHelper {
-    static final String CALL_CHANNEL_ID = "sur_incoming_calls_v3";
-    private static final String LEGACY_CALL_CHANNEL_ID = "sur_incoming_calls_v2";
+    static final String CALL_CHANNEL_ID = "sur_incoming_calls_v4";
+    private static final String[] LEGACY_CALL_CHANNEL_IDS = new String[] {
+        "sur_incoming_calls_v3",
+        "sur_incoming_calls_v2"
+    };
     static final String WATCH_SERVICE_CHANNEL_ID = "sur_call_watch_service_v1";
     static final String ACTION_DECLINE_CALL = "com.sur.messaging.ACTION_DECLINE_CALL";
     static final String ACTION_DISMISS_INCOMING_UI = "com.sur.messaging.ACTION_DISMISS_INCOMING_UI";
@@ -154,10 +157,12 @@ final class SurCallNotificationHelper {
                 (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
 
-            if (nm.getNotificationChannel(LEGACY_CALL_CHANNEL_ID) != null) {
-                try {
-                    nm.deleteNotificationChannel(LEGACY_CALL_CHANNEL_ID);
-                } catch (Throwable ignored) {
+            for (String legacyId : LEGACY_CALL_CHANNEL_IDS) {
+                if (nm.getNotificationChannel(legacyId) != null) {
+                    try {
+                        nm.deleteNotificationChannel(legacyId);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
 
@@ -330,6 +335,19 @@ final class SurCallNotificationHelper {
         String callType,
         Bitmap avatarBitmap
     ) {
+        postIncomingCallBanner(ctx, callId, callerId, callerName, callerPhone, callType, avatarBitmap, true);
+    }
+
+    static void postIncomingCallBanner(
+        Context ctx,
+        String callId,
+        String callerId,
+        String callerName,
+        String callerPhone,
+        String callType,
+        Bitmap avatarBitmap,
+        boolean isFirstAlert
+    ) {
         if (ctx == null || callId == null || callId.trim().isEmpty()) return;
         if (isIncomingActivityResumedFor(callId)) return;
 
@@ -395,8 +413,8 @@ final class SurCallNotificationHelper {
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setOngoing(true)
                 .setAutoCancel(false)
-                .setOnlyAlertOnce(true)
-                .setSilent(true)
+                .setOnlyAlertOnce(!isFirstAlert)
+                .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
                 .setTimeoutAfter(32_000L)
                 .setContentIntent(contentPi)
                 .setFullScreenIntent(fullScreenPi, true);
@@ -495,7 +513,7 @@ final class SurCallNotificationHelper {
         Intent fullScreenIntent = buildFullScreenCallIntent(appCtx, callId, callerId, safeName, safePhone, safeType);
 
         if (!isIncomingActivityResumedFor(callId)) {
-            postIncomingCallBanner(appCtx, callId, callerId, safeName, safePhone, safeType, existingAvatar);
+            postIncomingCallBanner(appCtx, callId, callerId, safeName, safePhone, safeType, existingAvatar, true);
         }
 
         try {
@@ -518,7 +536,7 @@ final class SurCallNotificationHelper {
             }
             // Update heads-up banner only if IncomingCallActivity is NOT covering the screen
             if (!isIncomingActivityResumedFor(callId)) {
-                postIncomingCallBanner(appCtx, callId, callerId, safeName, safePhone, safeType, bmp);
+                postIncomingCallBanner(appCtx, callId, callerId, safeName, safePhone, safeType, bmp, false);
             }
         });
     }
@@ -730,7 +748,15 @@ final class SurCallNotificationHelper {
         SurBackPlugin.dispatchDeclineToWebView(cleanCallId);
 
         // 2. Also update Firestore directly over REST so caller stops ringing even if app process was killed
-        NETWORK_EXEC.execute(() -> patchCallRejectedInFirestore(appCtx, cleanCallId));
+        NETWORK_EXEC.execute(() -> patchCallStatusInFirestore(appCtx, cleanCallId, "rejected"));
+    }
+
+    static void busyCallEverywhere(Context ctx, String callId) {
+        if (ctx == null || callId == null || callId.trim().isEmpty()) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String cleanCallId = callId.trim();
+        SurCallPrefs.markCallHandled(appCtx, cleanCallId);
+        NETWORK_EXEC.execute(() -> patchCallStatusInFirestore(appCtx, cleanCallId, "busy"));
     }
 
     static String ensureValidFirebaseIdToken(Context ctx) {
@@ -780,10 +806,11 @@ final class SurCallNotificationHelper {
         return forceRefresh ? "" : idToken;
     }
 
-    private static void patchCallRejectedInFirestore(Context ctx, String callId) {
+    private static void patchCallStatusInFirestore(Context ctx, String callId, String status) {
         String uid = SurCallPrefs.getUid(ctx);
         String projectId = SurCallPrefs.getProjectId(ctx);
         if (uid.isEmpty() || projectId.isEmpty()) return;
+        String safeStatus = (status != null && !status.trim().isEmpty()) ? status.trim() : "rejected";
 
         for (int attempt = 0; attempt < 2; attempt++) {
             String idToken = ensureValidFirebaseIdToken(ctx, attempt > 0);
@@ -808,7 +835,7 @@ final class SurCallNotificationHelper {
 
                 long now = System.currentTimeMillis();
                 JSONObject fields = new JSONObject();
-                fields.put("status", new JSONObject().put("stringValue", "rejected"));
+                fields.put("status", new JSONObject().put("stringValue", safeStatus));
                 fields.put("endedBy", new JSONObject().put("stringValue", uid));
                 fields.put("updatedAt", new JSONObject().put("integerValue", String.valueOf(now)));
 

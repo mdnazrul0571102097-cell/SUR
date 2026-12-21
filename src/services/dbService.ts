@@ -2632,7 +2632,8 @@ class SurDatabaseService {
     }) => Promise<{
       firestoreFields: Record<string, unknown>;
       returnExtras?: Partial<Message>;
-    }>
+    }>,
+    customMsgId?: string
   ): Promise<Message> {
     const uid = requireFirebaseUid();
     if (!receiverId || typeof receiverId !== "string") {
@@ -2640,7 +2641,11 @@ class SurDatabaseService {
     }
     const convId = getConversationId(uid, receiverId);
     const isGroup = receiverId.startsWith("grp_");
-    const msgId = makeId("msg");
+    const safeCustomId =
+      customMsgId && /^[a-zA-Z0-9_-]{1,200}$/.test(customMsgId)
+        ? customMsgId
+        : "";
+    const msgId = safeCustomId || makeId("msg");
     const createdAt = Date.now();
 
     if (isBrowserOffline()) {
@@ -2958,18 +2963,79 @@ class SurDatabaseService {
   async sendMissedCallMessage(
     token: string,
     receiverId: string,
-    callType: "audio" | "video"
+    callType: "audio" | "video",
+    callId?: string
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendMissedCallMessage(token, receiverId, callType);
     }
-    return this.persistMessage(receiverId, async () => ({
-      firestoreFields: {
-        type: "missed_call",
-        callType,
-        text: callType === "video" ? "Missed Video Call" : "Missed Audio Call",
-      },
-    }));
+    const cleanCallId = (callId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    const deterministicId = cleanCallId ? `msg_missed_${cleanCallId}` : undefined;
+    return this.persistMessage(
+      receiverId,
+      async () => ({
+        firestoreFields: {
+          type: "missed_call",
+          callType,
+          text: callType === "video" ? "Missed Video Call" : "Missed Audio Call",
+        },
+      }),
+      deterministicId
+    );
+  }
+
+  async sendDeclinedCallMessage(
+    token: string,
+    receiverId: string,
+    callType: "audio" | "video",
+    callId?: string
+  ): Promise<Message> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.sendDeclinedCallMessage(token, receiverId, callType);
+    }
+    const cleanCallId = (callId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    const deterministicId = cleanCallId ? `msg_declined_${cleanCallId}` : undefined;
+    return this.persistMessage(
+      receiverId,
+      async () => ({
+        firestoreFields: {
+          type: "missed_call",
+          callType,
+          text:
+            callType === "video"
+              ? "Declined Video Call"
+              : "Declined Audio Call",
+        },
+      }),
+      deterministicId
+    );
+  }
+
+  async sendBusyCallMessage(
+    token: string,
+    receiverId: string,
+    callType: "audio" | "video",
+    callId?: string
+  ): Promise<Message> {
+    if (token.startsWith("local_tok_")) {
+      return localStore.sendBusyCallMessage(token, receiverId, callType);
+    }
+    const cleanCallId = (callId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    const deterministicId = cleanCallId ? `msg_busy_${cleanCallId}` : undefined;
+    return this.persistMessage(
+      receiverId,
+      async () => ({
+        firestoreFields: {
+          type: "missed_call",
+          callType,
+          text:
+            callType === "video"
+              ? "Outgoing Video Call (Busy)"
+              : "Outgoing Audio Call (Busy)",
+        },
+      }),
+      deterministicId
+    );
   }
 
   async clearPrivateMessages(
