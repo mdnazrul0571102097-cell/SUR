@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-B7C6XXbV.js","assets/volume-x-B2an-rti.js","assets/share-2-n6xtm85i.js","assets/mediaCompress-CW_pd014.js","assets/volume-2-BE61Sm00.js","assets/ChatRoom-BLT2v_iN.js","assets/wallpaperPresets-CfNJ4gxZ.js","assets/shield-alert-DBVMpdTC.js","assets/sparkles-CITsBfNC.js","assets/VoiceCallModal-DpSbjb9o.js","assets/smartphone-DzhLS9dY.js","assets/ProfileModal-Dz4i1qy7.js","assets/AppLockScreen-De8X0eS_.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CMVgODl_.js","assets/volume-x-BSQ4ow1G.js","assets/share-2-C9y_NVZL.js","assets/mediaCompress-Bsu3jkx3.js","assets/volume-2-2XkguH8E.js","assets/ChatRoom-C2jVMMTa.js","assets/wallpaperPresets-x54iXcZF.js","assets/shield-alert-DcxjK0Ix.js","assets/sparkles-BaGPTdH5.js","assets/VoiceCallModal-CgsbBDuF.js","assets/smartphone-DZtPfi9D.js","assets/ProfileModal-DDqpRf51.js","assets/AppLockScreen-CEhu4xC_.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -80407,9 +80407,25 @@ var require_jsQR = /* @__PURE__ */ __commonJSMin(((exports, module, this$1) => {
 		])["default"];
 	});
 }));
-// src/utils/clientTranslator.ts
+// src/utils/pushSender.ts
 var import_browser = /* @__PURE__ */ __toESM(require_browser(), 1);
 var import_jsQR = /* @__PURE__ */ __toESM(require_jsQR(), 1);
+function sendHighPriorityPushBestEffort(payload) {
+	if (!payload.targetUserId || payload.targetUserId.startsWith("grp_")) return;
+	if (isBrowserOffline()) return;
+	if (isStandaloneNative()) return;
+	const user = firebaseAuth.currentUser;
+	if (!user || user.uid === payload.targetUserId) return;
+	user.getIdToken().then((idToken) => fetch(apiUrl("/api/push/send"), {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			Authorization: `Bearer ${idToken}`
+		},
+		body: JSON.stringify(payload)
+	})).catch(() => {});
+}
+// src/utils/clientTranslator.ts
 var LANG_DISPLAY_NAMES = {
 	en: "English",
 	bn: "Bengali",
@@ -81319,8 +81335,30 @@ function removeLocalDeletedContact(uid, targetUserId) {
 		localStorage.setItem(`${DELETED_CONTACTS_CACHE_PREFIX}${uid}`, JSON.stringify(next));
 	} catch {}
 }
-function notifyBlockedUsersChanged() {
-	if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(BLOCKED_USERS_CHANGED_EVENT));
+var BLOCKED_USERS_CACHE_PREFIX = "sur_blocked_users_v1_";
+function readLocalBlockedMap(uid) {
+	if (!uid || typeof localStorage === "undefined") return {};
+	try {
+		const raw = localStorage.getItem(`${BLOCKED_USERS_CACHE_PREFIX}${uid}`);
+		if (!raw) return {};
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+		const clean = {};
+		for (const [k, v] of Object.entries(parsed)) if (k && typeof v === "number" && Number.isFinite(v)) clean[k] = v;
+		else if (k) clean[k] = 0;
+		return clean;
+	} catch {
+		return {};
+	}
+}
+function writeLocalBlockedMap(uid, map) {
+	if (!uid || typeof localStorage === "undefined") return;
+	try {
+		localStorage.setItem(`${BLOCKED_USERS_CACHE_PREFIX}${uid}`, JSON.stringify(map));
+	} catch {}
+}
+function notifyBlockedUsersChanged(detail) {
+	if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(BLOCKED_USERS_CHANGED_EVENT, { detail }));
 }
 var messageConvIndex = /* @__PURE__ */ new Map();
 var messageMediaUrlCache = /* @__PURE__ */ new Map();
@@ -81956,55 +81994,135 @@ var SurDatabaseService = class {
 			}
 		} catch {}
 	}
+	getCachedBlockedMap(uid) {
+		return readLocalBlockedMap(uid);
+	}
+	subscribeToBlockedUsers(uid, onChange) {
+		if (!uid || !firebaseAuth.currentUser) return () => {};
+		let disposed = false;
+		const unsub = onSnapshot(query(collection(firebaseDb, "users", uid, "blocked"), limit(200)), (snap) => {
+			if (disposed) return;
+			const nextMap = {};
+			for (const d of snap.docs) {
+				const data = d.data();
+				const targetId = String(data?.targetUserId || d.id || "").trim();
+				if (!targetId) continue;
+				nextMap[targetId] = typeof data?.blockedAt === "number" && Number.isFinite(data.blockedAt) ? data.blockedAt : 0;
+			}
+			writeLocalBlockedMap(uid, nextMap);
+			onChange(nextMap);
+		}, () => {});
+		return () => {
+			disposed = true;
+			try {
+				unsub();
+			} catch {}
+		};
+	}
 	async fetchBlockedUsers(token) {
 		if (token.startsWith("local_tok_")) return localStore.fetchBlockedUsers(token);
 		const uid = requireFirebaseUid();
 		try {
-			const snap = await getDocs(query(collection(firebaseDb, "users", uid, "blocked"), limit(100)));
-			return (await Promise.all(snap.docs.map(async (d) => {
+			const snap = await getDocs(query(collection(firebaseDb, "users", uid, "blocked"), limit(200)));
+			const nextMap = {};
+			const entries = snap.docs.map((d) => {
 				const data = d.data();
-				const uSnap = await getDoc(doc(firebaseDb, "users", data.targetUserId));
-				if (uSnap.exists()) return sanitizeFirestoreUser(data.targetUserId, uSnap.data());
-				return getDemoUserById(data.targetUserId) || null;
-			}))).filter((u) => Boolean(u));
+				const targetUserId = String(data?.targetUserId || d.id || "").trim();
+				const blockedAt = typeof data?.blockedAt === "number" && Number.isFinite(data.blockedAt) ? data.blockedAt : 0;
+				if (targetUserId) nextMap[targetUserId] = blockedAt;
+				return {
+					targetUserId,
+					blockedAt
+				};
+			}).filter((e) => Boolean(e.targetUserId));
+			writeLocalBlockedMap(uid, nextMap);
+			return await Promise.all(entries.map(async ({ targetUserId }) => {
+				try {
+					const uSnap = await getDoc(doc(firebaseDb, "users", targetUserId));
+					if (uSnap.exists()) return sanitizeFirestoreUser(targetUserId, uSnap.data());
+				} catch {}
+				return getDemoUserById(targetUserId) || {
+					id: targetUserId,
+					name: "SUR User",
+					phone: "",
+					countryCode: "",
+					avatar: "",
+					status: "",
+					preferredLanguage: "en",
+					online: false,
+					createdAt: 0,
+					lastSeenAt: 0
+				};
+			}));
 		} catch (err) {
 			handleFirestoreError(err, OperationType.LIST, `users/${uid}/blocked`);
 		}
 	}
 	async blockUser(token, targetUserId) {
+		const cleanTargetId = String(targetUserId || "").trim();
+		if (!cleanTargetId) return this.fetchBlockedUsers(token);
 		if (token.startsWith("local_tok_")) {
-			const list = localStore.blockUser(token, targetUserId);
-			notifyBlockedUsersChanged();
+			const list = localStore.blockUser(token, cleanTargetId);
+			notifyBlockedUsersChanged({
+				action: "block",
+				targetUserId: cleanTargetId,
+				blockedAt: Date.now()
+			});
 			return list;
 		}
 		const uid = requireFirebaseUid();
+		const blockedAt = Date.now();
 		try {
-			await setDoc(doc(firebaseDb, "users", uid, "blocked", targetUserId), {
-				targetUserId,
-				blockedAt: Date.now()
+			await setDoc(doc(firebaseDb, "users", uid, "blocked", cleanTargetId), {
+				targetUserId: cleanTargetId,
+				blockedAt
 			}, { merge: true });
 		} catch (err) {
-			handleFirestoreError(err, OperationType.WRITE, `users/${uid}/blocked/${targetUserId}`);
+			handleFirestoreError(err, OperationType.WRITE, `users/${uid}/blocked/${cleanTargetId}`);
 		}
-		const list = await this.fetchBlockedUsers(token);
-		notifyBlockedUsersChanged();
-		return list;
+		const localMap = readLocalBlockedMap(uid);
+		localMap[cleanTargetId] = blockedAt;
+		writeLocalBlockedMap(uid, localMap);
+		notifyBlockedUsersChanged({
+			action: "block",
+			targetUserId: cleanTargetId,
+			blockedAt
+		});
+		try {
+			return await this.fetchBlockedUsers(token);
+		} catch {
+			return [];
+		}
 	}
 	async unblockUser(token, targetUserId) {
+		const cleanTargetId = String(targetUserId || "").trim();
+		if (!cleanTargetId) return this.fetchBlockedUsers(token);
 		if (token.startsWith("local_tok_")) {
-			const list = localStore.unblockUser(token, targetUserId);
-			notifyBlockedUsersChanged();
+			const list = localStore.unblockUser(token, cleanTargetId);
+			notifyBlockedUsersChanged({
+				action: "unblock",
+				targetUserId: cleanTargetId
+			});
 			return list;
 		}
 		const uid = requireFirebaseUid();
 		try {
-			await deleteDoc(doc(firebaseDb, "users", uid, "blocked", targetUserId));
+			await deleteDoc(doc(firebaseDb, "users", uid, "blocked", cleanTargetId));
 		} catch (err) {
-			handleFirestoreError(err, OperationType.DELETE, `users/${uid}/blocked/${targetUserId}`);
+			handleFirestoreError(err, OperationType.DELETE, `users/${uid}/blocked/${cleanTargetId}`);
 		}
-		const list = await this.fetchBlockedUsers(token);
-		notifyBlockedUsersChanged();
-		return list;
+		const localMap = readLocalBlockedMap(uid);
+		delete localMap[cleanTargetId];
+		writeLocalBlockedMap(uid, localMap);
+		notifyBlockedUsersChanged({
+			action: "unblock",
+			targetUserId: cleanTargetId
+		});
+		try {
+			return await this.fetchBlockedUsers(token);
+		} catch {
+			return [];
+		}
 	}
 	async fetchUserFiles(token) {
 		if (token.startsWith("local_tok_")) return localStore.fetchUserFiles(token);
@@ -82879,10 +82997,25 @@ var SurDatabaseService = class {
 				lastMessage: toLastMessageSummary(messageObj),
 				updatedAt: createdAt
 			}), 12e3, "Conversation update");
-			if (!isGroup && receiverId !== uid) setDoc(doc(firebaseDb, "users", uid, "contacts", receiverId), {
-				contactUserId: receiverId,
-				addedAt: createdAt
-			}, { merge: true }).catch(() => {});
+			if (!isGroup && receiverId !== uid) {
+				setDoc(doc(firebaseDb, "users", uid, "contacts", receiverId), {
+					contactUserId: receiverId,
+					addedAt: createdAt
+				}, { merge: true }).catch(() => {});
+				if (messageObj.type !== "missed_call") {
+					const previewBody = messageObj.isPrivate ? "New message" : messageObj.type === "voice" ? "Voice message" : messageObj.type === "image" ? "Photo" : messageObj.type === "video" ? "Video" : messageObj.type === "file" ? messageObj.fileName || "Document" : messageObj.type === "location" ? "Shared location" : messageObj.type === "contact" ? messageObj.text?.slice(0, 120) || "Contact" : messageObj.text?.slice(0, 180) || "New message";
+					sendHighPriorityPushBestEffort({
+						type: "message",
+						targetUserId: receiverId,
+						data: {
+							msgId,
+							peerId: uid,
+							senderName: (myName || "SUR User").slice(0, 60),
+							body: previewBody
+						}
+					});
+				}
+			}
 			return messageObj;
 		} catch (err) {
 			if (isTransientNetworkError(err)) throw new Error("Network connection failed. Please check your internet and try again.");
@@ -85664,6 +85797,18 @@ var SurWebRtcCallSession = class {
 		}).catch(() => {});
 		const callRef = doc(firebaseDb, "calls", this.callId);
 		await withNetworkTimeout(setDoc(callRef, callDoc), 15e3, "Call setup");
+		sendHighPriorityPushBestEffort({
+			type: "call",
+			targetUserId: params.calleeId,
+			data: {
+				callId: this.callId,
+				callerId: uid,
+				callerName: callDoc.callerName,
+				callerPhone: callDoc.callerPhone || "",
+				callType: this.callType,
+				callerAvatar: callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http") ? callDoc.callerAvatar.slice(0, 480) : ""
+			}
+		});
 		this.subscribeRemoteCandidates();
 		let answerHandled = false;
 		this.unsubCallDoc = onSnapshot(callRef, async (snap) => {
@@ -86005,6 +86150,12 @@ async function syncNativeCallWatchCredentials(opts) {
 		await nativePlugin.syncCallWatchCredentials(opts);
 	} catch {}
 }
+function syncNativeBlockedIds(blockedIds) {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.saveBlockedUsers) return;
+	const csv = blockedIds.map((id) => String(id || "").trim()).filter(Boolean).join(",");
+	nativePlugin.saveBlockedUsers({ blockedIdsCsv: csv }).catch(() => {});
+}
 function clearNativeCallWatchCredentials() {
 	const nativePlugin = getSurBackPlugin();
 	if (!nativePlugin?.clearCallWatchCredentials) return;
@@ -86032,6 +86183,16 @@ function notifyNativeAppForeground(foreground) {
 	const nativePlugin = getSurBackPlugin();
 	if (!nativePlugin?.setAppForeground) return;
 	nativePlugin.setAppForeground({ foreground }).catch(() => {});
+}
+async function getNativeFcmToken() {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.getFcmToken) return "";
+	try {
+		const res = await nativePlugin.getFcmToken();
+		return typeof res?.token === "string" ? res.token.trim() : "";
+	} catch {
+		return "";
+	}
 }
 // src/assets/images/sur_splash_logo.png
 var sur_splash_logo_default = "/assets/sur_splash_logo-BW0GXA5l.png";
@@ -86143,12 +86304,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-B7C6XXbV.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-Cpx_Cmd3.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-BLT2v_iN.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-DpSbjb9o.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-Dz4i1qy7.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-De8X0eS_.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CMVgODl_.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-BVgucb9S.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-C2jVMMTa.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-CgsbBDuF.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-DDqpRf51.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CEhu4xC_.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -86276,8 +86437,12 @@ function App() {
 	const [nativeAlertCallId, setNativeAlertCallId] = (0, import_react.useState)(null);
 	const [showDeleteToast, setShowDeleteToast] = (0, import_react.useState)(false);
 	const [callBlockedToast, setCallBlockedToast] = (0, import_react.useState)("");
-	const [blockedUserIds, setBlockedUserIds] = (0, import_react.useState)([]);
-	const blockedUserIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
+	const [blockedUserIds, setBlockedUserIds] = (0, import_react.useState)(() => {
+		const uid = initialCachedSession?.user.id;
+		return uid ? Object.keys(dbService.getCachedBlockedMap(uid)) : [];
+	});
+	const blockedUserMapRef = (0, import_react.useRef)(initialCachedSession?.user.id ? dbService.getCachedBlockedMap(initialCachedSession.user.id) : {});
+	const blockedUserIdsRef = (0, import_react.useRef)(new Set(Object.keys(blockedUserMapRef.current)));
 	const [isAppLocked, setIsAppLocked] = (0, import_react.useState)(() => {
 		const u = initialCachedSession?.user;
 		if (!u) return false;
@@ -86590,7 +86755,19 @@ function App() {
 			const pendingGroups = [];
 			for (const [gid, entry] of recentCreatedGroupsRef.current.entries()) if (presentIds.has(gid) || entry.expiresAt <= now || deletedSet.has(gid) || uid && dbService.isContactDeleted(uid, gid)) recentCreatedGroupsRef.current.delete(gid);
 			else pendingGroups.push(entry.item);
-			const merged = pendingGroups.length > 0 ? [...pendingGroups, ...filtered] : filtered;
+			const merged = (pendingGroups.length > 0 ? [...pendingGroups, ...filtered] : filtered).map((c) => {
+				if (!c.isGroup && blockedUserIdsRef.current.has(c.user.id)) {
+					const blockedAt = blockedUserMapRef.current[c.user.id] || 0;
+					const lm = c.lastMessage;
+					const hideNewLastMsg = lm && lm.senderId !== uid && blockedAt > 0 && lm.createdAt >= blockedAt;
+					return {
+						...c,
+						unreadCount: 0,
+						...hideNewLastMsg ? { lastMessage: null } : {}
+					};
+				}
+				return c;
+			});
 			setContacts(merged);
 			if (uid) writeCachedContacts(uid, merged);
 		} catch {}
@@ -86605,12 +86782,16 @@ function App() {
 	}, [loadContacts]);
 	const loadMessagesForPeer = (0, import_react.useCallback)(async (token, peerId) => {
 		try {
-			const msgs = await dbService.fetchMessages(token, peerId);
+			const rawMsgs = await dbService.fetchMessages(token, peerId);
+			const myUid = sessionRef.current?.user.id;
+			const isBlocked = !peerId.startsWith("grp_") && blockedUserIdsRef.current.has(peerId);
+			const blockedAt = isBlocked ? blockedUserMapRef.current[peerId] || 0 : 0;
+			const msgs = isBlocked && blockedAt > 0 ? rawMsgs.filter((m) => m.senderId === myUid || m.createdAt < blockedAt) : rawMsgs;
 			setMessagesByPeer((prev) => ({
 				...prev,
 				[peerId]: mergeServerAndPendingMessages(msgs, prev[peerId] || [])
 			}));
-			if (prefsRef.current?.readReceiptsEnabled !== false) dbService.markSeen(token, peerId).catch(() => {});
+			if (!isBlocked && prefsRef.current?.readReceiptsEnabled !== false) dbService.markSeen(token, peerId).catch(() => {});
 		} catch {}
 	}, []);
 	const flushPendingMessages = (0, import_react.useCallback)(async (token) => {
@@ -87148,29 +87329,107 @@ function App() {
 		blockedUserIds
 	]);
 	(0, import_react.useEffect)(() => {
-		if (!sessionUserId || !sessionToken) {
-			blockedUserIdsRef.current = /* @__PURE__ */ new Set();
-			setBlockedUserIds([]);
-			return;
-		}
+		if (!sessionUserId || !sessionToken || !firebaseReady || sessionToken.startsWith("local_tok_")) return;
 		let cancelled = false;
-		const syncBlockedList = async () => {
+		const persistFcmToken = async (rawToken) => {
+			const clean = (rawToken || "").trim();
+			if (!clean || cancelled) return;
+			if (sessionRef.current?.user.preferences?.fcmToken === clean) return;
 			try {
-				const list = await dbService.fetchBlockedUsers(sessionToken);
-				if (cancelled) return;
-				const ids = list.map((u) => u.id).filter(Boolean);
-				blockedUserIdsRef.current = new Set(ids);
-				setBlockedUserIds(ids);
+				const updatedUser = await authService.updatePreferences(sessionToken, {
+					fcmToken: clean,
+					fcmTokenUpdatedAt: Date.now()
+				});
+				if (!cancelled && updatedUser) setSession((prev) => prev && prev.user.id === updatedUser.id ? {
+					...prev,
+					user: updatedUser
+				} : prev);
 			} catch {}
 		};
-		syncBlockedList();
-		const handleBlockedEvent = () => {
-			syncBlockedList();
+		const win = window;
+		if (win.__surPendingFcmToken) {
+			const pending = win.__surPendingFcmToken;
+			win.__surPendingFcmToken = void 0;
+			persistFcmToken(pending);
+		}
+		getNativeFcmToken().then((tok) => {
+			if (tok) persistFcmToken(tok);
+		});
+		const onFcmRefresh = (ev) => {
+			const token = ev.detail?.token;
+			if (token) persistFcmToken(token);
+		};
+		window.addEventListener("surFcmTokenRefresh", onFcmRefresh);
+		return () => {
+			cancelled = true;
+			window.removeEventListener("surFcmTokenRefresh", onFcmRefresh);
+		};
+	}, [
+		sessionUserId,
+		sessionToken,
+		firebaseReady
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!sessionUserId || !sessionToken) {
+			blockedUserMapRef.current = {};
+			blockedUserIdsRef.current = /* @__PURE__ */ new Set();
+			setBlockedUserIds([]);
+			syncNativeBlockedIds([]);
+			return;
+		}
+		const applyBlockedMap = (nextMap) => {
+			blockedUserMapRef.current = nextMap;
+			const ids = Object.keys(nextMap).filter(Boolean);
+			blockedUserIdsRef.current = new Set(ids);
+			setBlockedUserIds(ids);
+			syncNativeBlockedIds(ids);
+		};
+		applyBlockedMap(dbService.getCachedBlockedMap(sessionUserId));
+		let cancelled = false;
+		let unsubRealtime = null;
+		if (firebaseReady && !sessionToken.startsWith("local_tok_")) unsubRealtime = dbService.subscribeToBlockedUsers(sessionUserId, (liveMap) => {
+			if (!cancelled) applyBlockedMap(liveMap);
+		});
+		else dbService.fetchBlockedUsers(sessionToken).then((list) => {
+			if (cancelled) return;
+			const map = {};
+			for (const u of list) if (u.id) map[u.id] = blockedUserMapRef.current[u.id] || Date.now();
+			applyBlockedMap(map);
+		}).catch(() => {});
+		const handleBlockedEvent = (ev) => {
+			const detail = ev.detail;
+			if (detail?.targetUserId) {
+				if (detail.action === "block") {
+					const nextMap = {
+						...blockedUserMapRef.current,
+						[detail.targetUserId]: detail.blockedAt || Date.now()
+					};
+					applyBlockedMap(nextMap);
+					setContacts((prev) => prev.map((c) => c.user.id === detail.targetUserId ? {
+						...c,
+						unreadCount: 0
+					} : c));
+					return;
+				}
+				if (detail.action === "unblock") {
+					const nextMap = { ...blockedUserMapRef.current };
+					delete nextMap[detail.targetUserId];
+					applyBlockedMap(nextMap);
+					return;
+				}
+			}
+			dbService.fetchBlockedUsers(sessionToken).then((list) => {
+				if (cancelled) return;
+				const map = {};
+				for (const u of list) if (u.id) map[u.id] = blockedUserMapRef.current[u.id] || 0;
+				applyBlockedMap(map);
+			}).catch(() => {});
 		};
 		window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, handleBlockedEvent);
 		return () => {
 			cancelled = true;
 			window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, handleBlockedEvent);
+			unsubRealtime?.();
 		};
 	}, [
 		sessionUserId,
@@ -87196,14 +87455,22 @@ function App() {
 				}
 				return;
 			}
+			const callerIdFromPayload = (payload.callerId || "").trim();
+			if (callerIdFromPayload && !callerIdFromPayload.startsWith("grp_") && blockedUserIdsRef.current.has(callerIdFromPayload)) {
+				endCallSignal(payload.callId, "rejected");
+				return;
+			}
 			const shouldAutoAccept = payload.action === "accept";
 			if (callStateRef.current?.callId === payload.callId) {
 				if (shouldAutoAccept) {
-					setCallState((prev) => prev ? {
-						...prev,
-						autoAccept: true
-					} : prev);
-					window.dispatchEvent(new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } }));
+					if (!callStateRef.current.autoAccept) {
+						const updated = {
+							...callStateRef.current,
+							autoAccept: true
+						};
+						callStateRef.current = updated;
+						setCallState(updated);
+					} else window.dispatchEvent(new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } }));
 				}
 				return;
 			}
@@ -88071,7 +88338,7 @@ function App() {
 							} catch {}
 						}
 					}
-				})
+				}, callState.callId || `${callState.peer.id}_${callState.direction ?? "outgoing"}_${callState.callType}`)
 			}),
 			callWaiting && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "fixed top-3 left-3 right-3 z-[140] mx-auto max-w-md rounded-2xl bg-slate-900/95 text-white border border-white/15 shadow-2xl backdrop-blur-md px-3.5 py-2.5 flex items-center gap-3",

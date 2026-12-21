@@ -10,7 +10,11 @@ import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { onAuthStateChanged } from "firebase/auth";
 import { doc, onSnapshot } from "firebase/firestore";
 import { authService, DEFAULT_PREFERENCES } from "./services/authService";
-import { BLOCKED_USERS_CHANGED_EVENT, dbService } from "./services/dbService";
+import {
+  BLOCKED_USERS_CHANGED_EVENT,
+  dbService,
+  type BlockedUsersEventDetail,
+} from "./services/dbService";
 import {
   firebaseAuth,
   firebaseConfig,
@@ -47,12 +51,14 @@ import {
   dismissIncomingCallOverlayNotification,
   dispatchBackgroundMessageNotification,
   formatIncomingMessagePreview,
+  getNativeFcmToken,
   hasNativeIncomingCallNotification,
   hasNativeMessageNotification,
   isAppBackgrounded,
   notifyNativeAppForeground,
   requestAppNotificationPermissions,
   showIncomingCallOverlayNotification,
+  syncNativeBlockedIds,
   syncNativeCallWatchCredentials,
   type PendingNativeCallAction,
 } from "./utils/notifications";
@@ -286,8 +292,18 @@ export default function App() {
   const [nativeAlertCallId, setNativeAlertCallId] = useState<string | null>(null);
   const [showDeleteToast, setShowDeleteToast] = useState(false);
   const [callBlockedToast, setCallBlockedToast] = useState("");
-  const [blockedUserIds, setBlockedUserIds] = useState<string[]>([]);
-  const blockedUserIdsRef = useRef<Set<string>>(new Set());
+  const [blockedUserIds, setBlockedUserIds] = useState<string[]>(() => {
+    const uid = initialCachedSession?.user.id;
+    return uid ? Object.keys(dbService.getCachedBlockedMap(uid)) : [];
+  });
+  const blockedUserMapRef = useRef<Record<string, number>>(
+    initialCachedSession?.user.id
+      ? dbService.getCachedBlockedMap(initialCachedSession.user.id)
+      : {}
+  );
+  const blockedUserIdsRef = useRef<Set<string>>(
+    new Set(Object.keys(blockedUserMapRef.current))
+  );
   const [isAppLocked, setIsAppLocked] = useState(() => {
     const u = initialCachedSession?.user;
     if (!u) return false;
@@ -753,7 +769,24 @@ export default function App() {
           pendingGroups.push(entry.item);
         }
       }
-      const merged = pendingGroups.length > 0 ? [...pendingGroups, ...filtered] : filtered;
+      const mergedRaw = pendingGroups.length > 0 ? [...pendingGroups, ...filtered] : filtered;
+      const merged = mergedRaw.map((c) => {
+        if (!c.isGroup && blockedUserIdsRef.current.has(c.user.id)) {
+          const blockedAt = blockedUserMapRef.current[c.user.id] || 0;
+          const lm = c.lastMessage;
+          const hideNewLastMsg =
+            lm &&
+            lm.senderId !== uid &&
+            blockedAt > 0 &&
+            lm.createdAt >= blockedAt;
+          return {
+            ...c,
+            unreadCount: 0,
+            ...(hideNewLastMsg ? { lastMessage: null } : {}),
+          };
+        }
+        return c;
+      });
       setContacts(merged);
       if (uid) writeCachedContacts(uid, merged);
     } catch {
@@ -776,12 +809,22 @@ export default function App() {
   const loadMessagesForPeer = useCallback(
     async (token: string, peerId: string) => {
       try {
-        const msgs = await dbService.fetchMessages(token, peerId);
+        const rawMsgs = await dbService.fetchMessages(token, peerId);
+        const myUid = sessionRef.current?.user.id;
+        const isBlocked =
+          !peerId.startsWith("grp_") && blockedUserIdsRef.current.has(peerId);
+        const blockedAt = isBlocked ? blockedUserMapRef.current[peerId] || 0 : 0;
+        const msgs =
+          isBlocked && blockedAt > 0
+            ? rawMsgs.filter(
+                (m) => m.senderId === myUid || m.createdAt < blockedAt
+              )
+            : rawMsgs;
         setMessagesByPeer((prev) => ({
           ...prev,
           [peerId]: mergeServerAndPendingMessages(msgs, prev[peerId] || []),
         }));
-        if (prefsRef.current?.readReceiptsEnabled !== false) {
+        if (!isBlocked && prefsRef.current?.readReceiptsEnabled !== false) {
           dbService.markSeen(token, peerId).catch(() => {});
         }
       } catch {
@@ -1604,33 +1647,142 @@ export default function App() {
     blockedUserIds,
   ]);
 
-  // Keep blockedUserIds synced with Firestore and immediate block/unblock actions
+  // Register and persist Android native FCM token on user's Firebase account for high-priority background push
   useEffect(() => {
-    if (!sessionUserId || !sessionToken) {
-      blockedUserIdsRef.current = new Set();
-      setBlockedUserIds([]);
+    if (
+      !sessionUserId ||
+      !sessionToken ||
+      !firebaseReady ||
+      sessionToken.startsWith("local_tok_")
+    ) {
       return;
     }
     let cancelled = false;
-    const syncBlockedList = async () => {
+    const persistFcmToken = async (rawToken: string) => {
+      const clean = (rawToken || "").trim();
+      if (!clean || cancelled) return;
+      const existing = sessionRef.current?.user.preferences?.fcmToken;
+      if (existing === clean) return;
       try {
-        const list = await dbService.fetchBlockedUsers(sessionToken);
-        if (cancelled) return;
-        const ids = list.map((u) => u.id).filter(Boolean);
-        blockedUserIdsRef.current = new Set(ids);
-        setBlockedUserIds(ids);
+        const updatedUser = await authService.updatePreferences(sessionToken, {
+          fcmToken: clean,
+          fcmTokenUpdatedAt: Date.now(),
+        });
+        if (!cancelled && updatedUser) {
+          setSession((prev) =>
+            prev && prev.user.id === updatedUser.id
+              ? { ...prev, user: updatedUser }
+              : prev
+          );
+        }
       } catch {
-        // Keep existing cached blocked set if offline
+        // Retry on next foreground or token refresh
       }
     };
-    void syncBlockedList();
-    const handleBlockedEvent = () => {
-      void syncBlockedList();
+
+    const win = window as unknown as { __surPendingFcmToken?: string };
+    if (win.__surPendingFcmToken) {
+      const pending = win.__surPendingFcmToken;
+      win.__surPendingFcmToken = undefined;
+      void persistFcmToken(pending);
+    }
+    void getNativeFcmToken().then((tok) => {
+      if (tok) void persistFcmToken(tok);
+    });
+
+    const onFcmRefresh = (ev: Event) => {
+      const token = (ev as CustomEvent<{ token?: string }>).detail?.token;
+      if (token) void persistFcmToken(token);
     };
+    window.addEventListener("surFcmTokenRefresh", onFcmRefresh);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("surFcmTokenRefresh", onFcmRefresh);
+    };
+  }, [sessionUserId, sessionToken, firebaseReady]);
+
+  // Keep blockedUserIds synced in real-time with Firestore, local cache, instant block/unblock events, and Android native prefs
+  useEffect(() => {
+    if (!sessionUserId || !sessionToken) {
+      blockedUserMapRef.current = {};
+      blockedUserIdsRef.current = new Set();
+      setBlockedUserIds([]);
+      syncNativeBlockedIds([]);
+      return;
+    }
+
+    const applyBlockedMap = (nextMap: Record<string, number>) => {
+      blockedUserMapRef.current = nextMap;
+      const ids = Object.keys(nextMap).filter(Boolean);
+      blockedUserIdsRef.current = new Set(ids);
+      setBlockedUserIds(ids);
+      syncNativeBlockedIds(ids);
+    };
+
+    // Hydrate synchronously from local cache on mount so zero race window exists
+    applyBlockedMap(dbService.getCachedBlockedMap(sessionUserId));
+
+    let cancelled = false;
+    let unsubRealtime: (() => void) | null = null;
+    if (firebaseReady && !sessionToken.startsWith("local_tok_")) {
+      unsubRealtime = dbService.subscribeToBlockedUsers(sessionUserId, (liveMap) => {
+        if (!cancelled) applyBlockedMap(liveMap);
+      });
+    } else {
+      dbService
+        .fetchBlockedUsers(sessionToken)
+        .then((list) => {
+          if (cancelled) return;
+          const map: Record<string, number> = {};
+          for (const u of list) {
+            if (u.id) map[u.id] = blockedUserMapRef.current[u.id] || Date.now();
+          }
+          applyBlockedMap(map);
+        })
+        .catch(() => {});
+    }
+
+    const handleBlockedEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<BlockedUsersEventDetail>).detail;
+      if (detail?.targetUserId) {
+        if (detail.action === "block") {
+          const nextMap = {
+            ...blockedUserMapRef.current,
+            [detail.targetUserId]: detail.blockedAt || Date.now(),
+          };
+          applyBlockedMap(nextMap);
+          setContacts((prev) =>
+            prev.map((c) =>
+              c.user.id === detail.targetUserId ? { ...c, unreadCount: 0 } : c
+            )
+          );
+          return;
+        }
+        if (detail.action === "unblock") {
+          const nextMap = { ...blockedUserMapRef.current };
+          delete nextMap[detail.targetUserId];
+          applyBlockedMap(nextMap);
+          return;
+        }
+      }
+      dbService
+        .fetchBlockedUsers(sessionToken)
+        .then((list) => {
+          if (cancelled) return;
+          const map: Record<string, number> = {};
+          for (const u of list) {
+            if (u.id) map[u.id] = blockedUserMapRef.current[u.id] || 0;
+          }
+          applyBlockedMap(map);
+        })
+        .catch(() => {});
+    };
+
     window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, handleBlockedEvent);
     return () => {
       cancelled = true;
       window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, handleBlockedEvent);
+      unsubRealtime?.();
     };
   }, [sessionUserId, sessionToken, firebaseReady]);
 
@@ -1668,13 +1820,28 @@ export default function App() {
         return;
       }
 
+      const callerIdFromPayload = (payload.callerId || "").trim();
+      if (
+        callerIdFromPayload &&
+        !callerIdFromPayload.startsWith("grp_") &&
+        blockedUserIdsRef.current.has(callerIdFromPayload)
+      ) {
+        void endCallSignal(payload.callId, "rejected");
+        return;
+      }
+
       const shouldAutoAccept = payload.action === "accept";
       if (callStateRef.current?.callId === payload.callId) {
         if (shouldAutoAccept) {
-          setCallState((prev) => (prev ? { ...prev, autoAccept: true } : prev));
-          window.dispatchEvent(
-            new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } })
-          );
+          if (!callStateRef.current.autoAccept) {
+            const updated = { ...callStateRef.current, autoAccept: true };
+            callStateRef.current = updated;
+            setCallState(updated);
+          } else {
+            window.dispatchEvent(
+              new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } })
+            );
+          }
         }
         return;
       }
@@ -2716,6 +2883,10 @@ export default function App() {
       {callState && (
         <Suspense fallback={null}>
           <VoiceCallModal
+            key={
+              callState.callId ||
+              `${callState.peer.id}_${callState.direction ?? "outgoing"}_${callState.callType}`
+            }
             currentUser={session.user}
             peer={callState.peer}
             callId={callState.callId}

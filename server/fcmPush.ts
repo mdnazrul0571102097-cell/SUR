@@ -1,0 +1,279 @@
+import crypto from "crypto";
+
+interface ServiceAccount {
+  project_id: string;
+  client_email: string;
+  private_key: string;
+}
+
+export interface FcmPushRequest {
+  type: "message" | "call";
+  targetUserId: string;
+  data: Record<string, string>;
+}
+
+let cachedServiceAccount: ServiceAccount | null | undefined;
+let cachedAccessToken: { token: string; expiresAt: number } | null = null;
+let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+function loadServiceAccount(): ServiceAccount | null {
+  if (cachedServiceAccount !== undefined) return cachedServiceAccount;
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (!raw) {
+    cachedServiceAccount = null;
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<ServiceAccount>;
+    if (
+      typeof parsed.project_id === "string" &&
+      parsed.project_id.trim() &&
+      typeof parsed.client_email === "string" &&
+      parsed.client_email.trim() &&
+      typeof parsed.private_key === "string" &&
+      parsed.private_key.includes("PRIVATE KEY")
+    ) {
+      cachedServiceAccount = {
+        project_id: parsed.project_id.trim(),
+        client_email: parsed.client_email.trim(),
+        private_key: parsed.private_key.replace(/\\n/g, "\n"),
+      };
+      return cachedServiceAccount;
+    }
+  } catch {
+    // Malformed env JSON; stay disabled without logging secrets
+  }
+  cachedServiceAccount = null;
+  return null;
+}
+
+export function isFcmConfigured(): boolean {
+  return Boolean(loadServiceAccount());
+}
+
+function base64UrlEncode(input: Buffer | string): string {
+  return Buffer.from(input)
+    .toString("base64")
+    .replace(/=+$/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+async function getGoogleAccessToken(sa: ServiceAccount): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (cachedAccessToken && cachedAccessToken.expiresAt > Date.now() + 60_000) {
+    return cachedAccessToken.token;
+  }
+
+  const header = base64UrlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claim = base64UrlEncode(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope:
+        "https://www.googleapis.com/auth/firebase.messaging https://www.googleapis.com/auth/datastore",
+      aud: "https://oauth2.googleapis.com/token",
+      iat: nowSec,
+      exp: nowSec + 3600,
+    })
+  );
+  const signingInput = `${header}.${claim}`;
+  const signer = crypto.createSign("RSA-SHA256");
+  signer.update(signingInput);
+  signer.end();
+  const signature = base64UrlEncode(signer.sign(sa.private_key));
+  const assertion = `${signingInput}.${signature}`;
+
+  const resp = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!resp.ok) {
+    throw new Error("Failed to obtain Google OAuth2 access token");
+  }
+  const json = (await resp.json()) as { access_token?: string; expires_in?: number };
+  if (!json.access_token) {
+    throw new Error("Missing access_token in OAuth2 response");
+  }
+  const ttlMs = Math.max(300, Number(json.expires_in) || 3600) * 1000;
+  cachedAccessToken = {
+    token: json.access_token,
+    expiresAt: Date.now() + ttlMs,
+  };
+  return json.access_token;
+}
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  if (cachedCerts && cachedCerts.expiresAt > Date.now()) {
+    return cachedCerts.certs;
+  }
+  const resp = await fetch(
+    "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com",
+    { signal: AbortSignal.timeout(8_000) }
+  );
+  if (!resp.ok) {
+    throw new Error("Failed to load Firebase signing certificates");
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get("cache-control") || "";
+  const match = cc.match(/max-age=(\d+)/i);
+  const maxAgeMs = match ? Math.max(300, Number(match[1])) * 1000 : 3600_000;
+  cachedCerts = { certs, expiresAt: Date.now() + maxAgeMs };
+  return certs;
+}
+
+export async function verifyFirebaseIdToken(
+  idToken: string,
+  expectedProjectId: string
+): Promise<string | null> {
+  const parts = idToken.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const header = JSON.parse(
+      Buffer.from(parts[0], "base64url").toString("utf8")
+    ) as { alg?: string; kid?: string };
+    if (header.alg !== "RS256" || !header.kid) return null;
+
+    const certs = await getFirebasePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) return null;
+
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const sigBuf = Buffer.from(parts[2], "base64url");
+    if (!verifier.verify(cert, sigBuf)) return null;
+
+    const payload = JSON.parse(
+      Buffer.from(parts[1], "base64url").toString("utf8")
+    ) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+    };
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.aud !== expectedProjectId) return null;
+    if (payload.iss !== `https://securetoken.google.com/${expectedProjectId}`) return null;
+    if (typeof payload.sub !== "string" || !payload.sub || payload.sub.length > 128) return null;
+    if (typeof payload.exp !== "number" || payload.exp <= nowSec) return null;
+    if (typeof payload.iat !== "number" || payload.iat > nowSec + 300) return null;
+    return payload.sub;
+  } catch {
+    return null;
+  }
+}
+
+async function isBlockedByTarget(
+  sa: ServiceAccount,
+  accessToken: string,
+  targetUserId: string,
+  callerUid: string
+): Promise<boolean> {
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/databases/(default)/documents/users/${encodeURIComponent(targetUserId)}/blocked/${encodeURIComponent(callerUid)}`;
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(6_000),
+    });
+    return resp.status === 200;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchTargetFcmToken(
+  sa: ServiceAccount,
+  accessToken: string,
+  targetUserId: string
+): Promise<string | null> {
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/databases/(default)/documents/users/${encodeURIComponent(targetUserId)}/private/settings`;
+  const resp = await fetch(url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(6_000),
+  });
+  if (!resp.ok) return null;
+  const doc = (await resp.json()) as {
+    fields?: {
+      preferences?: {
+        mapValue?: {
+          fields?: {
+            fcmToken?: { stringValue?: string };
+          };
+        };
+      };
+    };
+  };
+  const token = doc.fields?.preferences?.mapValue?.fields?.fcmToken?.stringValue;
+  return typeof token === "string" && token.trim().length >= 20 ? token.trim() : null;
+}
+
+export async function sendHighPriorityFcmPush(params: {
+  callerUid: string;
+  targetUserId: string;
+  type: "message" | "call";
+  data: Record<string, string>;
+}): Promise<{ ok: boolean; reason?: string }> {
+  const sa = loadServiceAccount();
+  if (!sa) {
+    return { ok: false, reason: "not_configured" };
+  }
+
+  const accessToken = await getGoogleAccessToken(sa);
+
+  // Respect recipient's block list on the server before delivering any push
+  if (await isBlockedByTarget(sa, accessToken, params.targetUserId, params.callerUid)) {
+    return { ok: false, reason: "blocked" };
+  }
+
+  const fcmToken = await fetchTargetFcmToken(sa, accessToken, params.targetUserId);
+  if (!fcmToken) {
+    return { ok: false, reason: "no_token" };
+  }
+
+  const safeData: Record<string, string> = {
+    type: params.type,
+    targetUid: params.targetUserId,
+    senderId: params.callerUid,
+  };
+  for (const [k, v] of Object.entries(params.data)) {
+    if (/^[a-zA-Z0-9_]{1,40}$/.test(k) && typeof v === "string") {
+      safeData[k] = v.slice(0, k === "callerAvatar" ? 500 : 280);
+    }
+  }
+
+  const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      message: {
+        token: fcmToken,
+        data: safeData,
+        android: {
+          priority: "HIGH",
+          ttl: params.type === "call" ? "30s" : "86400s",
+          direct_boot_ok: true,
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(8_000),
+  });
+
+  if (!resp.ok) {
+    return { ok: false, reason: `fcm_${resp.status}` };
+  }
+  return { ok: true };
+}
+
+export function getConfiguredFcmProjectId(): string | null {
+  return loadServiceAccount()?.project_id || null;
+}

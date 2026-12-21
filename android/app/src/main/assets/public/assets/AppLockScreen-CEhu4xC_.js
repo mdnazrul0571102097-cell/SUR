@@ -1,5 +1,5 @@
-import { K as clearLocalAppLock, Q as verifyAppLockSecret, Wt as Lock, X as normalizePatternSequence, Zt as Delete, on as require_react, w as require_jsx_runtime, y as PatternLockGrid } from "./index-xzsTbBjC.js";
-import { t as ShieldAlert } from "./shield-alert-DBVMpdTC.js";
+import { K as clearLocalAppLock, Q as verifyAppLockSecret, Wt as Lock, X as normalizePatternSequence, Zt as Delete, on as require_react, w as require_jsx_runtime, y as PatternLockGrid } from "./index-evm70sR1.js";
+import { t as ShieldAlert } from "./shield-alert-DcxjK0Ix.js";
 // src/components/AppLockScreen.tsx
 var import_react = require_react();
 var import_jsx_runtime = require_jsx_runtime();

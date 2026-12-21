@@ -39,6 +39,7 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import com.google.firebase.messaging.FirebaseMessaging;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -112,6 +113,24 @@ public class SurBackPlugin extends Plugin {
                 instance.getBridge().getWebView().post(() ->
                     instance.getBridge().getWebView().evaluateJavascript(
                         "window.dispatchEvent(new CustomEvent('surIncomingCallAction',{detail:{action:'decline',callId:" + safeCallId + "}}));",
+                        null
+                    )
+                );
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void dispatchFcmTokenToWebView(String token) {
+        SurBackPlugin instance = activePluginInstance;
+        if (instance == null || token == null || token.trim().isEmpty()) return;
+        try {
+            if (instance.getBridge() != null && instance.getBridge().getWebView() != null) {
+                final String safeToken = JSONObject.quote(token.trim());
+                instance.getBridge().getWebView().post(() ->
+                    instance.getBridge().getWebView().evaluateJavascript(
+                        "window.__surPendingFcmToken=" + safeToken + ";" +
+                        "window.dispatchEvent(new CustomEvent('surFcmTokenRefresh',{detail:{token:" + safeToken + "}}));",
                         null
                     )
                 );
@@ -305,29 +324,57 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
+    private final Object audioRouteLock = new Object();
+
     private void scheduleAudioRouteReapply(Context ctx, String mode) {
         if (ctx == null) return;
         final Context appCtx = ctx.getApplicationContext();
-        final String targetMode = (mode != null && !mode.trim().isEmpty()) ? mode.trim() : "earpiece";
+        final String targetMode = normalizeAudioRoute(mode);
         AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
-        long[] delays = new long[] { 250L, 750L };
+        long[] delays = new long[] { 350L, 1000L, 2000L };
         for (long delayMs : delays) {
             AUDIO_ROUTE_HANDLER.postDelayed(() -> {
                 if (!callActive || !targetMode.equals(desiredAudioRoute)) return;
-                try {
-                    AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
-                    if (am != null) {
-                        if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
-                            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                        }
-                        applyCommunicationRoute(appCtx, am, targetMode);
-                    }
-                } catch (Throwable ignored) {
-                }
+                applyRouteSafelyOnMain(appCtx, targetMode, false);
             }, delayMs);
         }
     }
 
+    private static String normalizeAudioRoute(String rawMode) {
+        if (rawMode == null) return "earpiece";
+        String cleaned = rawMode.trim().toLowerCase(java.util.Locale.US);
+        if ("speaker".equals(cleaned) || "bluetooth".equals(cleaned)) {
+            return cleaned;
+        }
+        return "earpiece";
+    }
+
+    private void applyRouteSafelyOnMain(Context ctx, String mode, boolean ensureMode) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String targetMode = normalizeAudioRoute(mode);
+        Runnable task = () -> {
+            synchronized (audioRouteLock) {
+                if (!callActive && !ensureMode) return;
+                try {
+                    AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                    if (am == null) return;
+                    if (ensureMode && am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    }
+                    applyCommunicationRoute(appCtx, am, targetMode);
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            AUDIO_ROUTE_HANDLER.post(task);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     private void applyCommunicationRoute(Context ctx, AudioManager am, String mode) {
         if (ctx == null || am == null) return;
         try {
@@ -340,60 +387,76 @@ public class SurBackPlugin extends Plugin {
                     if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                         return;
                     }
-                    for (AudioDeviceInfo dev : devices) {
-                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                            boolean ok = am.setCommunicationDevice(dev);
-                            if (!ok) {
-                                am.setSpeakerphoneOn(true);
+                    if (devices != null) {
+                        for (AudioDeviceInfo dev : devices) {
+                            if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                                if (am.setCommunicationDevice(dev)) {
+                                    return;
+                                }
+                                break;
                             }
-                            return;
                         }
                     }
-                    am.setSpeakerphoneOn(true);
+                    // Fallback only if setCommunicationDevice was unavailable or declined
+                    try {
+                        am.setSpeakerphoneOn(true);
+                    } catch (Throwable ignored) {
+                    }
                 } else if ("bluetooth".equals(mode)) {
                     if (!hasBluetoothConnectPermission(ctx)) return;
                     if (currentType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
                         || currentType == AudioDeviceInfo.TYPE_BLE_HEADSET) {
                         return;
                     }
-                    for (AudioDeviceInfo dev : devices) {
-                        int type = dev.getType();
-                        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                            || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                            am.setCommunicationDevice(dev);
-                            return;
+                    if (devices != null) {
+                        for (AudioDeviceInfo dev : devices) {
+                            int type = dev.getType();
+                            if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                                am.setCommunicationDevice(dev);
+                                return;
+                            }
                         }
                     }
                 } else {
-                    for (AudioDeviceInfo dev : devices) {
-                        int type = dev.getType();
-                        if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                            || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                            || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                            if (currentType != type) {
-                                boolean ok = am.setCommunicationDevice(dev);
-                                if (!ok) {
-                                    am.clearCommunicationDevice();
-                                    am.setSpeakerphoneOn(false);
+                    if (devices != null) {
+                        for (AudioDeviceInfo dev : devices) {
+                            int type = dev.getType();
+                            if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                                || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                                || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                                if (currentType != type) {
+                                    if (am.setCommunicationDevice(dev)) {
+                                        return;
+                                    }
+                                } else {
+                                    return;
                                 }
+                                break;
                             }
-                            return;
+                        }
+                        for (AudioDeviceInfo dev : devices) {
+                            if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                if (currentType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                    return;
+                                }
+                                if (am.setCommunicationDevice(dev)) {
+                                    return;
+                                }
+                                break;
+                            }
                         }
                     }
-                    for (AudioDeviceInfo dev : devices) {
-                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                            if (currentType != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                                am.clearCommunicationDevice();
-                                boolean ok = am.setCommunicationDevice(dev);
-                                if (!ok) {
-                                    am.setSpeakerphoneOn(false);
-                                }
-                            }
-                            return;
+                    if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                        try {
+                            am.clearCommunicationDevice();
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            am.setSpeakerphoneOn(false);
+                        } catch (Throwable ignored) {
                         }
                     }
-                    am.clearCommunicationDevice();
-                    am.setSpeakerphoneOn(false);
                 }
                 return;
             }
@@ -590,45 +653,55 @@ public class SurBackPlugin extends Plugin {
             });
         }
 
-        try {
-            Context ctx = getContext();
-            if (ctx != null) {
-                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-                if (am != null) {
-                    if (active) {
-                        desiredAudioRoute = isVideo ? "speaker" : "earpiece";
-                        am.setMicrophoneMute(false);
-                        requestCallAudioFocus(am);
-                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                        applyCommunicationRoute(ctx, am, desiredAudioRoute);
-                        scheduleAudioRouteReapply(ctx, desiredAudioRoute);
-                    } else {
-                        AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
-                        stopOutgoingRingbackInternal();
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            try {
-                                am.clearCommunicationDevice();
-                            } catch (Throwable ignored) {
+        final Context ctx = getContext();
+        if (ctx != null) {
+            final Context appCtx = ctx.getApplicationContext();
+            AUDIO_ROUTE_HANDLER.post(() -> {
+                synchronized (audioRouteLock) {
+                    try {
+                        AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                        if (am == null) return;
+                        if (active) {
+                            desiredAudioRoute = isVideo ? "speaker" : "earpiece";
+                            am.setMicrophoneMute(false);
+                            requestCallAudioFocus(am);
+                            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                             }
+                            applyCommunicationRoute(appCtx, am, desiredAudioRoute);
+                            scheduleAudioRouteReapply(appCtx, desiredAudioRoute);
                         } else {
-                            try {
-                                am.stopBluetoothSco();
-                                am.setBluetoothScoOn(false);
-                            } catch (Throwable ignored) {
+                            AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
+                            stopOutgoingRingbackInternal();
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                try {
+                                    am.clearCommunicationDevice();
+                                } catch (Throwable ignored) {
+                                }
+                            } else {
+                                try {
+                                    if (am.isBluetoothScoOn()) {
+                                        am.stopBluetoothSco();
+                                        am.setBluetoothScoOn(false);
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                                try {
+                                    if (am.isSpeakerphoneOn()) {
+                                        am.setSpeakerphoneOn(false);
+                                    }
+                                } catch (Throwable ignored) {
+                                }
                             }
-                            try {
-                                am.setSpeakerphoneOn(false);
-                            } catch (Throwable ignored) {
+                            if (am.getMode() != AudioManager.MODE_NORMAL) {
+                                am.setMode(AudioManager.MODE_NORMAL);
                             }
+                            abandonCallAudioFocus(am);
                         }
-                        if (am.getMode() != AudioManager.MODE_NORMAL) {
-                            am.setMode(AudioManager.MODE_NORMAL);
-                        }
-                        abandonCallAudioFocus(am);
+                    } catch (Throwable ignored) {
                     }
                 }
-            }
-        } catch (Throwable ignored) {
+            });
         }
 
         call.resolve();
@@ -637,23 +710,22 @@ public class SurBackPlugin extends Plugin {
     @PluginMethod
     public void setAudioOutputMode(PluginCall call) {
         final String mode = call.getString("mode", "earpiece");
-        final String normalized = (mode != null && !mode.trim().isEmpty()) ? mode.trim() : "earpiece";
+        final String normalized = normalizeAudioRoute(mode);
         desiredAudioRoute = normalized;
-        try {
-            Context ctx = getContext();
-            if (ctx != null) {
-                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-                if (am != null) {
-                    if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
-                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                    }
-                    applyCommunicationRoute(ctx, am, normalized);
-                    if (callActive) {
-                        scheduleAudioRouteReapply(ctx, normalized);
-                    }
+        final Context ctx = getContext();
+        if (ctx != null) {
+            final Context appCtx = ctx.getApplicationContext();
+            AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
+            applyRouteSafelyOnMain(appCtx, normalized, callActive);
+            if (callActive) {
+                long[] delays = new long[] { 350L, 1000L, 2000L };
+                for (long delayMs : delays) {
+                    AUDIO_ROUTE_HANDLER.postDelayed(() -> {
+                        if (!callActive || !normalized.equals(desiredAudioRoute)) return;
+                        applyRouteSafelyOnMain(appCtx, normalized, false);
+                    }, delayMs);
                 }
             }
-        } catch (Throwable ignored) {
         }
         call.resolve();
     }
@@ -724,6 +796,10 @@ public class SurBackPlugin extends Plugin {
         String messageTone
     ) {
         if (ctx == null) return;
+        if (peerId != null && !peerId.isEmpty() && !peerId.startsWith("grp_")
+            && SurCallPrefs.isBlockedUser(ctx, peerId)) {
+            return;
+        }
         String safeTone = normalizeMessageTone(messageTone);
         String channelId = ensureMessageChannel(ctx, safeTone, sound, vibrate);
 
@@ -940,6 +1016,42 @@ public class SurBackPlugin extends Plugin {
             }
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void saveBlockedUsers(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx != null) {
+            String blockedIdsCsv = call.getString("blockedIdsCsv", "");
+            SurCallPrefs.saveBlockedIds(ctx, blockedIdsCsv);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getFcmToken(PluginCall call) {
+        final Context ctx = getContext();
+        final String cached = ctx != null ? SurCallPrefs.getFcmToken(ctx) : "";
+        try {
+            FirebaseMessaging.getInstance().getToken()
+                .addOnCompleteListener(task -> {
+                    JSObject res = new JSObject();
+                    if (task.isSuccessful() && task.getResult() != null && !task.getResult().trim().isEmpty()) {
+                        String token = task.getResult().trim();
+                        if (ctx != null) {
+                            SurCallPrefs.saveFcmToken(ctx, token);
+                        }
+                        res.put("token", token);
+                    } else {
+                        res.put("token", cached);
+                    }
+                    call.resolve(res);
+                });
+        } catch (Throwable ignored) {
+            JSObject res = new JSObject();
+            res.put("token", cached);
+            call.resolve(res);
+        }
     }
 
     @PluginMethod

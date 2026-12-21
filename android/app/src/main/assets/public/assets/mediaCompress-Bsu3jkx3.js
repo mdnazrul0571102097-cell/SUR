@@ -1,4 +1,4 @@
-import { an as createLucideIcon } from "./index-xzsTbBjC.js";
+import { an as createLucideIcon } from "./index-evm70sR1.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *

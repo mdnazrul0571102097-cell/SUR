@@ -51,6 +51,8 @@ interface SurBackNotificationsPlugin {
     mutedIdsCsv?: string;
     blockedIdsCsv?: string;
   }) => Promise<void>;
+  saveBlockedUsers?: (opts: { blockedIdsCsv: string }) => Promise<void>;
+  getFcmToken?: () => Promise<{ token?: string }>;
   clearCallWatchCredentials?: () => Promise<void>;
   consumePendingCallAction?: () => Promise<{
     hasAction?: boolean;
@@ -367,6 +369,16 @@ export async function syncNativeCallWatchCredentials(opts: {
   }
 }
 
+export function syncNativeBlockedIds(blockedIds: string[]): void {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.saveBlockedUsers) return;
+  const csv = blockedIds
+    .map((id) => String(id || "").trim())
+    .filter(Boolean)
+    .join(",");
+  nativePlugin.saveBlockedUsers({ blockedIdsCsv: csv }).catch(() => {});
+}
+
 export function clearNativeCallWatchCredentials(): void {
   const nativePlugin = getSurBackPlugin();
   if (!nativePlugin?.clearCallWatchCredentials) return;
@@ -398,4 +410,15 @@ export function notifyNativeAppForeground(foreground: boolean): void {
   const nativePlugin = getSurBackPlugin();
   if (!nativePlugin?.setAppForeground) return;
   nativePlugin.setAppForeground({ foreground }).catch(() => {});
+}
+
+export async function getNativeFcmToken(): Promise<string> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.getFcmToken) return "";
+  try {
+    const res = await nativePlugin.getFcmToken();
+    return typeof res?.token === "string" ? res.token.trim() : "";
+  } catch {
+    return "";
+  }
 }

@@ -20,6 +20,7 @@ import {
   withNetworkTimeout,
 } from "./firebaseClient";
 import { isUltraWeakNetwork, isWeakNetworkConnection } from "../utils/audioClarity";
+import { sendHighPriorityPushBestEffort } from "../utils/pushSender";
 import type { User } from "../types/chat";
 
 export type CallKind = "audio" | "video";
@@ -837,6 +838,22 @@ export class SurWebRtcCallSession {
 
     const callRef = doc(firebaseDb, "calls", this.callId);
     await withNetworkTimeout(setDoc(callRef, callDoc), 15_000, "Call setup");
+
+    sendHighPriorityPushBestEffort({
+      type: "call",
+      targetUserId: params.calleeId,
+      data: {
+        callId: this.callId,
+        callerId: uid,
+        callerName: callDoc.callerName,
+        callerPhone: callDoc.callerPhone || "",
+        callType: this.callType,
+        callerAvatar:
+          callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http")
+            ? callDoc.callerAvatar.slice(0, 480)
+            : "",
+      },
+    });
 
     // Subscribe to callee's ICE candidates
     this.subscribeRemoteCandidates();

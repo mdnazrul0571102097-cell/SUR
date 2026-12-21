@@ -24,6 +24,11 @@ import {
   formatCountryPhoneError,
   validatePhoneForCountry,
 } from "./src/utils/phone.ts";
+import {
+  getConfiguredFcmProjectId,
+  sendHighPriorityFcmPush,
+  verifyFirebaseIdToken as verifyFirebaseTokenForPush,
+} from "./server/fcmPush.ts";
 
 const PORT = Number(process.env.PORT) || 3000;
 const SESSION_COOKIE_NAME = "sur_session";
@@ -1302,6 +1307,68 @@ async function startServer() {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Media upload failed.";
       res.status(502).json({ error: msg });
+    }
+  });
+
+  // --- Authenticated High-Priority FCM Push Relay (Android killed/background delivery) ---
+  app.post("/api/push/send", async (req: Request, res: Response) => {
+    const projectId = getConfiguredFcmProjectId();
+    if (!projectId) {
+      res.json({ ok: false, configured: false });
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || "");
+    const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i);
+    if (!bearerMatch || !bearerMatch[1]) {
+      res.status(401).json({ error: "Authentication required." });
+      return;
+    }
+
+    const callerUid = await verifyFirebaseTokenForPush(bearerMatch[1].trim(), projectId);
+    if (!callerUid) {
+      res.status(401).json({ error: "Invalid authentication token." });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      type?: unknown;
+      targetUserId?: unknown;
+      data?: unknown;
+    };
+    const pushType = body.type === "call" || body.type === "message" ? body.type : null;
+    const targetUserId =
+      typeof body.targetUserId === "string" ? body.targetUserId.trim() : "";
+    if (!pushType || !/^[a-zA-Z0-9_-]{4,128}$/.test(targetUserId)) {
+      res.status(400).json({ error: "Invalid push payload." });
+      return;
+    }
+    if (targetUserId === callerUid) {
+      res.json({ ok: false, reason: "self" });
+      return;
+    }
+
+    const rawData =
+      body.data && typeof body.data === "object" && !Array.isArray(body.data)
+        ? (body.data as Record<string, unknown>)
+        : {};
+    const sanitizedData: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawData)) {
+      if (typeof v === "string" && /^[a-zA-Z0-9_]{1,40}$/.test(k)) {
+        sanitizedData[k] = v;
+      }
+    }
+
+    try {
+      const result = await sendHighPriorityFcmPush({
+        callerUid,
+        targetUserId,
+        type: pushType,
+        data: sanitizedData,
+      });
+      res.json(result);
+    } catch {
+      res.status(502).json({ ok: false, error: "Push delivery failed." });
     }
   });
 

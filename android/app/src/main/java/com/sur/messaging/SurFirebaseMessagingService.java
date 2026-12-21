@@ -1,0 +1,197 @@
+package com.sur.messaging;
+
+import android.app.KeyguardManager;
+import android.content.Context;
+import android.os.PowerManager;
+import androidx.annotation.NonNull;
+import com.google.firebase.messaging.FirebaseMessagingService;
+import com.google.firebase.messaging.RemoteMessage;
+import java.util.Map;
+
+public class SurFirebaseMessagingService extends FirebaseMessagingService {
+
+    @Override
+    public void onNewToken(@NonNull String token) {
+        super.onNewToken(token);
+        String clean = token != null ? token.trim() : "";
+        if (clean.isEmpty()) return;
+        SurCallPrefs.saveFcmToken(this, clean);
+        SurBackPlugin.dispatchFcmTokenToWebView(clean);
+    }
+
+    @Override
+    public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
+        super.onMessageReceived(remoteMessage);
+        Map<String, String> data = remoteMessage.getData();
+        if (data == null || data.isEmpty()) return;
+
+        String myUid = SurCallPrefs.getUid(this);
+        if (myUid == null || myUid.trim().isEmpty()) {
+            return;
+        }
+
+        String targetUid = safe(data.get("targetUid"));
+        if (!targetUid.isEmpty() && !targetUid.equals(myUid)) {
+            return;
+        }
+
+        String type = safe(data.get("type")).toLowerCase(java.util.Locale.US);
+        PowerManager.WakeLock wakeLock = null;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "sur:fcmPushWake");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire(10_000L);
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            if ("call".equals(type)) {
+                handleIncomingCallPush(data);
+            } else if ("message".equals(type)) {
+                handleIncomingMessagePush(data);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                try {
+                    wakeLock.release();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private void handleIncomingCallPush(Map<String, String> data) {
+        String callId = safe(data.get("callId"));
+        if (callId.isEmpty()) return;
+
+        String callerId = safe(data.get("callerId"));
+        String callerName = safe(data.get("callerName"));
+        if (callerName.isEmpty()) callerName = "SUR User";
+        String callerPhone = safe(data.get("callerPhone"));
+        String callType = "video".equalsIgnoreCase(safe(data.get("callType"))) ? "video" : "audio";
+        String callerAvatar = safe(data.get("callerAvatar"));
+
+        if (!callerId.isEmpty() && SurCallPrefs.isBlockedUser(this, callerId)) {
+            SurCallNotificationHelper.declineCallEverywhere(this, callId);
+            return;
+        }
+        if (SurCallPrefs.isCallHandled(this, callId)) {
+            return;
+        }
+
+        String whoCanCall = SurCallPrefs.getWhoCanCallMe(this);
+        if ("nobody".equalsIgnoreCase(whoCanCall)) {
+            SurCallNotificationHelper.declineCallEverywhere(this, callId);
+            return;
+        }
+        if ("contacts".equalsIgnoreCase(whoCanCall) && !callerId.isEmpty()
+            && !SurCallPrefs.isKnownContact(this, callerId)) {
+            SurCallNotificationHelper.declineCallEverywhere(this, callId);
+            return;
+        }
+
+        boolean hidden = !callerId.isEmpty() && SurCallPrefs.isHiddenCaller(this, callerId);
+        boolean sound = !hidden && SurCallPrefs.isCallSoundEnabled(this);
+        boolean vibrate = !hidden && SurCallPrefs.isVibrationEnabled(this);
+
+        // Mark busy only if user is already on an active call in foreground
+        if (SurBackPlugin.isCallActive()) {
+            SurCallNotificationHelper.busyCallEverywhere(this, callId);
+            return;
+        }
+
+        SurCallNotificationHelper.ensureCallNotificationChannels(this);
+        SurCallNotificationHelper.showIncomingCallNotification(
+            this,
+            callId,
+            callerId,
+            callerName,
+            callerPhone,
+            callType,
+            callerAvatar,
+            sound,
+            vibrate
+        );
+
+        // Best-effort start watch service briefly so caller hang-up dismisses full-screen UI
+        try {
+            SurCallWatchService.ensureRunning(this);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void handleIncomingMessagePush(Map<String, String> data) {
+        String msgId = safe(data.get("msgId"));
+        String peerId = safe(data.get("peerId"));
+        String senderId = safe(data.get("senderId"));
+        String senderName = safe(data.get("senderName"));
+        if (senderName.isEmpty()) senderName = "SUR";
+        String body = safe(data.get("body"));
+        if (body.isEmpty()) body = "New message";
+
+        if (!senderId.isEmpty() && !senderId.startsWith("grp_")
+            && SurCallPrefs.isBlockedUser(this, senderId)) {
+            return;
+        }
+        if (!peerId.isEmpty() && !peerId.startsWith("grp_")
+            && SurCallPrefs.isBlockedUser(this, peerId)) {
+            return;
+        }
+        if (!msgId.isEmpty() && SurCallPrefs.isMessageNotified(this, msgId)) {
+            return;
+        }
+
+        // Skip duplicate OS notification only if user is actively looking at unlocked SUR app
+        if (isActivelyViewingUnlockedApp()) {
+            return;
+        }
+
+        if (!msgId.isEmpty()) {
+            SurCallPrefs.markMessageNotified(this, msgId);
+        }
+
+        String effectivePeerId = !peerId.isEmpty() ? peerId : senderId;
+        boolean hidden = (!effectivePeerId.isEmpty() && SurCallPrefs.isHiddenCaller(this, effectivePeerId))
+            || (!senderId.isEmpty() && SurCallPrefs.isHiddenCaller(this, senderId));
+        if (hidden) {
+            return;
+        }
+
+        boolean muted = (!effectivePeerId.isEmpty() && SurCallPrefs.isMutedConversation(this, effectivePeerId))
+            || (!senderId.isEmpty() && SurCallPrefs.isMutedConversation(this, senderId));
+        boolean sound = !muted && SurCallPrefs.isMessageSoundEnabled(this);
+        boolean vibrate = !muted && SurCallPrefs.isMessageVibrationEnabled(this);
+        String tone = SurCallPrefs.getMessageTone(this);
+
+        SurBackPlugin.ensureMessageNotificationChannels(this);
+        SurBackPlugin.postMessageNotification(
+            this,
+            senderName,
+            body,
+            effectivePeerId,
+            sound,
+            vibrate,
+            tone
+        );
+    }
+
+    private boolean isActivelyViewingUnlockedApp() {
+        if (!SurBackPlugin.isAppCurrentlyForeground()) return false;
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) return false;
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            if (km != null && km.isKeyguardLocked()) return false;
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    private static String safe(String value) {
+        return value != null ? value.trim() : "";
+    }
+}

@@ -309,6 +309,7 @@ public class SurCallWatchService extends Service {
         }
 
         try {
+            refreshBlockedIdsFromFirestore();
             pollFirestoreForRingingCall();
             pollFirestoreForNewMessages();
         } finally {
@@ -324,6 +325,79 @@ public class SurCallWatchService extends Service {
                 } catch (Throwable ignored) {
                 }
             }
+        }
+    }
+
+    private void refreshBlockedIdsFromFirestore() {
+        try {
+            String uid = SurCallPrefs.getUid(this);
+            String projectId = SurCallPrefs.getProjectId(this);
+            if (uid.isEmpty() || projectId.isEmpty()) return;
+
+            for (int attempt = 0; attempt < 2; attempt++) {
+                String idToken = SurCallNotificationHelper.ensureValidFirebaseIdToken(this, attempt > 0);
+                if (idToken.isEmpty()) return;
+
+                String endpoint =
+                    "https://firestore.googleapis.com/v1/projects/"
+                        + projectId
+                        + "/databases/(default)/documents/users/"
+                        + android.net.Uri.encode(uid)
+                        + "/blocked?pageSize=200";
+                URL url = new URL(endpoint);
+                HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                try {
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("Authorization", "Bearer " + idToken);
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(5000);
+
+                    int code = conn.getResponseCode();
+                    if (code == 401) {
+                        SurCallPrefs.invalidateIdToken(this);
+                        if (attempt == 0) continue;
+                        return;
+                    }
+                    if (code != 200) return;
+
+                    String resp = SurCallNotificationHelper.readStream(conn.getInputStream());
+                    if (resp.isEmpty()) {
+                        SurCallPrefs.saveBlockedIds(this, "");
+                        return;
+                    }
+                    JSONObject json = new JSONObject(resp);
+                    JSONArray docs = json.optJSONArray("documents");
+                    StringBuilder csv = new StringBuilder();
+                    if (docs != null) {
+                        for (int i = 0; i < docs.length(); i++) {
+                            JSONObject docObj = docs.optJSONObject(i);
+                            if (docObj == null) continue;
+                            String targetId = "";
+                            JSONObject fields = docObj.optJSONObject("fields");
+                            if (fields != null) {
+                                targetId = readStr(fields, "targetUserId").trim();
+                            }
+                            if (targetId.isEmpty()) {
+                                String name = docObj.optString("name", "");
+                                int slash = name.lastIndexOf('/');
+                                if (slash >= 0 && slash + 1 < name.length()) {
+                                    targetId = name.substring(slash + 1).trim();
+                                }
+                            }
+                            if (!targetId.isEmpty()) {
+                                if (csv.length() > 0) csv.append(',');
+                                csv.append(targetId);
+                            }
+                        }
+                    }
+                    SurCallPrefs.saveBlockedIds(this, csv.toString());
+                    return;
+                } finally {
+                    conn.disconnect();
+                }
+            }
+        } catch (Throwable ignored) {
+            // Keep previously cached blocked IDs on transient network error
         }
     }
 

@@ -127,6 +127,8 @@ export interface UserPreferences {
   autoDeleteTimers?: Record<string, AutoDeleteDuration>;
   deletedContactIds?: string[];
   dismissedChatIds?: Record<string, number>;
+  fcmToken?: string;
+  fcmTokenUpdatedAt?: number;
 }
 
 export interface User {

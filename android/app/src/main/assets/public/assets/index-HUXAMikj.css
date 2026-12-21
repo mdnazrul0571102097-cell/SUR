@@ -976,6 +976,10 @@
     overflow: hidden;
   }
 
+  .\!hidden {
+    display: none !important;
+  }
+
   .block {
     display: block;
   }

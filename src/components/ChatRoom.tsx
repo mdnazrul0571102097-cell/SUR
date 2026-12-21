@@ -69,7 +69,11 @@ import {
   TRANSLATIONS,
 } from "../i18n/translations";
 import { authService } from "../services/authService";
-import { BLOCKED_USERS_CHANGED_EVENT, dbService } from "../services/dbService";
+import {
+  BLOCKED_USERS_CHANGED_EVENT,
+  dbService,
+  type BlockedUsersEventDetail,
+} from "../services/dbService";
 import { setNativeSecureScreen, useBackHandler } from "../utils/backNavigation";
 import {
   canViewLastSeen,
@@ -1009,10 +1013,24 @@ export function ChatRoom({
         .catch(() => {});
     };
     syncBlocked();
-    window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, syncBlocked);
+    const onBlockedChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<BlockedUsersEventDetail>).detail;
+      if (detail?.targetUserId === peer.id) {
+        if (detail.action === "block") {
+          setIsBlockedPeer(true);
+          return;
+        }
+        if (detail.action === "unblock") {
+          setIsBlockedPeer(false);
+          return;
+        }
+      }
+      syncBlocked();
+    };
+    window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, onBlockedChanged);
     return () => {
       active = false;
-      window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, syncBlocked);
+      window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, onBlockedChanged);
     };
   }, [token, peer.id, isGroup]);
 

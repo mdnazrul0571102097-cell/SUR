@@ -1,10 +1,10 @@
-import { $t as ChevronDown, B as CUSTOM_WALLPAPER_EVENT, Bt as PhoneIncoming, D as compressGroupPhotoFile, Dt as Video, E as GROUP_PHOTO_CHANGED_EVENT, Et as X, Ft as Pin, G as saveCustomWallpaper, H as getCustomWallpaperMeta, I as hasDownloadedMediaOnDevice, It as Phone, Jt as FileText, Kt as Image$1, L as markMediaDownloadedOnDevice, Lt as PhoneOutgoing, Mt as ShieldCheck, N as OUTBOUND_TRANSLATE_STORAGE_KEY, Nt as Search, O as getGroupPhoto, Ot as Users, Pt as Plus, Qt as Copy, R as sessionMediaCache, Rt as PhoneOff, S as useBackHandler, St as getLocaleForLanguage, T as authService, U as getCustomWallpaperUrl, Ut as MapPin, V as clearAllPeerCustomWallpapers, Vt as Mic, W as getCustomWallpaperUrlSync, Wt as Lock, Xt as EyeOff, Yt as Eye, _ as stopLocalSpeechPlayback, _t as getVisibleAvatar, an as createLucideIcon, b as Avatar, bt as SUPPORTED_LANGUAGES, c as getAdaptiveVoiceBitrate, d as dbService, en as Check, f as estimateSpeechDurationSec, g as startLiveSpeechCapture, gt as canViewLastSeen, h as speakTranslatedVoiceLocally, i as acquireCleanVoiceRecordingStream, in as ArrowLeft, j as isStandaloneNative, jt as Trash2, kt as UserPlus, m as rememberVoiceTranscript, nn as Bell, on as require_react, p as getRememberedVoiceTranscript, rn as BellOff, tn as Camera, u as BLOCKED_USERS_CHANGED_EVENT, v as supportsNativeAudioSourceTranscription, vt as isTargetOnlineVisible, w as require_jsx_runtime, x as setNativeSecureScreen, xt as TRANSLATIONS, z as shouldAutoDownloadMedia, zt as PhoneMissed } from "./index-xzsTbBjC.js";
-import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-CfNJ4gxZ.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-n6xtm85i.js";
-import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-CW_pd014.js";
-import { t as ShieldAlert } from "./shield-alert-DBVMpdTC.js";
-import { t as Sparkles } from "./sparkles-CITsBfNC.js";
-import { t as Volume2 } from "./volume-2-BE61Sm00.js";
+import { $t as ChevronDown, B as CUSTOM_WALLPAPER_EVENT, Bt as PhoneIncoming, D as compressGroupPhotoFile, Dt as Video, E as GROUP_PHOTO_CHANGED_EVENT, Et as X, Ft as Pin, G as saveCustomWallpaper, H as getCustomWallpaperMeta, I as hasDownloadedMediaOnDevice, It as Phone, Jt as FileText, Kt as Image$1, L as markMediaDownloadedOnDevice, Lt as PhoneOutgoing, Mt as ShieldCheck, N as OUTBOUND_TRANSLATE_STORAGE_KEY, Nt as Search, O as getGroupPhoto, Ot as Users, Pt as Plus, Qt as Copy, R as sessionMediaCache, Rt as PhoneOff, S as useBackHandler, St as getLocaleForLanguage, T as authService, U as getCustomWallpaperUrl, Ut as MapPin, V as clearAllPeerCustomWallpapers, Vt as Mic, W as getCustomWallpaperUrlSync, Wt as Lock, Xt as EyeOff, Yt as Eye, _ as stopLocalSpeechPlayback, _t as getVisibleAvatar, an as createLucideIcon, b as Avatar, bt as SUPPORTED_LANGUAGES, c as getAdaptiveVoiceBitrate, d as dbService, en as Check, f as estimateSpeechDurationSec, g as startLiveSpeechCapture, gt as canViewLastSeen, h as speakTranslatedVoiceLocally, i as acquireCleanVoiceRecordingStream, in as ArrowLeft, j as isStandaloneNative, jt as Trash2, kt as UserPlus, m as rememberVoiceTranscript, nn as Bell, on as require_react, p as getRememberedVoiceTranscript, rn as BellOff, tn as Camera, u as BLOCKED_USERS_CHANGED_EVENT, v as supportsNativeAudioSourceTranscription, vt as isTargetOnlineVisible, w as require_jsx_runtime, x as setNativeSecureScreen, xt as TRANSLATIONS, z as shouldAutoDownloadMedia, zt as PhoneMissed } from "./index-evm70sR1.js";
+import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-x54iXcZF.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-C9y_NVZL.js";
+import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-Bsu3jkx3.js";
+import { t as ShieldAlert } from "./shield-alert-DcxjK0Ix.js";
+import { t as Sparkles } from "./sparkles-BaGPTdH5.js";
+import { t as Volume2 } from "./volume-2-2XkguH8E.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -1144,10 +1144,24 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			}).catch(() => {});
 		};
 		syncBlocked();
-		window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, syncBlocked);
+		const onBlockedChanged = (ev) => {
+			const detail = ev.detail;
+			if (detail?.targetUserId === peer.id) {
+				if (detail.action === "block") {
+					setIsBlockedPeer(true);
+					return;
+				}
+				if (detail.action === "unblock") {
+					setIsBlockedPeer(false);
+					return;
+				}
+			}
+			syncBlocked();
+		};
+		window.addEventListener(BLOCKED_USERS_CHANGED_EVENT, onBlockedChanged);
 		return () => {
 			active = false;
-			window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, syncBlocked);
+			window.removeEventListener(BLOCKED_USERS_CHANGED_EVENT, onBlockedChanged);
 		};
 	}, [
 		token,

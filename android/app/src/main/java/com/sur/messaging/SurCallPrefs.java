@@ -29,6 +29,7 @@ final class SurCallPrefs {
     private static final String KEY_BLOCKED_IDS = "blocked_ids";
     private static final String KEY_LAST_MSG_CHECKED_AT = "last_msg_checked_at";
     private static final String KEY_NOTIFIED_MSG_IDS = "notified_msg_ids";
+    private static final String KEY_FCM_TOKEN = "fcm_token";
 
     private SurCallPrefs() {}
 
@@ -93,7 +94,23 @@ final class SurCallPrefs {
 
     static void clearCredentials(Context ctx) {
         if (ctx == null) return;
-        prefs(ctx).edit().clear().apply();
+        SharedPreferences sp = prefs(ctx);
+        String existingFcm = sp.getString(KEY_FCM_TOKEN, "");
+        SharedPreferences.Editor ed = sp.edit().clear();
+        if (existingFcm != null && !existingFcm.isEmpty()) {
+            ed.putString(KEY_FCM_TOKEN, existingFcm);
+        }
+        ed.apply();
+    }
+
+    static void saveFcmToken(Context ctx, String token) {
+        if (ctx == null || token == null || token.trim().isEmpty()) return;
+        prefs(ctx).edit().putString(KEY_FCM_TOKEN, token.trim()).apply();
+    }
+
+    static String getFcmToken(Context ctx) {
+        if (ctx == null) return "";
+        return prefs(ctx).getString(KEY_FCM_TOKEN, "");
     }
 
     static String getUid(Context ctx) {

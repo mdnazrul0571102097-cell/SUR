@@ -493,6 +493,11 @@ final class SurCallNotificationHelper {
     ) {
         if (ctx == null || callId == null || callId.trim().isEmpty()) return;
         Context appCtx = ctx.getApplicationContext();
+        if (callerId != null && !callerId.trim().isEmpty()
+            && SurCallPrefs.isBlockedUser(appCtx, callerId.trim())) {
+            declineCallEverywhere(appCtx, callId);
+            return;
+        }
         ensureCallNotificationChannels(appCtx);
 
         String safeName = (callerName != null && !callerName.trim().isEmpty())

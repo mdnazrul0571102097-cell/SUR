@@ -268,6 +268,8 @@ export function VoiceCallModal({
   const callSoundEnabledRef = useRef(callSoundEnabled);
   callSoundEnabledRef.current = callSoundEnabled;
   const autoAcceptedForCallRef = useRef<string | null>(null);
+  const acceptingRef = useRef(false);
+  const isNativeAndroidRef = useRef<boolean>(Boolean(getSurBackNativePlugin()));
   const [remoteEndNotice, setRemoteEndNotice] = useState("");
 
   const isVideo = callType === "video";
@@ -679,16 +681,37 @@ export function VoiceCallModal({
     const handleIncomingRemoteStream = (remoteStream: MediaStream) => {
       if (cancelled || !mountedRef.current) return;
       remoteStreamRef.current = remoteStream;
-      const hasLiveRemoteVid = remoteStream
-        .getVideoTracks()
-        .some((tr) => tr.readyState === "live");
-      setHasRemoteVideo(hasLiveRemoteVid);
+      const syncRemoteVideoFlag = () => {
+        if (!mountedRef.current) return;
+        const live = remoteStream
+          .getVideoTracks()
+          .some((tr) => tr.readyState === "live" && !tr.muted);
+        const anyLive = remoteStream
+          .getVideoTracks()
+          .some((tr) => tr.readyState === "live");
+        setHasRemoteVideo(live || anyLive);
+        attachRemoteStreamToElements(remoteStream);
+      };
+      syncRemoteVideoFlag();
       remoteStream.getVideoTracks().forEach((tr) => {
+        tr.onunmute = syncRemoteVideoFlag;
+        tr.onmute = () => {
+          if (mountedRef.current) {
+            const stillLive = remoteStream
+              .getVideoTracks()
+              .some((v) => v.readyState === "live");
+            setHasRemoteVideo(stillLive);
+          }
+        };
         tr.onended = () => {
-          if (mountedRef.current) setHasRemoteVideo(false);
+          if (mountedRef.current) {
+            const stillLive = remoteStream
+              .getVideoTracks()
+              .some((v) => v.readyState === "live");
+            setHasRemoteVideo(stillLive);
+          }
         };
       });
-      attachRemoteStreamToElements(remoteStream);
     };
 
     // For incoming Firebase calls, attach the Firestore watcher IMMEDIATELY (before camera preview)
@@ -886,6 +909,7 @@ export function VoiceCallModal({
   }, [cameraOff]);
 
   // Sync Android native audio routing & speaker volume headroom whenever speaker/earpiece/bluetooth changes
+  // or when WebRTC transitions to connected (after Android AudioDeviceModule opens the track)
   // (never route incoming ringing calls to quiet earpiece before the user taps Accept)
   useEffect(() => {
     if (!peer || phase === "incoming") return;
@@ -893,7 +917,7 @@ export function VoiceCallModal({
     if (audioSinkElRef.current) {
       audioSinkElRef.current.volume = audioOutput === "speaker" ? 0.76 : 0.94;
     }
-  }, [peer, phase, audioOutput]);
+  }, [peer, phase, audioOutput, rtcState]);
 
   // Ringing timer & 30-second unanswered timeout
   useEffect(() => {
@@ -1000,7 +1024,7 @@ export function VoiceCallModal({
   useEffect(() => {
     if (!peer || phase === "incoming" || appLocked) return;
     const handleVisibility = () => {
-      if (document.hidden) {
+      if (document.hidden && !acceptingRef.current) {
         setMinimized(true);
         const videoEl =
           remoteMainVideoRef.current ||
@@ -1087,53 +1111,93 @@ export function VoiceCallModal({
   }, [broadcastSignal, callId, onClose, phase, stopAllMediaResources]);
 
   const handleAcceptCall = useCallback(async () => {
-    setQuickReplyOpen(false);
-    setPhase("active");
-    broadcastSignal("call:accept");
-    dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
+    if (acceptingRef.current) return;
+    acceptingRef.current = true;
+    try {
+      setQuickReplyOpen(false);
+      setPhase("active");
+      broadcastSignal("call:accept");
+      dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
 
-    // Stop ringtone synchronously & switch Android into MODE_IN_COMMUNICATION BEFORE opening mic
-    // so hardware AcousticEchoCanceler (AEC) + Noise Suppression bind cleanly from the first frame!
-    stopAllAppSounds();
-    await notifyNativeCallActive(true, isVideo);
-    await notifyNativeAudioOutput(audioOutput);
-    if (!mountedRef.current) return;
+      // Stop ringtone synchronously & switch Android into MODE_IN_COMMUNICATION BEFORE opening mic
+      // so hardware AcousticEchoCanceler (AEC) + Noise Suppression bind cleanly from the first frame!
+      stopAllAppSounds();
+      await notifyNativeCallActive(true, isVideo);
+      await notifyNativeAudioOutput(audioOutputRef.current);
+      if (!mountedRef.current) return;
 
-    // Ensure microphone (+ camera for video calls) is live upon accepting
-    let stream = localStreamRef.current;
-    const hasAudio = Boolean(stream && stream.getAudioTracks().length > 0);
-    if (!hasAudio) {
-      stream = await acquireMedia({
-        wantVideo: isVideo && !cameraOffRef.current,
-        facing: facingMode,
-        wantAudio: true,
-      });
-      void notifyNativeAudioOutput(audioOutputRef.current);
-    } else if (stream) {
-      enforceCallAudioTrackProcessing(stream);
-      void notifyNativeAudioOutput(audioOutputRef.current);
-    }
+      // Ensure microphone (+ camera for video calls) is live upon accepting.
+      // When cold-starting from outside the app on Android 12+, wait briefly once if media fails during Activity transition.
+      let stream = localStreamRef.current;
+      const hasAudio = Boolean(stream && stream.getAudioTracks().length > 0);
+      const needsVideoNow = isVideo && !cameraOffRef.current;
+      const hasVideoNow = Boolean(stream && stream.getVideoTracks().length > 0);
+      if (!hasAudio || (needsVideoNow && !hasVideoNow)) {
+        stream = await acquireMedia({
+          wantVideo: needsVideoNow,
+          facing: facingMode,
+          wantAudio: true,
+        });
+        if (!stream && mountedRef.current) {
+          await new Promise((r) => window.setTimeout(r, 380));
+          if (mountedRef.current) {
+            stream = await acquireMedia({
+              wantVideo: needsVideoNow,
+              facing: facingMode,
+              wantAudio: true,
+            });
+          }
+        }
+        void notifyNativeAudioOutput(audioOutputRef.current);
+      } else if (stream) {
+        enforceCallAudioTrackProcessing(stream);
+        void notifyNativeAudioOutput(audioOutputRef.current);
+      }
 
-    if (rtcSessionRef.current) {
-      try {
-        await rtcSessionRef.current.acceptIncomingCall(
-          stream || new MediaStream()
-        );
-      } catch {
-        if (mountedRef.current) {
-          setRtcState("failed");
+      if (!mountedRef.current) return;
+      if (rtcSessionRef.current) {
+        try {
+          await rtcSessionRef.current.acceptIncomingCall(
+            stream || new MediaStream()
+          );
+          if (mountedRef.current) {
+            void notifyNativeAudioOutput(audioOutputRef.current);
+          }
+        } catch {
+          // Retry once on transient cold-start Firestore/WebRTC race
+          if (mountedRef.current && rtcSessionRef.current) {
+            await new Promise((r) => window.setTimeout(r, 350));
+            try {
+              await rtcSessionRef.current.acceptIncomingCall(
+                stream || new MediaStream()
+              );
+            } catch {
+              if (mountedRef.current) {
+                setRtcState("failed");
+              }
+            }
+          }
         }
       }
+    } finally {
+      acceptingRef.current = false;
     }
-  }, [acquireMedia, audioOutput, broadcastSignal, callId, facingMode, isVideo]);
+  }, [acquireMedia, broadcastSignal, callId, facingMode, isVideo]);
 
   // Auto-accept immediately when launched from native Android Full-Screen / Heads-Up Answer button
   useEffect(() => {
     if (!peer || !autoAccept || phase !== "incoming") return;
     const key = callId || peer.id;
     if (autoAcceptedForCallRef.current === key) return;
-    autoAcceptedForCallRef.current = key;
-    void handleAcceptCall();
+    const delayMs = isNativeAndroidRef.current ? 180 : 0;
+    const timer = window.setTimeout(() => {
+      if (autoAcceptedForCallRef.current === key) return;
+      if (mountedRef.current && phaseRef.current === "incoming") {
+        autoAcceptedForCallRef.current = key;
+        void handleAcceptCall();
+      }
+    }, delayMs);
+    return () => window.clearTimeout(timer);
   }, [peer, autoAccept, phase, callId, handleAcceptCall]);
 
   // Cleanly end active call when user accepts a Call Waiting call via "End & Answer"
@@ -1158,7 +1222,7 @@ export function VoiceCallModal({
     const onAutoAccept = (ev: Event) => {
       const detail = (ev as CustomEvent<{ callId?: string }>).detail;
       if (detail?.callId && callId && detail.callId !== callId) return;
-      if (phaseRef.current === "incoming") {
+      if (phaseRef.current === "incoming" && !acceptingRef.current) {
         void handleAcceptCall();
       }
     };
@@ -1197,12 +1261,18 @@ export function VoiceCallModal({
   const handleSelectAudioOutput = useCallback(
     (mode: AudioOutputMode, deviceId?: string) => {
       setAudioOutput(mode);
-      if (deviceId) {
+      if (!isNativeAndroidRef.current) {
+        if (deviceId) {
+          setSelectedSinkId(deviceId);
+          void applySinkId(deviceId);
+        } else if (mode !== "bluetooth") {
+          setSelectedSinkId("");
+          void applySinkId("");
+        }
+      } else if (deviceId) {
         setSelectedSinkId(deviceId);
-        void applySinkId(deviceId);
       } else if (mode !== "bluetooth") {
         setSelectedSinkId("");
-        void applySinkId("");
       }
       setAudioSheetOpen(false);
     },
@@ -1929,6 +1999,9 @@ export function VoiceCallModal({
                 autoPlay
                 playsInline
                 muted
+                onLoadedMetadata={(e) => {
+                  void e.currentTarget.play().catch(() => {});
+                }}
                 style={{ filter: activeFilterStyle.cssFilter }}
                 className={`w-full h-full object-cover ${mirrorClass}`}
               />
@@ -1958,6 +2031,9 @@ export function VoiceCallModal({
               autoPlay
               playsInline
               muted
+              onLoadedMetadata={(e) => {
+                void e.currentTarget.play().catch(() => {});
+              }}
               className="w-full h-full object-cover"
             />
           </div>
@@ -2177,6 +2253,9 @@ export function VoiceCallModal({
                 autoPlay
                 playsInline
                 muted
+                onLoadedMetadata={(e) => {
+                  void e.currentTarget.play().catch(() => {});
+                }}
                 className="w-full h-full object-cover"
               />
             ) : (
@@ -2194,6 +2273,9 @@ export function VoiceCallModal({
                 autoPlay
                 playsInline
                 muted
+                onLoadedMetadata={(e) => {
+                  void e.currentTarget.play().catch(() => {});
+                }}
                 style={{ filter: activeFilterStyle.cssFilter }}
                 className={`w-full h-full object-cover ${mirrorClass}`}
               />

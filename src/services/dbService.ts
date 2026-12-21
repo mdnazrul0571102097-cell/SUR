@@ -39,6 +39,7 @@ import {
   saveGroupPhoto,
 } from "../utils/groupPhotoStore";
 import { apiUrl, isStandaloneNative } from "../utils/apiUrl";
+import { sendHighPriorityPushBestEffort } from "../utils/pushSender";
 import {
   firebaseAuth,
   firebaseDb,
@@ -115,9 +116,49 @@ function removeLocalDeletedContact(uid: string, targetUserId: string): void {
   }
 }
 
-function notifyBlockedUsersChanged(): void {
+const BLOCKED_USERS_CACHE_PREFIX = "sur_blocked_users_v1_";
+
+export interface BlockedUsersEventDetail {
+  action?: "block" | "unblock" | "sync";
+  targetUserId?: string;
+  blockedAt?: number;
+}
+
+function readLocalBlockedMap(uid: string): Record<string, number> {
+  if (!uid || typeof localStorage === "undefined") return {};
+  try {
+    const raw = localStorage.getItem(`${BLOCKED_USERS_CACHE_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const clean: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k && typeof v === "number" && Number.isFinite(v)) {
+        clean[k] = v;
+      } else if (k) {
+        clean[k] = 0;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalBlockedMap(uid: string, map: Record<string, number>): void {
+  if (!uid || typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(`${BLOCKED_USERS_CACHE_PREFIX}${uid}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+}
+
+function notifyBlockedUsersChanged(detail?: BlockedUsersEventDetail): void {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(BLOCKED_USERS_CHANGED_EVENT));
+    window.dispatchEvent(
+      new CustomEvent<BlockedUsersEventDetail>(BLOCKED_USERS_CHANGED_EVENT, { detail })
+    );
   }
 }
 
@@ -1211,6 +1252,48 @@ class SurDatabaseService {
     }
   }
 
+  getCachedBlockedMap(uid: string): Record<string, number> {
+    return readLocalBlockedMap(uid);
+  }
+
+  subscribeToBlockedUsers(
+    uid: string,
+    onChange: (blockedMap: Record<string, number>) => void
+  ): () => void {
+    if (!uid || !firebaseAuth.currentUser) return () => {};
+    let disposed = false;
+    const unsub = onSnapshot(
+      query(collection(firebaseDb, "users", uid, "blocked"), limit(200)),
+      (snap) => {
+        if (disposed) return;
+        const nextMap: Record<string, number> = {};
+        for (const d of snap.docs) {
+          const data = d.data() as { targetUserId?: string; blockedAt?: number };
+          const targetId = String(data?.targetUserId || d.id || "").trim();
+          if (!targetId) continue;
+          const blockedAt =
+            typeof data?.blockedAt === "number" && Number.isFinite(data.blockedAt)
+              ? data.blockedAt
+              : 0;
+          nextMap[targetId] = blockedAt;
+        }
+        writeLocalBlockedMap(uid, nextMap);
+        onChange(nextMap);
+      },
+      () => {
+        // Keep cached blocked list on transient network error
+      }
+    );
+    return () => {
+      disposed = true;
+      try {
+        unsub();
+      } catch {
+        // Ignore unsubscribe error
+      }
+    };
+  }
+
   async fetchBlockedUsers(token: string): Promise<User[]> {
     if (token.startsWith("local_tok_")) {
       return localStore.fetchBlockedUsers(token);
@@ -1218,40 +1301,78 @@ class SurDatabaseService {
     const uid = requireFirebaseUid();
     try {
       const snap = await getDocs(
-        query(collection(firebaseDb, "users", uid, "blocked"), limit(100))
+        query(collection(firebaseDb, "users", uid, "blocked"), limit(200))
       );
+      const nextMap: Record<string, number> = {};
+      const entries = snap.docs
+        .map((d) => {
+          const data = d.data() as { targetUserId?: string; blockedAt?: number };
+          const targetUserId = String(data?.targetUserId || d.id || "").trim();
+          const blockedAt =
+            typeof data?.blockedAt === "number" && Number.isFinite(data.blockedAt)
+              ? data.blockedAt
+              : 0;
+          if (targetUserId) nextMap[targetUserId] = blockedAt;
+          return { targetUserId, blockedAt };
+        })
+        .filter((e) => Boolean(e.targetUserId));
+      writeLocalBlockedMap(uid, nextMap);
+
       const users = await Promise.all(
-        snap.docs.map(async (d) => {
-          const data = d.data() as { targetUserId: string };
-          const uSnap = await getDoc(doc(firebaseDb, "users", data.targetUserId));
-          if (uSnap.exists()) {
-            return sanitizeFirestoreUser(
-              data.targetUserId,
-              uSnap.data() as Partial<User>
-            );
+        entries.map(async ({ targetUserId }) => {
+          try {
+            const uSnap = await getDoc(doc(firebaseDb, "users", targetUserId));
+            if (uSnap.exists()) {
+              return sanitizeFirestoreUser(
+                targetUserId,
+                uSnap.data() as Partial<User>
+              );
+            }
+          } catch {
+            // Do not let a single failed user lookup clear the block list
           }
-          return getDemoUserById(data.targetUserId) || null;
+          return (
+            getDemoUserById(targetUserId) || {
+              id: targetUserId,
+              name: "SUR User",
+              phone: "",
+              countryCode: "",
+              avatar: "",
+              status: "",
+              preferredLanguage: "en" as const,
+              online: false,
+              createdAt: 0,
+              lastSeenAt: 0,
+            }
+          );
         })
       );
-      return users.filter((u): u is User => Boolean(u));
+      return users;
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, `users/${uid}/blocked`);
     }
   }
 
   async blockUser(token: string, targetUserId: string): Promise<User[]> {
+    const cleanTargetId = String(targetUserId || "").trim();
+    if (!cleanTargetId) return this.fetchBlockedUsers(token);
     if (token.startsWith("local_tok_")) {
-      const list = localStore.blockUser(token, targetUserId);
-      notifyBlockedUsersChanged();
+      const list = localStore.blockUser(token, cleanTargetId);
+      notifyBlockedUsersChanged({
+        action: "block",
+        targetUserId: cleanTargetId,
+        blockedAt: Date.now(),
+      });
       return list;
     }
     const uid = requireFirebaseUid();
+    const blockedAt = Date.now();
     try {
       await setDoc(
-        doc(firebaseDb, "users", uid, "blocked", targetUserId),
+        doc(firebaseDb, "users", uid, "blocked", cleanTargetId),
         {
-          targetUserId,
-          blockedAt: Date.now(),
+          targetUserId: cleanTargetId,
+          blockedAt,
         },
         { merge: true }
       );
@@ -1259,33 +1380,57 @@ class SurDatabaseService {
       handleFirestoreError(
         err,
         OperationType.WRITE,
-        `users/${uid}/blocked/${targetUserId}`
+        `users/${uid}/blocked/${cleanTargetId}`
       );
     }
-    const list = await this.fetchBlockedUsers(token);
-    notifyBlockedUsersChanged();
-    return list;
+    const localMap = readLocalBlockedMap(uid);
+    localMap[cleanTargetId] = blockedAt;
+    writeLocalBlockedMap(uid, localMap);
+    notifyBlockedUsersChanged({
+      action: "block",
+      targetUserId: cleanTargetId,
+      blockedAt,
+    });
+    try {
+      return await this.fetchBlockedUsers(token);
+    } catch {
+      return [];
+    }
   }
 
   async unblockUser(token: string, targetUserId: string): Promise<User[]> {
+    const cleanTargetId = String(targetUserId || "").trim();
+    if (!cleanTargetId) return this.fetchBlockedUsers(token);
     if (token.startsWith("local_tok_")) {
-      const list = localStore.unblockUser(token, targetUserId);
-      notifyBlockedUsersChanged();
+      const list = localStore.unblockUser(token, cleanTargetId);
+      notifyBlockedUsersChanged({
+        action: "unblock",
+        targetUserId: cleanTargetId,
+      });
       return list;
     }
     const uid = requireFirebaseUid();
     try {
-      await deleteDoc(doc(firebaseDb, "users", uid, "blocked", targetUserId));
+      await deleteDoc(doc(firebaseDb, "users", uid, "blocked", cleanTargetId));
     } catch (err) {
       handleFirestoreError(
         err,
         OperationType.DELETE,
-        `users/${uid}/blocked/${targetUserId}`
+        `users/${uid}/blocked/${cleanTargetId}`
       );
     }
-    const list = await this.fetchBlockedUsers(token);
-    notifyBlockedUsersChanged();
-    return list;
+    const localMap = readLocalBlockedMap(uid);
+    delete localMap[cleanTargetId];
+    writeLocalBlockedMap(uid, localMap);
+    notifyBlockedUsersChanged({
+      action: "unblock",
+      targetUserId: cleanTargetId,
+    });
+    try {
+      return await this.fetchBlockedUsers(token);
+    } catch {
+      return [];
+    }
   }
 
   async fetchUserFiles(
@@ -2748,6 +2893,34 @@ class SurDatabaseService {
           { contactUserId: receiverId, addedAt: createdAt },
           { merge: true }
         ).catch(() => {});
+
+        if (messageObj.type !== "missed_call") {
+          const previewBody = messageObj.isPrivate
+            ? "New message"
+            : messageObj.type === "voice"
+              ? "Voice message"
+              : messageObj.type === "image"
+                ? "Photo"
+                : messageObj.type === "video"
+                  ? "Video"
+                  : messageObj.type === "file"
+                    ? messageObj.fileName || "Document"
+                    : messageObj.type === "location"
+                      ? "Shared location"
+                      : messageObj.type === "contact"
+                        ? messageObj.text?.slice(0, 120) || "Contact"
+                        : messageObj.text?.slice(0, 180) || "New message";
+          sendHighPriorityPushBestEffort({
+            type: "message",
+            targetUserId: receiverId,
+            data: {
+              msgId,
+              peerId: uid,
+              senderName: (myName || "SUR User").slice(0, 60),
+              body: previewBody,
+            },
+          });
+        }
       }
 
       return messageObj;
