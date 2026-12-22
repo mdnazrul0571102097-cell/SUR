@@ -329,8 +329,7 @@ export function VoiceCallModal({
       }
       if (stream) {
         audioEl.muted = false;
-        // Slight speaker headroom prevents hardware AEC saturation & shrill feedback when two phones are nearby
-        audioEl.volume = audioOutputRef.current === "speaker" ? 0.76 : 0.94;
+        audioEl.volume = audioOutputRef.current === "earpiece" ? 0.94 : 0.98;
         audioEl.play().catch(() => {});
       }
     }
@@ -915,7 +914,7 @@ export function VoiceCallModal({
     if (!peer || phase === "incoming") return;
     void notifyNativeAudioOutput(audioOutput);
     if (audioSinkElRef.current) {
-      audioSinkElRef.current.volume = audioOutput === "speaker" ? 0.76 : 0.94;
+      audioSinkElRef.current.volume = audioOutput === "earpiece" ? 0.94 : 0.98;
     }
   }, [peer, phase, audioOutput, rtcState]);
 

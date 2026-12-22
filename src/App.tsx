@@ -3021,9 +3021,9 @@ export default function App() {
               const w = callWaiting;
               callWaitingRef.current = null;
               setCallWaiting(null);
-              void endCallSignal(w.callId, "rejected");
+              void endCallSignal(w.callId, "busy");
               try {
-                const saved = await dbService.sendDeclinedCallMessage(
+                const saved = await dbService.sendBusyCallMessage(
                   session.token,
                   w.caller.id,
                   w.callType,

@@ -207,13 +207,17 @@ function applyAllowedCors(req: VercelReq, res: ServerResponse): void {
   const rawOrigin = req.headers.origin;
   const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
   if (!origin) return;
+  const host = Array.isArray(req.headers.host) ? req.headers.host[0] : req.headers.host;
   const isCapacitorOrLocal =
     origin === "https://localhost" ||
     origin === "http://localhost" ||
     origin === "capacitor://localhost" ||
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
     (process.env.APP_URL && origin === process.env.APP_URL) ||
-    (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`);
+    (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`) ||
+    (process.env.VERCEL_PROJECT_PRODUCTION_URL &&
+      origin === `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`) ||
+    (host && origin === `https://${host}`);
   if (isCapacitorOrLocal) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");

@@ -98,9 +98,26 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
         boolean sound = !hidden && SurCallPrefs.isCallSoundEnabled(this);
         boolean vibrate = !hidden && SurCallPrefs.isVibrationEnabled(this);
 
-        // Mark busy only if user is already on an active call in foreground
+        // If user is already on an active call:
+        // - When SUR is foreground, let App.tsx show the live Call Waiting banner & beep cleanly
+        // - When SUR is backgrounded/locked during an active call, signal busy to caller and post an alert notification
         if (SurBackPlugin.isCallActive()) {
+            if (SurBackPlugin.isAppCurrentlyForeground()) {
+                return;
+            }
             SurCallNotificationHelper.busyCallEverywhere(this, callId);
+            if (!hidden && !callerId.isEmpty()) {
+                SurBackPlugin.ensureMessageNotificationChannels(this);
+                SurBackPlugin.postMessageNotification(
+                    this,
+                    callerName,
+                    "Call waiting · Busy on another call",
+                    callerId,
+                    false,
+                    vibrate,
+                    SurCallPrefs.getMessageTone(this)
+                );
+            }
             return;
         }
 

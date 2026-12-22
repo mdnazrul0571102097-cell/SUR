@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CMVgODl_.js","assets/volume-x-BSQ4ow1G.js","assets/share-2-C9y_NVZL.js","assets/mediaCompress-Bsu3jkx3.js","assets/volume-2-2XkguH8E.js","assets/ChatRoom-C2jVMMTa.js","assets/wallpaperPresets-x54iXcZF.js","assets/shield-alert-DcxjK0Ix.js","assets/sparkles-BaGPTdH5.js","assets/VoiceCallModal-CgsbBDuF.js","assets/smartphone-DZtPfi9D.js","assets/ProfileModal-DDqpRf51.js","assets/AppLockScreen-CEhu4xC_.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-DYSJIGn1.js","assets/volume-x-BYQAGg3R.js","assets/share-2-BOaNs-Pl.js","assets/mediaCompress-qTEYCyDZ.js","assets/volume-2-DZQXHdIp.js","assets/ChatRoom-BMRJIqok.js","assets/wallpaperPresets-CjQ0zi8i.js","assets/shield-alert-B04930Dn.js","assets/sparkles-C4ikkgZg.js","assets/VoiceCallModal-Ckx1e5QF.js","assets/smartphone-B1P5AX2a.js","assets/ProfileModal-yVdxihB7.js","assets/AppLockScreen-CjQjgX18.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -86304,12 +86304,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CMVgODl_.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-BVgucb9S.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-C2jVMMTa.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-CgsbBDuF.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-DDqpRf51.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CEhu4xC_.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-DYSJIGn1.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-CrRxjGb7.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-BMRJIqok.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-Ckx1e5QF.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-yVdxihB7.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CjQjgX18.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -88370,9 +88370,9 @@ function App() {
 							const w = callWaiting;
 							callWaitingRef.current = null;
 							setCallWaiting(null);
-							endCallSignal(w.callId, "rejected");
+							endCallSignal(w.callId, "busy");
 							try {
-								const saved = await dbService.sendDeclinedCallMessage(session.token, w.caller.id, w.callType, w.callId);
+								const saved = await dbService.sendBusyCallMessage(session.token, w.caller.id, w.callType, w.callId);
 								handleMessageSent(saved);
 							} catch {}
 						},

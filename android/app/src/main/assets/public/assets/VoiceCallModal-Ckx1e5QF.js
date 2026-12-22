@@ -1,7 +1,7 @@
-import { Dt as Video, Et as X, It as Phone, M as firebaseAuth, Rt as PhoneOff, S as useBackHandler, Vt as Mic, a as buildAdaptiveVideoConstraints, an as createLucideIcon, at as startCallRingback, b as Avatar, l as subscribeNetworkQuality, nt as playCallDeclinedTone, o as buildCallAudioConstraints, on as require_react, ot as startOutgoingDialTone, r as SurWebRtcCallSession, s as enforceCallAudioTrackProcessing, st as stopAllAppSounds, t as dismissIncomingCallOverlayNotification, tt as playCallBusyTone, w as require_jsx_runtime, xt as TRANSLATIONS } from "./index-evm70sR1.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-DZtPfi9D.js";
-import { t as Sparkles } from "./sparkles-BaGPTdH5.js";
-import { t as Volume2 } from "./volume-2-2XkguH8E.js";
+import { Dt as Video, Et as X, It as Phone, M as firebaseAuth, Rt as PhoneOff, S as useBackHandler, Vt as Mic, a as buildAdaptiveVideoConstraints, an as createLucideIcon, at as startCallRingback, b as Avatar, l as subscribeNetworkQuality, nt as playCallDeclinedTone, o as buildCallAudioConstraints, on as require_react, ot as startOutgoingDialTone, r as SurWebRtcCallSession, s as enforceCallAudioTrackProcessing, st as stopAllAppSounds, t as dismissIncomingCallOverlayNotification, tt as playCallBusyTone, w as require_jsx_runtime, xt as TRANSLATIONS } from "./index-ZGbNHmJ3.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-B1P5AX2a.js";
+import { t as Sparkles } from "./sparkles-C4ikkgZg.js";
+import { t as Volume2 } from "./volume-2-DZQXHdIp.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -353,7 +353,7 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 			if (audioEl.srcObject !== stream) audioEl.srcObject = stream;
 			if (stream) {
 				audioEl.muted = false;
-				audioEl.volume = audioOutputRef.current === "speaker" ? .76 : .94;
+				audioEl.volume = audioOutputRef.current === "earpiece" ? .94 : .98;
 				audioEl.play().catch(() => {});
 			}
 		}
@@ -776,7 +776,7 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 	(0, import_react.useEffect)(() => {
 		if (!peer || phase === "incoming") return;
 		notifyNativeAudioOutput(audioOutput);
-		if (audioSinkElRef.current) audioSinkElRef.current.volume = audioOutput === "speaker" ? .76 : .94;
+		if (audioSinkElRef.current) audioSinkElRef.current.volume = audioOutput === "earpiece" ? .94 : .98;
 	}, [
 		peer,
 		phase,

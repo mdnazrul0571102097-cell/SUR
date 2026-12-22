@@ -531,9 +531,29 @@ public class SurCallWatchService extends Service {
                         return;
                     }
 
-                    // Never ring or launch full-screen UI on top of an already active call
+                    // Never interrupt an already active call with full-screen UI:
+                    // - When SUR is open in foreground, let App.tsx show the Call Waiting banner & beep
+                    // - When SUR is backgrounded during a call, mark busy and show a subtle waiting alert
                     if (SurBackPlugin.isCallActive()) {
-                        SurCallNotificationHelper.busyCallEverywhere(this, newestCallId);
+                        if (SurBackPlugin.isAppCurrentlyForeground()) {
+                            return;
+                        }
+                        if (!newestCallId.equals(currentRingingCallId)) {
+                            currentRingingCallId = newestCallId;
+                            SurCallNotificationHelper.busyCallEverywhere(this, newestCallId);
+                            if (!SurCallPrefs.isHiddenCaller(this, newestCallerId) && !newestCallerId.isEmpty()) {
+                                SurBackPlugin.ensureMessageNotificationChannels(this);
+                                SurBackPlugin.postMessageNotification(
+                                    this,
+                                    newestCallerName,
+                                    "Call waiting · Busy on another call",
+                                    newestCallerId,
+                                    false,
+                                    SurCallPrefs.isVibrationEnabled(this),
+                                    SurCallPrefs.getMessageTone(this)
+                                );
+                            }
+                        }
                         return;
                     }
 
