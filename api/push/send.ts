@@ -15,51 +15,152 @@ let cachedServiceAccount: ServiceAccount | null | undefined;
 let cachedAccessToken: { token: string; expiresAt: number } | null = null;
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
-function parseServiceAccountJson(rawInput: string): Partial<ServiceAccount> | null {
-  let candidate = rawInput.trim();
-  if (
-    (candidate.startsWith("'") && candidate.endsWith("'")) ||
-    (candidate.startsWith('"') && candidate.endsWith('"'))
-  ) {
-    candidate = candidate.slice(1, -1).trim();
-  }
+type ServiceAccountParseError =
+  | "missing"
+  | "invalid_json"
+  | "missing_fields"
+  | "invalid_private_key";
+
+interface ServiceAccountLoadResult {
+  sa: ServiceAccount | null;
+  hasEnvVar: boolean;
+  envVarLength: number;
+  error?: ServiceAccountParseError;
+}
+
+function tryParseJsonObject(text: string): Partial<ServiceAccount> | null {
   try {
-    return JSON.parse(candidate) as Partial<ServiceAccount>;
-  } catch {
-    // Handle multi-line private_key pasted with literal newlines or Windows CRLF
-    const escapedNewlines = candidate.replace(/\r\n/g, "\n").replace(/\n/g, "\\n");
-    try {
-      return JSON.parse(escapedNewlines) as Partial<ServiceAccount>;
-    } catch {
-      return null;
+    let parsed: unknown = JSON.parse(text);
+    // Support double-encoded JSON strings (e.g. pasted inside quotes and escaped)
+    if (typeof parsed === "string") {
+      parsed = JSON.parse(parsed);
     }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Partial<ServiceAccount>;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
-function loadServiceAccount(): ServiceAccount | null {
-  if (cachedServiceAccount) return cachedServiceAccount;
+function parseServiceAccountJson(rawInput: string): Partial<ServiceAccount> | null {
+  let candidate = rawInput.trim();
+  if (!candidate) return null;
+
+  // Strip wrapping single or double quotes if pasted with shell quotes
+  if (
+    candidate.length >= 2 &&
+    ((candidate.startsWith("'") && candidate.endsWith("'")) ||
+      (candidate.startsWith('"') && candidate.endsWith('"')))
+  ) {
+    const unwrapped = candidate.slice(1, -1).trim();
+    const fromUnwrapped = tryParseJsonObject(unwrapped);
+    if (fromUnwrapped) return fromUnwrapped;
+    candidate = unwrapped;
+  }
+
+  // 1) Direct JSON or double-encoded JSON
+  const direct = tryParseJsonObject(candidate);
+  if (direct) return direct;
+
+  // 2) Multi-line private_key pasted with literal newlines or Windows CRLF
+  const escapedNewlines = candidate.replace(/\r\n/g, "\\n").replace(/\n/g, "\\n");
+  const fromEscaped = tryParseJsonObject(escapedNewlines);
+  if (fromEscaped) return fromEscaped;
+
+  // 3) Escaped quotes (e.g. {\"type\":\"service_account\",...})
+  if (candidate.includes('\\"')) {
+    const unescapedQuotes = candidate.replace(/\\"/g, '"').replace(/\\\\n/g, "\\n");
+    const fromQuotes = tryParseJsonObject(unescapedQuotes);
+    if (fromQuotes) return fromQuotes;
+  }
+
+  // 4) Base64-encoded service account JSON
+  if (!candidate.startsWith("{") && /^[A-Za-z0-9+/=\r\n_-]+$/.test(candidate)) {
+    try {
+      const normalized = candidate.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+      const decoded = Buffer.from(normalized, "base64").toString("utf8").trim();
+      if (decoded.startsWith("{")) {
+        const fromB64 = tryParseJsonObject(decoded);
+        if (fromB64) return fromB64;
+        const fromB64Esc = tryParseJsonObject(
+          decoded.replace(/\r\n/g, "\\n").replace(/\n/g, "\\n")
+        );
+        if (fromB64Esc) return fromB64Esc;
+      }
+    } catch {
+      // Ignore invalid base64
+    }
+  }
+
+  return null;
+}
+
+function inspectServiceAccount(): ServiceAccountLoadResult {
   const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
   if (!raw) {
-    return null;
+    return {
+      sa: null,
+      hasEnvVar: false,
+      envVarLength: 0,
+      error: "missing",
+    };
+  }
+  if (cachedServiceAccount) {
+    return {
+      sa: cachedServiceAccount,
+      hasEnvVar: true,
+      envVarLength: raw.length,
+    };
   }
   const parsed = parseServiceAccountJson(raw);
-  if (
-    parsed &&
-    typeof parsed.project_id === "string" &&
-    parsed.project_id.trim() &&
-    typeof parsed.client_email === "string" &&
-    parsed.client_email.trim() &&
-    typeof parsed.private_key === "string" &&
-    parsed.private_key.includes("PRIVATE KEY")
-  ) {
-    cachedServiceAccount = {
-      project_id: parsed.project_id.trim(),
-      client_email: parsed.client_email.trim(),
-      private_key: parsed.private_key.replace(/\\n/g, "\n"),
+  if (!parsed) {
+    return {
+      sa: null,
+      hasEnvVar: true,
+      envVarLength: raw.length,
+      error: "invalid_json",
     };
-    return cachedServiceAccount;
   }
-  return null;
+  const projectId = typeof parsed.project_id === "string" ? parsed.project_id.trim() : "";
+  const clientEmail = typeof parsed.client_email === "string" ? parsed.client_email.trim() : "";
+  const rawKey = typeof parsed.private_key === "string" ? parsed.private_key : "";
+  if (!projectId || !clientEmail || !rawKey) {
+    return {
+      sa: null,
+      hasEnvVar: true,
+      envVarLength: raw.length,
+      error: "missing_fields",
+    };
+  }
+  const normalizedKey = rawKey
+    .replace(/\\r\\n/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\r\n/g, "\n")
+    .trim();
+  if (!normalizedKey.includes("PRIVATE KEY")) {
+    return {
+      sa: null,
+      hasEnvVar: true,
+      envVarLength: raw.length,
+      error: "invalid_private_key",
+    };
+  }
+  cachedServiceAccount = {
+    project_id: projectId,
+    client_email: clientEmail,
+    private_key: normalizedKey,
+  };
+  return {
+    sa: cachedServiceAccount,
+    hasEnvVar: true,
+    envVarLength: raw.length,
+  };
+}
+
+function loadServiceAccount(): ServiceAccount | null {
+  return inspectServiceAccount().sa;
 }
 
 function base64UrlEncode(input: Buffer | string): string {
@@ -301,14 +402,33 @@ export default async function handler(
     res.end();
     return;
   }
+  if (req.method === "GET") {
+    const check = inspectServiceAccount();
+    sendJson(res, check.sa ? 200 : 503, {
+      ok: Boolean(check.sa),
+      configured: Boolean(check.sa),
+      hasEnvVar: check.hasEnvVar,
+      envVarLength: check.envVarLength,
+      ...(check.sa ? { projectId: check.sa.project_id } : { parseError: check.error }),
+    });
+    return;
+  }
   if (req.method !== "POST") {
     sendJson(res, 405, { error: "Method not allowed." });
     return;
   }
 
-  const sa = loadServiceAccount();
+  const saCheck = inspectServiceAccount();
+  const sa = saCheck.sa;
   if (!sa) {
-    sendJson(res, 200, { ok: false, configured: false });
+    console.error(
+      `[SUR Push] not_configured: hasEnvVar=${saCheck.hasEnvVar} len=${saCheck.envVarLength} error=${saCheck.error || "unknown"}`
+    );
+    sendJson(res, 503, {
+      ok: false,
+      configured: false,
+      reason: saCheck.error || "not_configured",
+    });
     return;
   }
 
@@ -322,6 +442,7 @@ export default async function handler(
 
   const callerUid = await verifyFirebaseIdToken(bearerMatch[1].trim(), sa.project_id);
   if (!callerUid) {
+    console.warn(`[SUR Push] auth_failed for project=${sa.project_id}`);
     sendJson(res, 401, { error: "Invalid authentication token." });
     return;
   }
@@ -345,7 +466,10 @@ export default async function handler(
       const blocked = await isBlockedByTarget(sa, accessToken, targetUserId, callerUid);
       sendJson(res, 200, { ok: true, blocked });
       return;
-    } catch {
+    } catch (err) {
+      console.error(
+        `[SUR Push] check_block_failed: ${err instanceof Error ? err.message : "unknown"}`
+      );
       sendJson(res, 502, { ok: false, error: "Block verification failed." });
       return;
     }
@@ -379,11 +503,13 @@ export default async function handler(
   try {
     const accessToken = await getGoogleAccessToken(sa);
     if (await isBlockedByTarget(sa, accessToken, targetUserId, callerUid)) {
+      console.log(`[SUR Push] blocked type=${pushType}`);
       sendJson(res, 200, { ok: false, reason: "blocked" });
       return;
     }
     const fcmToken = await fetchTargetFcmToken(sa, accessToken, targetUserId);
     if (!fcmToken) {
+      console.warn(`[SUR Push] no_token type=${pushType}`);
       sendJson(res, 200, { ok: false, reason: "no_token" });
       return;
     }
@@ -423,6 +549,9 @@ export default async function handler(
       } catch {
         // Ignore non-JSON error body
       }
+      console.error(
+        `[SUR Push] fcm_error type=${pushType} status=${fcmResp.status} code=${fcmErrorCode || "unknown"}`
+      );
       sendJson(res, 200, {
         ok: false,
         reason: `fcm_${fcmResp.status}`,
@@ -430,8 +559,12 @@ export default async function handler(
       });
       return;
     }
+    console.log(`[SUR Push] sent_ok type=${pushType}`);
     sendJson(res, 200, { ok: true });
-  } catch {
+  } catch (err) {
+    console.error(
+      `[SUR Push] delivery_exception type=${pushType}: ${err instanceof Error ? err.message : "unknown"}`
+    );
     sendJson(res, 502, { ok: false, error: "Push delivery failed." });
   }
 }

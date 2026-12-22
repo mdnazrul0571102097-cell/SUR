@@ -93,8 +93,15 @@ export function sendHighPriorityPushBestEffort(payload: {
     });
 
     if (!resp.ok) {
+      const errData = (await resp.json().catch(() => null)) as PushSendResult | null;
+      if (resp.status === 503 && errData?.configured === false) {
+        console.warn(
+          `[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid (${errData.reason || "not_configured"}).`
+        );
+        return { retryable: false };
+      }
       console.warn(`[SUR Push] Server returned HTTP ${resp.status} for ${payload.type} push.`);
-      return { retryable: resp.status >= 500 };
+      return { retryable: resp.status >= 500 && resp.status !== 503 };
     }
 
     const resData = (await resp.json().catch(() => null)) as PushSendResult | null;

@@ -16,24 +16,67 @@ let cachedServiceAccount: ServiceAccount | null | undefined;
 let cachedAccessToken: { token: string; expiresAt: number } | null = null;
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
+function tryParseJsonObject(text: string): Partial<ServiceAccount> | null {
+  try {
+    let parsed: unknown = JSON.parse(text);
+    if (typeof parsed === "string") {
+      parsed = JSON.parse(parsed);
+    }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed as Partial<ServiceAccount>;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function parseServiceAccountJson(rawInput: string): Partial<ServiceAccount> | null {
   let candidate = rawInput.trim();
+  if (!candidate) return null;
+
   if (
-    (candidate.startsWith("'") && candidate.endsWith("'")) ||
-    (candidate.startsWith('"') && candidate.endsWith('"'))
+    candidate.length >= 2 &&
+    ((candidate.startsWith("'") && candidate.endsWith("'")) ||
+      (candidate.startsWith('"') && candidate.endsWith('"')))
   ) {
-    candidate = candidate.slice(1, -1).trim();
+    const unwrapped = candidate.slice(1, -1).trim();
+    const fromUnwrapped = tryParseJsonObject(unwrapped);
+    if (fromUnwrapped) return fromUnwrapped;
+    candidate = unwrapped;
   }
-  try {
-    return JSON.parse(candidate) as Partial<ServiceAccount>;
-  } catch {
-    const escapedNewlines = candidate.replace(/\r\n/g, "\n").replace(/\n/g, "\\n");
+
+  const direct = tryParseJsonObject(candidate);
+  if (direct) return direct;
+
+  const escapedNewlines = candidate.replace(/\r\n/g, "\\n").replace(/\n/g, "\\n");
+  const fromEscaped = tryParseJsonObject(escapedNewlines);
+  if (fromEscaped) return fromEscaped;
+
+  if (candidate.includes('\\"')) {
+    const unescapedQuotes = candidate.replace(/\\"/g, '"').replace(/\\\\n/g, "\\n");
+    const fromQuotes = tryParseJsonObject(unescapedQuotes);
+    if (fromQuotes) return fromQuotes;
+  }
+
+  if (!candidate.startsWith("{") && /^[A-Za-z0-9+/=\r\n_-]+$/.test(candidate)) {
     try {
-      return JSON.parse(escapedNewlines) as Partial<ServiceAccount>;
+      const normalized = candidate.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+      const decoded = Buffer.from(normalized, "base64").toString("utf8").trim();
+      if (decoded.startsWith("{")) {
+        const fromB64 = tryParseJsonObject(decoded);
+        if (fromB64) return fromB64;
+        const fromB64Esc = tryParseJsonObject(
+          decoded.replace(/\r\n/g, "\\n").replace(/\n/g, "\\n")
+        );
+        if (fromB64Esc) return fromB64Esc;
+      }
     } catch {
-      return null;
+      // Ignore invalid base64
     }
   }
+
+  return null;
 }
 
 function loadServiceAccount(): ServiceAccount | null {
@@ -43,21 +86,23 @@ function loadServiceAccount(): ServiceAccount | null {
     return null;
   }
   const parsed = parseServiceAccountJson(raw);
-  if (
-    parsed &&
-    typeof parsed.project_id === "string" &&
-    parsed.project_id.trim() &&
-    typeof parsed.client_email === "string" &&
-    parsed.client_email.trim() &&
-    typeof parsed.private_key === "string" &&
-    parsed.private_key.includes("PRIVATE KEY")
-  ) {
-    cachedServiceAccount = {
-      project_id: parsed.project_id.trim(),
-      client_email: parsed.client_email.trim(),
-      private_key: parsed.private_key.replace(/\\n/g, "\n"),
-    };
-    return cachedServiceAccount;
+  const projectId = typeof parsed?.project_id === "string" ? parsed.project_id.trim() : "";
+  const clientEmail = typeof parsed?.client_email === "string" ? parsed.client_email.trim() : "";
+  const rawKey = typeof parsed?.private_key === "string" ? parsed.private_key : "";
+  if (projectId && clientEmail && rawKey) {
+    const normalizedKey = rawKey
+      .replace(/\\r\\n/g, "\n")
+      .replace(/\\n/g, "\n")
+      .replace(/\r\n/g, "\n")
+      .trim();
+    if (normalizedKey.includes("PRIVATE KEY")) {
+      cachedServiceAccount = {
+        project_id: projectId,
+        client_email: clientEmail,
+        private_key: normalizedKey,
+      };
+      return cachedServiceAccount;
+    }
   }
   return null;
 }

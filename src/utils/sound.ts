@@ -675,31 +675,19 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
     playCycle();
   };
 
-  const nativePlugin = getNativeRingtonePlugin();
-  let triedNative = false;
-  if (nativePlugin?.startOutgoingRingback) {
-    triedNative = true;
-    try {
-      Promise.resolve(nativePlugin.startOutgoingRingback()).catch(() => {
-        startWebFallback();
-      });
-    } catch {
-      startWebFallback();
-    }
-  } else {
-    startWebFallback();
-  }
+  // Always use the pure Web Audio dial tone so Android never allocates a competing
+  // native ToneGenerator on STREAM_VOICE_CALL alongside WebView's active VoIP mic/audio stream.
+  startWebFallback();
 
   return registerSoundStopper(() => {
     active = false;
     if (pauseTimer) clearTimeout(pauseTimer);
     stopCurrent();
-    if (triedNative) {
-      try {
-        Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
-      } catch {
-        // Ignore cleanup errors
-      }
+    try {
+      const nativePlugin = getNativeRingtonePlugin();
+      Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
+    } catch {
+      // Ignore cleanup errors
     }
   });
 }

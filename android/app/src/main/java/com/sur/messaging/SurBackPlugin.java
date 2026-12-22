@@ -129,8 +129,10 @@ public class SurBackPlugin extends Plugin {
     }
 
     static void ensureCallServiceOnResume(Context ctx) {
-        if (ctx != null && callActive && appForeground && !SurCallPrefs.getUid(ctx).isEmpty()) {
-            SurCallWatchService.startForActiveCall(ctx);
+        // Active calls use FLAG_KEEP_SCREEN_ON + AudioManager MODE_IN_COMMUNICATION directly
+        // without starting a remoteMessaging Foreground Service, avoiding Android 14-16 FGS crashes.
+        if (ctx != null && !callActive) {
+            SurCallWatchService.stopWatching(ctx);
         }
     }
 
@@ -649,36 +651,9 @@ public class SurBackPlugin extends Plugin {
 
     @PluginMethod
     public void startOutgoingRingback(PluginCall call) {
-        synchronized (ringbackLock) {
-            try {
-                stopOutgoingRingbackInternal();
-                outgoingRingbackActive = true;
-                final android.media.ToneGenerator tg = new android.media.ToneGenerator(
-                    AudioManager.STREAM_VOICE_CALL,
-                    82
-                );
-                ringbackToneGenerator = tg;
-                ringbackExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
-                ringbackFuture = ringbackExecutor.scheduleWithFixedDelay(
-                    () -> {
-                        synchronized (ringbackLock) {
-                            if (!outgoingRingbackActive || ringbackToneGenerator != tg || tg == null) {
-                                return;
-                            }
-                            try {
-                                tg.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE, 1400);
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                    },
-                    0L,
-                    3800L,
-                    java.util.concurrent.TimeUnit.MILLISECONDS
-                );
-            } catch (Throwable ignored) {
-                stopOutgoingRingbackInternal();
-            }
-        }
+        // Handled safely via Web Audio API dial tone on JS side so we never allocate a native
+        // ToneGenerator on STREAM_VOICE_CALL alongside WebView's active VoIP audio stream.
+        stopOutgoingRingbackInternal();
         call.resolve();
     }
 
@@ -762,8 +737,10 @@ public class SurBackPlugin extends Plugin {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     if (active) {
                         activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        activity.setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
                     } else {
                         activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        activity.setVolumeControlStream(AudioManager.USE_DEFAULT_STREAM_TYPE);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -779,7 +756,6 @@ public class SurBackPlugin extends Plugin {
                         AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
                         if (am == null) return;
                         if (active) {
-                            SurCallWatchService.startForActiveCall(appCtx);
                             if (!isVideo && isBluetoothAudioAvailableOrActive(appCtx, am)) {
                                 desiredAudioRoute = "bluetooth";
                             } else {
@@ -797,7 +773,9 @@ public class SurBackPlugin extends Plugin {
                             stopOutgoingRingbackInternal();
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 try {
-                                    am.clearCommunicationDevice();
+                                    if (am.getCommunicationDevice() != null) {
+                                        am.clearCommunicationDevice();
+                                    }
                                 } catch (Throwable ignored) {
                                 }
                             } else {
@@ -838,10 +816,8 @@ public class SurBackPlugin extends Plugin {
         if (ctx != null) {
             final Context appCtx = ctx.getApplicationContext();
             AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
+            // Apply route exactly once without a delayed second HAL reset that can interrupt active calls
             applyRouteSafelyOnMain(appCtx, normalized, callActive);
-            if (callActive) {
-                scheduleAudioRouteVerifyOnce(appCtx, normalized);
-            }
         }
         call.resolve();
     }
@@ -861,11 +837,18 @@ public class SurBackPlugin extends Plugin {
             return;
         }
         permissionRequestInFlight = true;
-        requestPermissionForAliases(
-            new String[] { "bluetooth" },
-            call,
-            "bluetoothPermissionsCallback"
-        );
+        try {
+            requestPermissionForAliases(
+                new String[] { "bluetooth" },
+                call,
+                "bluetoothPermissionsCallback"
+            );
+        } catch (Throwable ignored) {
+            permissionRequestInFlight = false;
+            JSObject res = new JSObject();
+            res.put("granted", getPermissionState("bluetooth") == PermissionState.GRANTED);
+            call.resolve(res);
+        }
     }
 
     @PermissionCallback
@@ -894,7 +877,18 @@ public class SurBackPlugin extends Plugin {
 
         permissionRequestInFlight = true;
         String[] aliases = needVideo ? new String[] { "audio", "camera" } : new String[] { "audio" };
-        requestPermissionForAliases(aliases, call, "callPermissionsCallback");
+        try {
+            requestPermissionForAliases(aliases, call, "callPermissionsCallback");
+        } catch (Throwable ignored) {
+            permissionRequestInFlight = false;
+            boolean safeAudio = getPermissionState("audio") == PermissionState.GRANTED;
+            boolean safeCamera = !needVideo || getPermissionState("camera") == PermissionState.GRANTED;
+            JSObject res = new JSObject();
+            res.put("granted", safeAudio && safeCamera);
+            res.put("audioGranted", safeAudio);
+            res.put("cameraGranted", safeCamera);
+            call.resolve(res);
+        }
     }
 
     @PermissionCallback
@@ -925,11 +919,17 @@ public class SurBackPlugin extends Plugin {
             call.resolve(res);
             return;
         }
-        requestPermissionForAliases(
-            new String[] { "notifications" },
-            call,
-            "notificationPermissionsCallback"
-        );
+        try {
+            requestPermissionForAliases(
+                new String[] { "notifications" },
+                call,
+                "notificationPermissionsCallback"
+            );
+        } catch (Throwable ignored) {
+            JSObject res = new JSObject();
+            res.put("granted", getPermissionState("notifications") == PermissionState.GRANTED);
+            call.resolve(res);
+        }
     }
 
     @PermissionCallback

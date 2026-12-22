@@ -395,14 +395,19 @@ export function VoiceCallModal({
         phaseRef.current !== "incoming" &&
         audioEl.srcObject
       ) {
+        audioEl.muted = false;
+        audioEl.volume = audioOutputRef.current === "earpiece" ? 0.94 : 0.98;
         window.setTimeout(() => {
           if (
             mountedRef.current &&
             phaseRef.current !== "incoming" &&
-            audioEl.srcObject &&
-            audioEl.paused
+            audioEl.srcObject
           ) {
-            audioEl.play().catch(() => {});
+            audioEl.muted = false;
+            audioEl.volume = audioOutputRef.current === "earpiece" ? 0.94 : 0.98;
+            if (audioEl.paused) {
+              audioEl.play().catch(() => {});
+            }
           }
         }, 60);
       }
@@ -992,7 +997,7 @@ export function VoiceCallModal({
       }
       stopAllMediaResources();
       onCloseRef.current(phaseRef.current === "outgoing", false, false);
-    }, 1450);
+    }, 2800);
     return () => window.clearTimeout(timer);
   }, [peer, rtcState, remoteEndNotice, callId, stopAllMediaResources]);
 
@@ -1253,9 +1258,18 @@ export function VoiceCallModal({
 
       // Stop ringtone synchronously & switch Android into MODE_IN_COMMUNICATION BEFORE opening mic
       // so hardware AcousticEchoCanceler (AEC) + Noise Suppression bind cleanly from the first frame!
+      const syncAcceptRouteOnce = () => {
+        const desired = audioOutputRef.current;
+        const prev = lastNativeRouteSyncRef.current;
+        if (!prev || prev.route !== desired || !prev.callActive) {
+          lastNativeRouteSyncRef.current = { route: desired, callActive: true };
+          void notifyNativeAudioOutput(desired);
+        }
+      };
+
       stopAllAppSounds();
       await notifyNativeCallActive(true, isVideo);
-      await notifyNativeAudioOutput(audioOutputRef.current);
+      syncAcceptRouteOnce();
       if (!mountedRef.current) return;
 
       // Ensure microphone (+ camera for video calls) is live upon accepting.
@@ -1280,10 +1294,8 @@ export function VoiceCallModal({
             });
           }
         }
-        void notifyNativeAudioOutput(audioOutputRef.current);
       } else if (stream) {
         enforceCallAudioTrackProcessing(stream);
-        void notifyNativeAudioOutput(audioOutputRef.current);
       }
 
       if (!mountedRef.current) return;
@@ -1293,7 +1305,7 @@ export function VoiceCallModal({
             stream || new MediaStream()
           );
           if (mountedRef.current) {
-            void notifyNativeAudioOutput(audioOutputRef.current);
+            syncAcceptRouteOnce();
           }
         } catch {
           // Retry once on transient cold-start Firestore/WebRTC race
@@ -1553,6 +1565,7 @@ export function VoiceCallModal({
           autoPlay
           playsInline
           onPause={handleRemoteAudioPause}
+          onStalled={handleRemoteAudioPause}
           className="hidden"
         />
         <div
@@ -1737,6 +1750,7 @@ export function VoiceCallModal({
           autoPlay
           playsInline
           onPause={handleRemoteAudioPause}
+          onStalled={handleRemoteAudioPause}
           className="hidden"
         />
 
@@ -2151,6 +2165,7 @@ export function VoiceCallModal({
         autoPlay
         playsInline
         onPause={handleRemoteAudioPause}
+        onStalled={handleRemoteAudioPause}
         className="hidden"
       />
 

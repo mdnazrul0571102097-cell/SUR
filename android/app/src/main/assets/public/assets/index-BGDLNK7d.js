@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-BLxRgjVf.js","assets/volume-x-CLYw1Eoh.js","assets/share-2-CEasC-O8.js","assets/mediaCompress-CAJKfs4R.js","assets/volume-2-D-5805ku.js","assets/ChatRoom-CUZzBS_B.js","assets/wallpaperPresets-Bovz3wKc.js","assets/shield-alert-BKpJy9Qk.js","assets/sparkles-CVs4zaEQ.js","assets/VoiceCallModal-DvXMw4eY.js","assets/smartphone-gjHYi5Z2.js","assets/ProfileModal-CtHtqHhD.js","assets/AppLockScreen-BYLluqkz.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-D4MR6jNG.js","assets/volume-x-BFPBF0hN.js","assets/share-2-Db68bfyy.js","assets/mediaCompress-DWq9bIbb.js","assets/volume-2-BMHZNhWI.js","assets/ChatRoom-D4nAXc51.js","assets/wallpaperPresets-C_FCmh92.js","assets/shield-alert-0U6tVHbp.js","assets/sparkles-BRiWg_g6.js","assets/VoiceCallModal-CZ_9RWov.js","assets/smartphone-PCkMkdGZ.js","assets/ProfileModal-DMWNnckK.js","assets/AppLockScreen-BQSOMoMS.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -60596,23 +60596,13 @@ function startOutgoingDialTone(callSoundEnabled) {
 		webFallbackStarted = true;
 		playCycle();
 	};
-	const nativePlugin = getNativeRingtonePlugin();
-	let triedNative = false;
-	if (nativePlugin?.startOutgoingRingback) {
-		triedNative = true;
-		try {
-			Promise.resolve(nativePlugin.startOutgoingRingback()).catch(() => {
-				startWebFallback();
-			});
-		} catch {
-			startWebFallback();
-		}
-	} else startWebFallback();
+	startWebFallback();
 	return registerSoundStopper(() => {
 		active = false;
 		if (pauseTimer) clearTimeout(pauseTimer);
 		stopCurrent();
-		if (triedNative) try {
+		try {
+			const nativePlugin = getNativeRingtonePlugin();
 			Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
 		} catch {}
 	});
@@ -80504,8 +80494,13 @@ function sendHighPriorityPushBestEffort(payload) {
 			body: JSON.stringify(payload)
 		});
 		if (!resp.ok) {
+			const errData = await resp.json().catch(() => null);
+			if (resp.status === 503 && errData?.configured === false) {
+				console.warn(`[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid (${errData.reason || "not_configured"}).`);
+				return { retryable: false };
+			}
 			console.warn(`[SUR Push] Server returned HTTP ${resp.status} for ${payload.type} push.`);
-			return { retryable: resp.status >= 500 };
+			return { retryable: resp.status >= 500 && resp.status !== 503 };
 		}
 		const resData = await resp.json().catch(() => null);
 		if (resData && resData.ok === false) {
@@ -85845,8 +85840,25 @@ var SurWebRtcCallSession = class {
 						} catch {}
 					}
 				}, 4500);
-			} else if (iceState === "failed" || connState === "failed") this.callbacks.onConnectionStateChange?.("failed");
-			else if (iceState === "checking" || connState === "connecting") this.callbacks.onConnectionStateChange?.("connecting");
+			} else if (iceState === "failed" || connState === "failed") {
+				if (!this.iceRestartAttempted && typeof this.pc.restartIce === "function") {
+					this.iceRestartAttempted = true;
+					this.callbacks.onConnectionStateChange?.("reconnecting");
+					try {
+						this.pc.restartIce();
+					} catch {}
+					if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+					this.reconnectTimer = window.setTimeout(() => {
+						this.reconnectTimer = null;
+						if (this.closed || !this.pc) return;
+						const curIce = this.pc.iceConnectionState;
+						const curConn = this.pc.connectionState;
+						if (curIce === "failed" || curConn === "failed") this.callbacks.onConnectionStateChange?.("failed");
+					}, 3500);
+					return;
+				}
+				this.callbacks.onConnectionStateChange?.("failed");
+			} else if (iceState === "checking" || connState === "connecting") this.callbacks.onConnectionStateChange?.("connecting");
 		};
 		pc.oniceconnectionstatechange = handleStateTransition;
 		pc.onconnectionstatechange = handleStateTransition;
@@ -86457,12 +86469,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-BLxRgjVf.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-C3mYbc2y.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-CUZzBS_B.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-DvXMw4eY.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-CtHtqHhD.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BYLluqkz.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-D4MR6jNG.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-BcSfaB9r.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-D4nAXc51.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-CZ_9RWov.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-DMWNnckK.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BQSOMoMS.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);

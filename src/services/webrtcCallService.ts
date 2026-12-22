@@ -690,6 +690,31 @@ export class SurWebRtcCallSession {
           }, 4500);
         }
       } else if (iceState === "failed" || connState === "failed") {
+        if (
+          !this.iceRestartAttempted &&
+          typeof this.pc.restartIce === "function"
+        ) {
+          this.iceRestartAttempted = true;
+          this.callbacks.onConnectionStateChange?.("reconnecting");
+          try {
+            this.pc.restartIce();
+          } catch {
+            // Ignore if not supported
+          }
+          if (this.reconnectTimer !== null) {
+            window.clearTimeout(this.reconnectTimer);
+          }
+          this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = null;
+            if (this.closed || !this.pc) return;
+            const curIce = this.pc.iceConnectionState;
+            const curConn = this.pc.connectionState;
+            if (curIce === "failed" || curConn === "failed") {
+              this.callbacks.onConnectionStateChange?.("failed");
+            }
+          }, 3500);
+          return;
+        }
         this.callbacks.onConnectionStateChange?.("failed");
       } else if (iceState === "checking" || connState === "connecting") {
         this.callbacks.onConnectionStateChange?.("connecting");

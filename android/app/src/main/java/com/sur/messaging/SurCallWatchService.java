@@ -22,20 +22,11 @@ public class SurCallWatchService extends Service {
     private static final int ALARM_REQUEST_CODE = 77100;
 
     static void startForActiveCall(Context ctx) {
-        if (ctx == null || !SurBackPlugin.isCallActive()) return;
-        Context appCtx = ctx.getApplicationContext();
-        if (SurCallPrefs.getUid(appCtx).isEmpty()) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !SurBackPlugin.isAppCurrentlyForeground()) {
-            return;
-        }
-        try {
-            Intent intent = new Intent(appCtx, SurCallWatchService.class);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                appCtx.startForegroundService(intent);
-            } else {
-                appCtx.startService(intent);
-            }
-        } catch (Throwable ignored) {
+        // Active calls are managed directly inside MainActivity + SurBackPlugin (FLAG_KEEP_SCREEN_ON,
+        // MODE_IN_COMMUNICATION, AUDIOFOCUS_GAIN_TRANSIENT, STREAM_VOICE_CALL). Avoid launching a
+        // remoteMessaging foreground service during WebRTC calls to prevent Android 14-16 FGS crashes.
+        if (ctx != null && !SurBackPlugin.isCallActive()) {
+            stopWatching(ctx);
         }
     }
 
