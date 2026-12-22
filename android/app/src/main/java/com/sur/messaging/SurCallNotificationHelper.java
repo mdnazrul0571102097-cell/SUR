@@ -40,9 +40,10 @@ final class SurCallNotificationHelper {
     static final String CALL_CHANNEL_ID = "sur_incoming_calls_v4";
     private static final String[] LEGACY_CALL_CHANNEL_IDS = new String[] {
         "sur_incoming_calls_v3",
-        "sur_incoming_calls_v2"
+        "sur_incoming_calls_v2",
+        "sur_call_watch_service_v1"
     };
-    static final String WATCH_SERVICE_CHANNEL_ID = "sur_call_watch_service_v1";
+    static final String ACTIVE_CALL_CHANNEL_ID = "sur_active_call_v1";
     static final String ACTION_DECLINE_CALL = "com.sur.messaging.ACTION_DECLINE_CALL";
     static final String ACTION_DISMISS_INCOMING_UI = "com.sur.messaging.ACTION_DISMISS_INCOMING_UI";
     static final String ACTION_AVATAR_LOADED = "com.sur.messaging.ACTION_AVATAR_LOADED";
@@ -57,6 +58,7 @@ final class SurCallNotificationHelper {
     private static final int FALLBACK_CALL_NOTIF_ID = 77001;
     private static final ExecutorService NETWORK_EXEC = Executors.newSingleThreadExecutor();
     private static final ExecutorService AVATAR_EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService RING_WATCH_EXEC = Executors.newSingleThreadExecutor();
     private static final Object AUDIO_LOCK = new Object();
     private static final Object AVATAR_LOCK = new Object();
     private static Ringtone activeRingtone = null;
@@ -183,19 +185,19 @@ final class SurCallNotificationHelper {
                 nm.createNotificationChannel(callCh);
             }
 
-            if (nm.getNotificationChannel(WATCH_SERVICE_CHANNEL_ID) == null) {
-                NotificationChannel watchCh = new NotificationChannel(
-                    WATCH_SERVICE_CHANNEL_ID,
-                    "SUR Call Availability",
-                    NotificationManager.IMPORTANCE_MIN
+            if (nm.getNotificationChannel(ACTIVE_CALL_CHANNEL_ID) == null) {
+                NotificationChannel activeCh = new NotificationChannel(
+                    ACTIVE_CALL_CHANNEL_ID,
+                    "SUR Ongoing Calls",
+                    NotificationManager.IMPORTANCE_LOW
                 );
-                watchCh.setDescription("Keeps SUR ready to receive incoming calls when closed");
-                watchCh.setShowBadge(false);
-                watchCh.enableLights(false);
-                watchCh.enableVibration(false);
-                watchCh.setSound(null, null);
-                watchCh.setLockscreenVisibility(Notification.VISIBILITY_SECRET);
-                nm.createNotificationChannel(watchCh);
+                activeCh.setDescription("Shown only while an audio or video call is active");
+                activeCh.setShowBadge(false);
+                activeCh.enableLights(false);
+                activeCh.enableVibration(false);
+                activeCh.setSound(null, null);
+                activeCh.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                nm.createNotificationChannel(activeCh);
             }
         } catch (Throwable ignored) {
         }
@@ -762,6 +764,70 @@ final class SurCallNotificationHelper {
         final String cleanCallId = callId.trim();
         SurCallPrefs.markCallHandled(appCtx, cleanCallId);
         NETWORK_EXEC.execute(() -> patchCallStatusInFirestore(appCtx, cleanCallId, "busy"));
+    }
+
+    static void watchRingingCallUntilClosed(Context ctx, String callId) {
+        if (ctx == null || callId == null || callId.trim().isEmpty()) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String cleanCallId = callId.trim();
+        RING_WATCH_EXEC.execute(() -> {
+            String projectId = SurCallPrefs.getProjectId(appCtx);
+            if (projectId.isEmpty()) return;
+            long deadline = System.currentTimeMillis() + 36_000L;
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(2_200L);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                if (SurBackPlugin.isCallActive()) return;
+                if (SurCallPrefs.isCallHandled(appCtx, cleanCallId)) return;
+                String activeId = SurCallPrefs.getActiveIncomingCallId(appCtx);
+                if (!cleanCallId.equals(activeId)) return;
+
+                String idToken = ensureValidFirebaseIdToken(appCtx, false);
+                if (idToken.isEmpty()) return;
+
+                HttpURLConnection conn = null;
+                try {
+                    String endpoint =
+                        "https://firestore.googleapis.com/v1/projects/"
+                            + projectId
+                            + "/databases/(default)/documents/calls/"
+                            + Uri.encode(cleanCallId);
+                    URL url = new URL(endpoint);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("Authorization", "Bearer " + idToken);
+                    conn.setConnectTimeout(5_000);
+                    conn.setReadTimeout(5_000);
+                    int code = conn.getResponseCode();
+                    if (code == 401) {
+                        idToken = ensureValidFirebaseIdToken(appCtx, true);
+                        continue;
+                    }
+                    if (code == 404) {
+                        dismissIncomingCall(appCtx, cleanCallId, false);
+                        return;
+                    }
+                    if (code == 200) {
+                        String resp = readStream(conn.getInputStream());
+                        if (!resp.isEmpty()) {
+                            JSONObject doc = new JSONObject(resp);
+                            JSONObject fields = doc.optJSONObject("fields");
+                            String status = fields != null ? readJsonStr(fields, "status") : "";
+                            if (!status.isEmpty() && !"ringing".equals(status)) {
+                                dismissIncomingCall(appCtx, cleanCallId, true);
+                                return;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        });
     }
 
     static String ensureValidFirebaseIdToken(Context ctx) {

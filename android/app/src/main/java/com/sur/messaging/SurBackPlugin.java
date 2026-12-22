@@ -585,6 +585,12 @@ public class SurBackPlugin extends Plugin {
     protected void handleOnDestroy() {
         stopNativeRingtoneInternal();
         stopOutgoingRingbackInternal();
+        callActive = false;
+        videoCallActive = false;
+        Context ctx = getContext();
+        if (ctx != null) {
+            SurCallWatchService.stopWatching(ctx);
+        }
         super.handleOnDestroy();
     }
 
@@ -662,6 +668,7 @@ public class SurBackPlugin extends Plugin {
                         AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
                         if (am == null) return;
                         if (active) {
+                            SurCallWatchService.startForActiveCall(appCtx);
                             desiredAudioRoute = isVideo ? "speaker" : "earpiece";
                             am.setMicrophoneMute(false);
                             requestCallAudioFocus(am);
@@ -671,6 +678,7 @@ public class SurBackPlugin extends Plugin {
                             applyCommunicationRoute(appCtx, am, desiredAudioRoute);
                             scheduleAudioRouteReapply(appCtx, desiredAudioRoute);
                         } else {
+                            SurCallWatchService.stopWatching(appCtx);
                             AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
                             stopOutgoingRingbackInternal();
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -796,9 +804,13 @@ public class SurBackPlugin extends Plugin {
         String messageTone
     ) {
         if (ctx == null) return;
-        if (peerId != null && !peerId.isEmpty() && !peerId.startsWith("grp_")
-            && SurCallPrefs.isBlockedUser(ctx, peerId)) {
-            return;
+        if (peerId != null && !peerId.isEmpty()) {
+            if (!peerId.startsWith("grp_") && SurCallPrefs.isBlockedUser(ctx, peerId)) {
+                return;
+            }
+            if (SurCallPrefs.isHiddenCaller(ctx, peerId)) {
+                return;
+            }
         }
         String safeTone = normalizeMessageTone(messageTone);
         String channelId = ensureMessageChannel(ctx, safeTone, sound, vibrate);
@@ -1011,8 +1023,10 @@ public class SurBackPlugin extends Plugin {
             );
             SurCallPrefs.saveBlockedIds(ctx, blockedIdsCsv);
             ensureMessageChannel(ctx, messageTone, msgSoundEnabled, msgVibrationEnabled);
-            if (uid != null && !uid.trim().isEmpty()) {
-                SurCallWatchService.ensureRunning(ctx);
+            SurCallNotificationHelper.ensureCallNotificationChannels(ctx);
+            SurCallWatchService.cancelDozeWakeup(ctx);
+            if (!callActive) {
+                SurCallWatchService.stopWatching(ctx);
             }
         }
         call.resolve();
@@ -1087,7 +1101,6 @@ public class SurBackPlugin extends Plugin {
             if (ctx != null) {
                 long now = System.currentTimeMillis();
                 SurCallPrefs.setLastMsgCheckedAt(ctx, Math.max(0L, now - 3_000L));
-                SurCallWatchService.ensureRunning(ctx);
             }
         }
         appForeground = foreground;

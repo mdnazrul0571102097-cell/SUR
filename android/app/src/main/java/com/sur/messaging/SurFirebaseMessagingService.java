@@ -94,9 +94,12 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
             return;
         }
 
-        boolean hidden = !callerId.isEmpty() && SurCallPrefs.isHiddenCaller(this, callerId);
-        boolean sound = !hidden && SurCallPrefs.isCallSoundEnabled(this);
-        boolean vibrate = !hidden && SurCallPrefs.isVibrationEnabled(this);
+        if (!callerId.isEmpty() && SurCallPrefs.isHiddenCaller(this, callerId)) {
+            SurCallNotificationHelper.declineCallEverywhere(this, callId);
+            return;
+        }
+        boolean sound = SurCallPrefs.isCallSoundEnabled(this);
+        boolean vibrate = SurCallPrefs.isVibrationEnabled(this);
 
         // If user is already on an active call:
         // - When SUR is foreground, let App.tsx show the live Call Waiting banner & beep cleanly
@@ -106,7 +109,7 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
                 return;
             }
             SurCallNotificationHelper.busyCallEverywhere(this, callId);
-            if (!hidden && !callerId.isEmpty()) {
+            if (!callerId.isEmpty()) {
                 SurBackPlugin.ensureMessageNotificationChannels(this);
                 SurBackPlugin.postMessageNotification(
                     this,
@@ -134,11 +137,8 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
             vibrate
         );
 
-        // Best-effort start watch service briefly so caller hang-up dismisses full-screen UI
-        try {
-            SurCallWatchService.ensureRunning(this);
-        } catch (Throwable ignored) {
-        }
+        // Watch incoming call status briefly without starting an idle foreground service
+        SurCallNotificationHelper.watchRingingCallUntilClosed(this, callId);
     }
 
     private void handleIncomingMessagePush(Map<String, String> data) {

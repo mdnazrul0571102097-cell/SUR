@@ -48,6 +48,11 @@ public class MainActivity extends BridgeActivity {
             }
         });
 
+        SurCallNotificationHelper.ensureCallNotificationChannels(this);
+        SurCallWatchService.cancelDozeWakeup(this);
+        if (!SurBackPlugin.isCallActive()) {
+            SurCallWatchService.stopWatching(this);
+        }
         handleNotificationIntent(getIntent());
     }
 
@@ -60,7 +65,6 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         SurBackPlugin.setAppForegroundState(false);
-        SurCallWatchService.ensureRunningWithPollNow(this);
         super.onPause();
     }
 

@@ -10,13 +10,9 @@ public class SurCallWatchAlarmReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
-        String action = intent.getAction();
-        if (ACTION_ALARM_WAKEUP.equals(action)
-            || Intent.ACTION_BOOT_COMPLETED.equals(action)
-            || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
-            if (!SurCallPrefs.getUid(context).isEmpty()) {
-                SurCallWatchService.ensureRunningWithPollNow(context);
-            }
+        SurCallWatchService.cancelDozeWakeup(context);
+        if (!SurBackPlugin.isCallActive()) {
+            SurCallWatchService.stopWatching(context);
         }
     }
 }
