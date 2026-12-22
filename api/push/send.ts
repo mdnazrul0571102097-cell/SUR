@@ -15,34 +15,50 @@ let cachedServiceAccount: ServiceAccount | null | undefined;
 let cachedAccessToken: { token: string; expiresAt: number } | null = null;
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
-function loadServiceAccount(): ServiceAccount | null {
-  if (cachedServiceAccount !== undefined) return cachedServiceAccount;
-  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
-  if (!raw) {
-    cachedServiceAccount = null;
-    return null;
+function parseServiceAccountJson(rawInput: string): Partial<ServiceAccount> | null {
+  let candidate = rawInput.trim();
+  if (
+    (candidate.startsWith("'") && candidate.endsWith("'")) ||
+    (candidate.startsWith('"') && candidate.endsWith('"'))
+  ) {
+    candidate = candidate.slice(1, -1).trim();
   }
   try {
-    const parsed = JSON.parse(raw) as Partial<ServiceAccount>;
-    if (
-      typeof parsed.project_id === "string" &&
-      parsed.project_id.trim() &&
-      typeof parsed.client_email === "string" &&
-      parsed.client_email.trim() &&
-      typeof parsed.private_key === "string" &&
-      parsed.private_key.includes("PRIVATE KEY")
-    ) {
-      cachedServiceAccount = {
-        project_id: parsed.project_id.trim(),
-        client_email: parsed.client_email.trim(),
-        private_key: parsed.private_key.replace(/\\n/g, "\n"),
-      };
-      return cachedServiceAccount;
-    }
+    return JSON.parse(candidate) as Partial<ServiceAccount>;
   } catch {
-    // Keep disabled on invalid JSON without logging credentials
+    // Handle multi-line private_key pasted with literal newlines or Windows CRLF
+    const escapedNewlines = candidate.replace(/\r\n/g, "\n").replace(/\n/g, "\\n");
+    try {
+      return JSON.parse(escapedNewlines) as Partial<ServiceAccount>;
+    } catch {
+      return null;
+    }
   }
-  cachedServiceAccount = null;
+}
+
+function loadServiceAccount(): ServiceAccount | null {
+  if (cachedServiceAccount) return cachedServiceAccount;
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (!raw) {
+    return null;
+  }
+  const parsed = parseServiceAccountJson(raw);
+  if (
+    parsed &&
+    typeof parsed.project_id === "string" &&
+    parsed.project_id.trim() &&
+    typeof parsed.client_email === "string" &&
+    parsed.client_email.trim() &&
+    typeof parsed.private_key === "string" &&
+    parsed.private_key.includes("PRIVATE KEY")
+  ) {
+    cachedServiceAccount = {
+      project_id: parsed.project_id.trim(),
+      client_email: parsed.client_email.trim(),
+      private_key: parsed.private_key.replace(/\\n/g, "\n"),
+    };
+    return cachedServiceAccount;
+  }
   return null;
 }
 
@@ -212,6 +228,7 @@ function applyAllowedCors(req: VercelReq, res: ServerResponse): void {
     origin === "https://localhost" ||
     origin === "http://localhost" ||
     origin === "capacitor://localhost" ||
+    origin === "app://localhost" ||
     /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
     (process.env.APP_URL && origin === process.env.APP_URL) ||
     (process.env.VERCEL_URL && origin === `https://${process.env.VERCEL_URL}`) ||
@@ -220,6 +237,7 @@ function applyAllowedCors(req: VercelReq, res: ServerResponse): void {
     (host && origin === `https://${host}`);
   if (isCapacitorOrLocal) {
     res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader(
       "Access-Control-Allow-Headers",
@@ -309,10 +327,32 @@ export default async function handler(
   }
 
   const body = await readJsonBody(req);
-  const pushType = body.type === "call" || body.type === "message" ? body.type : null;
+  const mode = body.mode === "check_block" ? "check_block" : "push";
   const targetUserId =
     typeof body.targetUserId === "string" ? body.targetUserId.trim() : "";
-  if (!pushType || !/^[a-zA-Z0-9_-]{4,128}$/.test(targetUserId)) {
+  if (!/^[a-zA-Z0-9_-]{4,128}$/.test(targetUserId)) {
+    sendJson(res, 400, { error: "Invalid targetUserId." });
+    return;
+  }
+
+  if (mode === "check_block") {
+    if (targetUserId === callerUid) {
+      sendJson(res, 200, { ok: true, blocked: false });
+      return;
+    }
+    try {
+      const accessToken = await getGoogleAccessToken(sa);
+      const blocked = await isBlockedByTarget(sa, accessToken, targetUserId, callerUid);
+      sendJson(res, 200, { ok: true, blocked });
+      return;
+    } catch {
+      sendJson(res, 502, { ok: false, error: "Block verification failed." });
+      return;
+    }
+  }
+
+  const pushType = body.type === "call" || body.type === "message" ? body.type : null;
+  if (!pushType) {
     sendJson(res, 400, { error: "Invalid push payload." });
     return;
   }
@@ -370,7 +410,24 @@ export default async function handler(
     });
 
     if (!fcmResp.ok) {
-      sendJson(res, 200, { ok: false, reason: `fcm_${fcmResp.status}` });
+      let fcmErrorCode = "";
+      try {
+        const errJson = (await fcmResp.json()) as {
+          error?: { status?: string; details?: Array<{ errorCode?: string }> };
+        };
+        fcmErrorCode =
+          errJson?.error?.details?.find((d) => typeof d?.errorCode === "string")
+            ?.errorCode ||
+          errJson?.error?.status ||
+          "";
+      } catch {
+        // Ignore non-JSON error body
+      }
+      sendJson(res, 200, {
+        ok: false,
+        reason: `fcm_${fcmResp.status}`,
+        ...(fcmErrorCode ? { fcmErrorCode } : {}),
+      });
       return;
     }
     sendJson(res, 200, { ok: true });

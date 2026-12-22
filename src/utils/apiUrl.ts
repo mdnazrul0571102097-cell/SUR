@@ -1,7 +1,29 @@
-const rawBase =
-  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || "";
+function normalizeApiBaseUrl(raw?: string): string {
+  const trimmed = (raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        parsed.protocol === "http:" &&
+        !/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname)
+      ) {
+        parsed.protocol = "https:";
+      }
+      return parsed.toString().replace(/\/+$/, "");
+    } catch {
+      return trimmed;
+    }
+  }
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`.replace(/\/+$/, "");
+  }
+  return trimmed;
+}
 
-export const API_BASE_URL = rawBase.replace(/\/+$/, "");
+export const API_BASE_URL = normalizeApiBaseUrl(
+  import.meta.env.VITE_API_BASE_URL as string | undefined
+);
 
 let localFallbackActivated = false;
 

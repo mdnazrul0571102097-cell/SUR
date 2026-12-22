@@ -20,7 +20,10 @@ import {
   withNetworkTimeout,
 } from "./firebaseClient";
 import { isUltraWeakNetwork, isWeakNetworkConnection } from "../utils/audioClarity";
-import { sendHighPriorityPushBestEffort } from "../utils/pushSender";
+import {
+  checkRecipientAllowsDelivery,
+  sendHighPriorityPushBestEffort,
+} from "../utils/pushSender";
 import type { User } from "../types/chat";
 
 export type CallKind = "audio" | "video";
@@ -819,6 +822,12 @@ export class SurWebRtcCallSession {
     if (isBrowserOffline()) {
       this.callbacks.onConnectionStateChange?.("failed");
       throw new Error("No internet connection. Please connect and try calling again.");
+    }
+
+    const callGate = await checkRecipientAllowsDelivery(params.calleeId);
+    if (!callGate.allowed) {
+      this.callbacks.onConnectionStateChange?.("failed");
+      throw new Error("Call could not be completed.");
     }
 
     // Best-effort cleanup of any lingering old outgoing calls from this caller so callee's queue stays fresh

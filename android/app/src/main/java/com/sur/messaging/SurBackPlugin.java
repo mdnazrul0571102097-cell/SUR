@@ -54,6 +54,7 @@ import java.util.List;
     permissions = {
         @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO }),
         @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
+        @Permission(alias = "bluetooth", strings = { "android.permission.BLUETOOTH_CONNECT" }),
         @Permission(alias = "notifications", strings = { "android.permission.POST_NOTIFICATIONS" }),
         @Permission(alias = "storage", strings = { Manifest.permission.WRITE_EXTERNAL_STORAGE })
     }
@@ -73,13 +74,17 @@ public class SurBackPlugin extends Plugin {
     };
     private static volatile boolean callActive = false;
     private static volatile boolean videoCallActive = false;
-    private static volatile boolean appForeground = true;
+    private static volatile boolean appForeground = false;
+    private static volatile boolean permissionRequestInFlight = false;
     private static volatile String desiredAudioRoute = "earpiece";
     private static final Handler AUDIO_ROUTE_HANDLER = new Handler(Looper.getMainLooper());
+    private static final Object AUDIO_ROUTE_TOKEN = new Object();
     private static volatile JSObject pendingCallAction = null;
     private static volatile SurBackPlugin activePluginInstance = null;
+    private final Object ringbackLock = new Object();
     private volatile boolean outgoingRingbackActive = false;
     private java.util.concurrent.ScheduledExecutorService ringbackExecutor = null;
+    private java.util.concurrent.ScheduledFuture<?> ringbackFuture = null;
     private android.media.ToneGenerator ringbackToneGenerator = null;
     private AudioFocusRequest callAudioFocusRequest = null;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {};
@@ -88,8 +93,27 @@ public class SurBackPlugin extends Plugin {
     public void load() {
         super.load();
         activePluginInstance = this;
-        ensureMessageNotificationChannels(getContext());
-        SurCallNotificationHelper.ensureCallNotificationChannels(getContext());
+        final Context ctx = getContext();
+        ensureMessageNotificationChannels(ctx);
+        SurCallNotificationHelper.ensureCallNotificationChannels(ctx);
+        try {
+            FirebaseMessaging.getInstance().getToken()
+                .addOnCompleteListener(task -> {
+                    if (task.isSuccessful() && task.getResult() != null) {
+                        String token = task.getResult().trim();
+                        if (!token.isEmpty()) {
+                            if (ctx != null) {
+                                SurCallPrefs.saveFcmToken(ctx, token);
+                            }
+                            dispatchFcmTokenToWebView(token);
+                        }
+                    } else if (task.getException() != null) {
+                        android.util.Log.w("SUR_FCM", "Initial FCM token fetch failed", task.getException());
+                    }
+                });
+        } catch (Throwable t) {
+            android.util.Log.w("SUR_FCM", "Initial FCM token lookup threw", t);
+        }
     }
 
     static void setAppForegroundState(boolean foreground) {
@@ -98,6 +122,16 @@ public class SurBackPlugin extends Plugin {
 
     static boolean isAppCurrentlyForeground() {
         return appForeground;
+    }
+
+    static boolean isPermissionRequestInFlight() {
+        return permissionRequestInFlight;
+    }
+
+    static void ensureCallServiceOnResume(Context ctx) {
+        if (ctx != null && callActive && appForeground && !SurCallPrefs.getUid(ctx).isEmpty()) {
+            SurCallWatchService.startForActiveCall(ctx);
+        }
     }
 
     static void storePendingCallAction(JSObject actionObj) {
@@ -324,20 +358,54 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private boolean isBluetoothAudioAvailableOrActive(Context ctx, AudioManager am) {
+        if (ctx == null || am == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (!hasBluetoothConnectPermission(ctx)) return false;
+                AudioDeviceInfo current = am.getCommunicationDevice();
+                if (current != null) {
+                    int t = current.getType();
+                    if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        || t == AudioDeviceInfo.TYPE_HEARING_AID) {
+                        return true;
+                    }
+                }
+                List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
+                if (devices != null) {
+                    for (AudioDeviceInfo dev : devices) {
+                        int t = dev.getType();
+                        if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                            || t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+            return am.isBluetoothScoOn() || am.isBluetoothA2dpOn();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private final Object audioRouteLock = new Object();
 
-    private void scheduleAudioRouteReapply(Context ctx, String mode) {
+    private void scheduleAudioRouteVerifyOnce(Context ctx, String mode) {
         if (ctx == null) return;
         final Context appCtx = ctx.getApplicationContext();
         final String targetMode = normalizeAudioRoute(mode);
-        AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
-        long[] delays = new long[] { 350L, 1000L, 2000L };
-        for (long delayMs : delays) {
-            AUDIO_ROUTE_HANDLER.postDelayed(() -> {
+        AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
+        AUDIO_ROUTE_HANDLER.postAtTime(
+            () -> {
                 if (!callActive || !targetMode.equals(desiredAudioRoute)) return;
                 applyRouteSafelyOnMain(appCtx, targetMode, false);
-            }, delayMs);
-        }
+            },
+            AUDIO_ROUTE_TOKEN,
+            android.os.SystemClock.uptimeMillis() + 450L
+        );
     }
 
     private static String normalizeAudioRoute(String rawMode) {
@@ -387,6 +455,14 @@ public class SurBackPlugin extends Plugin {
                     if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                         return;
                     }
+                    // Safely release legacy Bluetooth SCO only if actively engaged and permitted
+                    try {
+                        if (hasBluetoothConnectPermission(ctx) && am.isBluetoothScoOn()) {
+                            am.stopBluetoothSco();
+                            am.setBluetoothScoOn(false);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     if (devices != null) {
                         for (AudioDeviceInfo dev : devices) {
                             if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
@@ -399,26 +475,38 @@ public class SurBackPlugin extends Plugin {
                     }
                     // Fallback only if setCommunicationDevice was unavailable or declined
                     try {
-                        am.setSpeakerphoneOn(true);
+                        if (!am.isSpeakerphoneOn()) {
+                            am.setSpeakerphoneOn(true);
+                        }
                     } catch (Throwable ignored) {
                     }
                 } else if ("bluetooth".equals(mode)) {
                     if (!hasBluetoothConnectPermission(ctx)) return;
                     if (currentType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || currentType == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        || currentType == AudioDeviceInfo.TYPE_BLE_HEADSET
+                        || currentType == AudioDeviceInfo.TYPE_HEARING_AID) {
                         return;
                     }
                     if (devices != null) {
                         for (AudioDeviceInfo dev : devices) {
                             int type = dev.getType();
                             if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                                || type == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                                am.setCommunicationDevice(dev);
-                                return;
+                                || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+                                || type == AudioDeviceInfo.TYPE_HEARING_AID) {
+                                if (am.setCommunicationDevice(dev)) {
+                                    return;
+                                }
                             }
                         }
                     }
                 } else {
+                    try {
+                        if (hasBluetoothConnectPermission(ctx) && am.isBluetoothScoOn()) {
+                            am.stopBluetoothSco();
+                            am.setBluetoothScoOn(false);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     if (devices != null) {
                         for (AudioDeviceInfo dev : devices) {
                             int type = dev.getType();
@@ -447,13 +535,17 @@ public class SurBackPlugin extends Plugin {
                             }
                         }
                     }
-                    if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                        || currentType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        || currentType == AudioDeviceInfo.TYPE_BLE_HEADSET) {
                         try {
                             am.clearCommunicationDevice();
                         } catch (Throwable ignored) {
                         }
                         try {
-                            am.setSpeakerphoneOn(false);
+                            if (am.isSpeakerphoneOn()) {
+                                am.setSpeakerphoneOn(false);
+                            }
                         } catch (Throwable ignored) {
                         }
                     }
@@ -524,53 +616,68 @@ public class SurBackPlugin extends Plugin {
         call.resolve();
     }
 
-    private synchronized void stopOutgoingRingbackInternal() {
-        outgoingRingbackActive = false;
-        if (ringbackExecutor != null) {
-            try {
-                ringbackExecutor.shutdownNow();
-            } catch (Throwable ignored) {
+    private void stopOutgoingRingbackInternal() {
+        synchronized (ringbackLock) {
+            outgoingRingbackActive = false;
+            if (ringbackFuture != null) {
+                try {
+                    ringbackFuture.cancel(false);
+                } catch (Throwable ignored) {
+                }
+                ringbackFuture = null;
             }
-            ringbackExecutor = null;
-        }
-        if (ringbackToneGenerator != null) {
-            try {
-                ringbackToneGenerator.stopTone();
-            } catch (Throwable ignored) {
+            if (ringbackExecutor != null) {
+                try {
+                    ringbackExecutor.shutdownNow();
+                } catch (Throwable ignored) {
+                }
+                ringbackExecutor = null;
             }
-            try {
-                ringbackToneGenerator.release();
-            } catch (Throwable ignored) {
+            if (ringbackToneGenerator != null) {
+                try {
+                    ringbackToneGenerator.stopTone();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    ringbackToneGenerator.release();
+                } catch (Throwable ignored) {
+                }
+                ringbackToneGenerator = null;
             }
-            ringbackToneGenerator = null;
         }
     }
 
     @PluginMethod
     public void startOutgoingRingback(PluginCall call) {
-        try {
-            stopOutgoingRingbackInternal();
-            outgoingRingbackActive = true;
-            ringbackToneGenerator = new android.media.ToneGenerator(
-                AudioManager.STREAM_VOICE_CALL,
-                82
-            );
-            final android.media.ToneGenerator tg = ringbackToneGenerator;
-            ringbackExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
-            ringbackExecutor.scheduleWithFixedDelay(
-                () -> {
-                    if (!outgoingRingbackActive || ringbackToneGenerator != tg) return;
-                    try {
-                        tg.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE, 1400);
-                    } catch (Throwable ignored) {
-                    }
-                },
-                0L,
-                3800L,
-                java.util.concurrent.TimeUnit.MILLISECONDS
-            );
-        } catch (Throwable ignored) {
-            stopOutgoingRingbackInternal();
+        synchronized (ringbackLock) {
+            try {
+                stopOutgoingRingbackInternal();
+                outgoingRingbackActive = true;
+                final android.media.ToneGenerator tg = new android.media.ToneGenerator(
+                    AudioManager.STREAM_VOICE_CALL,
+                    82
+                );
+                ringbackToneGenerator = tg;
+                ringbackExecutor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+                ringbackFuture = ringbackExecutor.scheduleWithFixedDelay(
+                    () -> {
+                        synchronized (ringbackLock) {
+                            if (!outgoingRingbackActive || ringbackToneGenerator != tg || tg == null) {
+                                return;
+                            }
+                            try {
+                                tg.startTone(android.media.ToneGenerator.TONE_SUP_RINGTONE, 1400);
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    },
+                    0L,
+                    3800L,
+                    java.util.concurrent.TimeUnit.MILLISECONDS
+                );
+            } catch (Throwable ignored) {
+                stopOutgoingRingbackInternal();
+            }
         }
         call.resolve();
     }
@@ -583,10 +690,12 @@ public class SurBackPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        permissionRequestInFlight = false;
         stopNativeRingtoneInternal();
         stopOutgoingRingbackInternal();
         callActive = false;
         videoCallActive = false;
+        AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
         Context ctx = getContext();
         if (ctx != null) {
             SurCallWatchService.stopWatching(ctx);
@@ -603,7 +712,7 @@ public class SurBackPlugin extends Plugin {
                         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build();
-                    callAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    callAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                         .setAudioAttributes(attrs)
                         .setAcceptsDelayedFocusGain(false)
                         .setWillPauseWhenDucked(false)
@@ -615,7 +724,7 @@ public class SurBackPlugin extends Plugin {
                 am.requestAudioFocus(
                     legacyFocusListener,
                     AudioManager.STREAM_VOICE_CALL,
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
                 );
             }
         } catch (Throwable ignored) {
@@ -646,13 +755,15 @@ public class SurBackPlugin extends Plugin {
         callActive = active;
         videoCallActive = active && isVideo;
 
-        if (getActivity() != null) {
-            getActivity().runOnUiThread(() -> {
+        final android.app.Activity activity = getActivity();
+        if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
+            activity.runOnUiThread(() -> {
                 try {
+                    if (activity.isFinishing() || activity.isDestroyed()) return;
                     if (active) {
-                        getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     } else {
-                        getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -669,17 +780,20 @@ public class SurBackPlugin extends Plugin {
                         if (am == null) return;
                         if (active) {
                             SurCallWatchService.startForActiveCall(appCtx);
-                            desiredAudioRoute = isVideo ? "speaker" : "earpiece";
+                            if (!isVideo && isBluetoothAudioAvailableOrActive(appCtx, am)) {
+                                desiredAudioRoute = "bluetooth";
+                            } else {
+                                desiredAudioRoute = isVideo ? "speaker" : "earpiece";
+                            }
                             am.setMicrophoneMute(false);
                             requestCallAudioFocus(am);
                             if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
                                 am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                             }
                             applyCommunicationRoute(appCtx, am, desiredAudioRoute);
-                            scheduleAudioRouteReapply(appCtx, desiredAudioRoute);
                         } else {
                             SurCallWatchService.stopWatching(appCtx);
-                            AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
+                            AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
                             stopOutgoingRingbackInternal();
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 try {
@@ -723,19 +837,43 @@ public class SurBackPlugin extends Plugin {
         final Context ctx = getContext();
         if (ctx != null) {
             final Context appCtx = ctx.getApplicationContext();
-            AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(null);
+            AUDIO_ROUTE_HANDLER.removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
             applyRouteSafelyOnMain(appCtx, normalized, callActive);
             if (callActive) {
-                long[] delays = new long[] { 350L, 1000L, 2000L };
-                for (long delayMs : delays) {
-                    AUDIO_ROUTE_HANDLER.postDelayed(() -> {
-                        if (!callActive || !normalized.equals(desiredAudioRoute)) return;
-                        applyRouteSafelyOnMain(appCtx, normalized, false);
-                    }, delayMs);
-                }
+                scheduleAudioRouteVerifyOnce(appCtx, normalized);
             }
         }
         call.resolve();
+    }
+
+    @PluginMethod
+    public void requestBluetoothPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            JSObject res = new JSObject();
+            res.put("granted", true);
+            call.resolve(res);
+            return;
+        }
+        if (getPermissionState("bluetooth") == PermissionState.GRANTED) {
+            JSObject res = new JSObject();
+            res.put("granted", true);
+            call.resolve(res);
+            return;
+        }
+        permissionRequestInFlight = true;
+        requestPermissionForAliases(
+            new String[] { "bluetooth" },
+            call,
+            "bluetoothPermissionsCallback"
+        );
+    }
+
+    @PermissionCallback
+    private void bluetoothPermissionsCallback(PluginCall call) {
+        permissionRequestInFlight = false;
+        JSObject res = new JSObject();
+        res.put("granted", getPermissionState("bluetooth") == PermissionState.GRANTED);
+        call.resolve(res);
     }
 
     @PluginMethod
@@ -745,23 +883,30 @@ public class SurBackPlugin extends Plugin {
         boolean cameraGranted = !needVideo || getPermissionState("camera") == PermissionState.GRANTED;
 
         if (audioGranted && cameraGranted) {
+            permissionRequestInFlight = false;
             JSObject res = new JSObject();
             res.put("granted", true);
+            res.put("audioGranted", true);
+            res.put("cameraGranted", true);
             call.resolve(res);
             return;
         }
 
+        permissionRequestInFlight = true;
         String[] aliases = needVideo ? new String[] { "audio", "camera" } : new String[] { "audio" };
         requestPermissionForAliases(aliases, call, "callPermissionsCallback");
     }
 
     @PermissionCallback
     private void callPermissionsCallback(PluginCall call) {
+        permissionRequestInFlight = false;
         boolean needVideo = Boolean.TRUE.equals(call.getBoolean("video", false));
         boolean audioGranted = getPermissionState("audio") == PermissionState.GRANTED;
         boolean cameraGranted = !needVideo || getPermissionState("camera") == PermissionState.GRANTED;
         JSObject res = new JSObject();
         res.put("granted", audioGranted && cameraGranted);
+        res.put("audioGranted", audioGranted);
+        res.put("cameraGranted", cameraGranted);
         call.resolve(res);
     }
 
@@ -1057,11 +1202,15 @@ public class SurBackPlugin extends Plugin {
                         }
                         res.put("token", token);
                     } else {
+                        if (task.getException() != null) {
+                            android.util.Log.w("SUR_FCM", "getFcmToken failed", task.getException());
+                        }
                         res.put("token", cached);
                     }
                     call.resolve(res);
                 });
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("SUR_FCM", "getFcmToken exception", t);
             JSObject res = new JSObject();
             res.put("token", cached);
             call.resolve(res);

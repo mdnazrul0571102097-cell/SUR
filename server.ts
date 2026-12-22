@@ -25,6 +25,7 @@ import {
   validatePhoneForCountry,
 } from "./src/utils/phone.ts";
 import {
+  checkRecipientBlockedServerSide,
   getConfiguredFcmProjectId,
   sendHighPriorityFcmPush,
   verifyFirebaseIdToken as verifyFirebaseTokenForPush,
@@ -1332,14 +1333,34 @@ async function startServer() {
     }
 
     const body = (req.body || {}) as {
+      mode?: unknown;
       type?: unknown;
       targetUserId?: unknown;
       data?: unknown;
     };
-    const pushType = body.type === "call" || body.type === "message" ? body.type : null;
+    const mode = body.mode === "check_block" ? "check_block" : "push";
     const targetUserId =
       typeof body.targetUserId === "string" ? body.targetUserId.trim() : "";
-    if (!pushType || !/^[a-zA-Z0-9_-]{4,128}$/.test(targetUserId)) {
+    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(targetUserId)) {
+      res.status(400).json({ error: "Invalid targetUserId." });
+      return;
+    }
+
+    if (mode === "check_block") {
+      try {
+        const result = await checkRecipientBlockedServerSide({
+          callerUid,
+          targetUserId,
+        });
+        res.json(result);
+      } catch {
+        res.status(502).json({ ok: false, error: "Block verification failed." });
+      }
+      return;
+    }
+
+    const pushType = body.type === "call" || body.type === "message" ? body.type : null;
+    if (!pushType) {
       res.status(400).json({ error: "Invalid push payload." });
       return;
     }

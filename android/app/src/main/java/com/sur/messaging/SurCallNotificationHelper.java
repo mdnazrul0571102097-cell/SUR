@@ -436,12 +436,29 @@ final class SurCallNotificationHelper {
                     NotificationCompat.CallStyle.forIncomingCall(personBuilder.build(), declinePi, answerPi)
                         .setIsVideo("video".equals(safeType))
                 );
-            } catch (Throwable ignored) {
-                builder.addAction(0, "Decline", declinePi);
-                builder.addAction(0, "Answer", answerPi);
+                nm.notify(notifId, builder.build());
+            } catch (Throwable callStyleErr) {
+                NotificationCompat.Builder fallbackBuilder = new NotificationCompat.Builder(appCtx, CALL_CHANNEL_ID)
+                    .setSmallIcon(appCtx.getApplicationInfo().icon)
+                    .setContentTitle(safeName)
+                    .setContentText(subtitle)
+                    .setCategory(NotificationCompat.CATEGORY_CALL)
+                    .setPriority(NotificationCompat.PRIORITY_MAX)
+                    .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                    .setOngoing(true)
+                    .setAutoCancel(false)
+                    .setOnlyAlertOnce(!isFirstAlert)
+                    .setDefaults(NotificationCompat.DEFAULT_LIGHTS)
+                    .setTimeoutAfter(32_000L)
+                    .setContentIntent(contentPi)
+                    .setFullScreenIntent(fullScreenPi, true)
+                    .addAction(0, "Decline", declinePi)
+                    .addAction(0, "Answer", answerPi);
+                if (avatarBitmap != null && !avatarBitmap.isRecycled()) {
+                    fallbackBuilder.setLargeIcon(avatarBitmap);
+                }
+                nm.notify(notifId, fallbackBuilder.build());
             }
-
-            nm.notify(notifId, builder.build());
         } catch (Throwable ignored) {
         }
     }

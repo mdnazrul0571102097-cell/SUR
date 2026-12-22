@@ -60,12 +60,19 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         SurBackPlugin.setAppForegroundState(true);
+        SurBackPlugin.ensureCallServiceOnResume(this);
     }
 
     @Override
     public void onPause() {
         SurBackPlugin.setAppForegroundState(false);
         super.onPause();
+    }
+
+    @Override
+    public void onDestroy() {
+        SurBackPlugin.setAppForegroundState(false);
+        super.onDestroy();
     }
 
     @Override
@@ -155,7 +162,13 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (SurBackPlugin.isVideoCallActive() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (
+            !isFinishing()
+            && !isDestroyed()
+            && !SurBackPlugin.isPermissionRequestInFlight()
+            && SurBackPlugin.isVideoCallActive()
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        ) {
             try {
                 PictureInPictureParams params = new PictureInPictureParams.Builder()
                     .setAspectRatio(new Rational(9, 16))

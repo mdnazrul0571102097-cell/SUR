@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -39,7 +40,10 @@ import {
   saveGroupPhoto,
 } from "../utils/groupPhotoStore";
 import { apiUrl, isStandaloneNative } from "../utils/apiUrl";
-import { sendHighPriorityPushBestEffort } from "../utils/pushSender";
+import {
+  checkRecipientAllowsDelivery,
+  sendHighPriorityPushBestEffort,
+} from "../utils/pushSender";
 import {
   firebaseAuth,
   firebaseDb,
@@ -355,6 +359,18 @@ function requireFirebaseUid(): string {
   return uid;
 }
 
+function createRecipientBlockedError(): Error {
+  const err = new Error("Message could not be delivered.");
+  (err as Error & { code?: string }).code = "recipient-blocked";
+  return err;
+}
+
+export function isRecipientBlockedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  return code === "recipient-blocked" || code === "permission-denied";
+}
+
 async function hydrateMessage(
   rec: Partial<FirestoreMessageRecord> | null | undefined,
   fallbackId = "",
@@ -654,6 +670,10 @@ async function parseJsonResponse<T>(
 }
 
 class SurDatabaseService {
+  makeClientMessageId(): string {
+    return makeId("msg");
+  }
+
   private authHeaders(token: string): Record<string, string> {
     return {
       "Content-Type": "application/json",
@@ -819,7 +839,13 @@ class SurDatabaseService {
           };
         }
       }
+      const blockedMap = readLocalBlockedMap(uid);
+      const blockedAt = blockedMap[peer.id || peerId] || 0;
+      if (blockedAt > 0 && lastMessage && lastMessage.senderId !== uid && lastMessage.createdAt >= blockedAt) {
+        lastMessage = null;
+      }
       const unreadCount =
+        !blockedAt &&
         lastMessage &&
         lastMessage.senderId !== uid &&
         lastMessage.status !== "seen" &&
@@ -2372,11 +2398,19 @@ class SurDatabaseService {
           limit(150)
         )
       );
-      const realMsgs = await Promise.all(
+      const rawRealMsgs = await Promise.all(
         msgSnap.docs.map((d) =>
           hydrateMessage(d.data() as FirestoreMessageRecord, d.id, convId)
         )
       );
+      const localBlocked = readLocalBlockedMap(uid);
+      const blockedAt = !peerId.startsWith("grp_") ? localBlocked[peerId] || 0 : 0;
+      const realMsgs =
+        blockedAt > 0
+          ? rawRealMsgs.filter(
+              (m) => m.senderId === uid || m.createdAt < blockedAt
+            )
+          : rawRealMsgs;
       if (cutoff > 0) {
         const expiredMsgs = realMsgs.filter((m) => Boolean(m.isPrivate) && m.createdAt <= cutoff);
         if (expiredMsgs.length > 0) {
@@ -2765,6 +2799,31 @@ class SurDatabaseService {
     }
   }
 
+  private async findExistingServerMessage(
+    msgRef: ReturnType<typeof doc>,
+    uid: string,
+    msgId: string,
+    convId: string
+  ): Promise<Message | null> {
+    try {
+      const snap = await withNetworkTimeout(
+        getDocFromServer(msgRef),
+        6_000,
+        "Duplicate check"
+      );
+      if (snap.exists()) {
+        const data = snap.data() as FirestoreMessageRecord;
+        if (data?.senderId === uid) {
+          messageConvIndex.set(msgId, convId);
+          return await hydrateMessage(data, msgId, convId);
+        }
+      }
+    } catch {
+      // Ignore if offline or doc does not exist yet
+    }
+    return null;
+  }
+
   private async persistMessage(
     receiverId: string,
     builder: (params: {
@@ -2778,7 +2837,9 @@ class SurDatabaseService {
       firestoreFields: Record<string, unknown>;
       returnExtras?: Partial<Message>;
     }>,
-    customMsgId?: string
+    customMsgId?: string,
+    customCreatedAt?: number,
+    isRetry = false
   ): Promise<Message> {
     const uid = requireFirebaseUid();
     if (!receiverId || typeof receiverId !== "string") {
@@ -2791,10 +2852,39 @@ class SurDatabaseService {
         ? customMsgId
         : "";
     const msgId = safeCustomId || makeId("msg");
-    const createdAt = Date.now();
+    const createdAt =
+      typeof customCreatedAt === "number" &&
+      Number.isFinite(customCreatedAt) &&
+      customCreatedAt > 0
+        ? customCreatedAt
+        : Date.now();
 
     if (isBrowserOffline()) {
       throw new Error("Network connection failed. Please check your internet and try again.");
+    }
+
+    if (!isGroup && receiverId !== uid && !getDemoUserById(receiverId)) {
+      const localBlocked = readLocalBlockedMap(uid);
+      if (localBlocked[receiverId]) {
+        throw createRecipientBlockedError();
+      }
+      const deliveryGate = await checkRecipientAllowsDelivery(receiverId);
+      if (!deliveryGate.allowed) {
+        throw createRecipientBlockedError();
+      }
+    }
+
+    const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
+    if (safeCustomId && isRetry) {
+      const alreadyCommitted = await this.findExistingServerMessage(
+        msgRef,
+        uid,
+        msgId,
+        convId
+      );
+      if (alreadyCommitted) {
+        return alreadyCommitted;
+      }
     }
 
     let myName = firebaseAuth.currentUser?.displayName || "SUR User";
@@ -2849,10 +2939,21 @@ class SurDatabaseService {
         ...firestoreFields,
       });
 
-      const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
       try {
         await withNetworkTimeout(setDoc(msgRef, docData), 15_000, "Message delivery");
       } catch (writeErr) {
+        // First check if a previous slow write with this same msgId already landed on the server
+        if (safeCustomId) {
+          const alreadyCommitted = await this.findExistingServerMessage(
+            msgRef,
+            uid,
+            msgId,
+            convId
+          );
+          if (alreadyCommitted) {
+            return { ...alreadyCommitted, ...(returnExtras || {}) };
+          }
+        }
         // If the conversation doc was deleted by the peer while cached locally in knownConversationIds,
         // recreate the conversation doc once and retry sending the message.
         const errCode =
@@ -2925,6 +3026,9 @@ class SurDatabaseService {
 
       return messageObj;
     } catch (err) {
+      if (isRecipientBlockedError(err)) {
+        throw err;
+      }
       if (isTransientNetworkError(err)) {
         throw new Error("Network connection failed. Please check your internet and try again.");
       }
@@ -2940,21 +3044,34 @@ class SurDatabaseService {
     token: string,
     receiverId: string,
     text: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+      isRetry?: boolean;
+    }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendTextMessage(token, receiverId, text, options);
     }
-    return this.persistMessage(receiverId, async () => {
-      const fields: Record<string, unknown> = {
-        type: "text",
-        text: text.trim().slice(0, 4000),
-      };
-      if (options?.replyTo) fields.replyTo = options.replyTo;
-      if (options?.forwarded) fields.forwarded = true;
-      if (options?.isPrivate) fields.isPrivate = true;
-      return { firestoreFields: fields };
-    });
+    return this.persistMessage(
+      receiverId,
+      async () => {
+        const fields: Record<string, unknown> = {
+          type: "text",
+          text: text.trim().slice(0, 4000),
+        };
+        if (options?.replyTo) fields.replyTo = options.replyTo;
+        if (options?.forwarded) fields.forwarded = true;
+        if (options?.isPrivate) fields.isPrivate = true;
+        return { firestoreFields: fields };
+      },
+      options?.clientMsgId,
+      options?.createdAt,
+      Boolean(options?.isRetry)
+    );
   }
 
   async sendVoiceMessage(
@@ -2964,7 +3081,14 @@ class SurDatabaseService {
     audioMimeType: string,
     durationSec: number,
     text?: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+      isRetry?: boolean;
+    }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendVoiceMessage(
@@ -2977,33 +3101,39 @@ class SurDatabaseService {
         options
       );
     }
-    return this.persistMessage(receiverId, async ({ convId, msgId, createdAt }) => {
-      const storagePath = `chat_media/${convId}/${msgId}_voice.webm`;
-      const audioUrl = await uploadBase64ToStorage(
-        storagePath,
-        audioBase64,
-        audioMimeType || "audio/webm"
-      );
-      const expiresAt = createdAt + MEDIA_EXPIRY_MS;
-      const fields: Record<string, unknown> = {
-        type: "voice",
-        text: (text || "").slice(0, 4000),
-        audioUrl,
-        mediaStoragePath: storagePath,
-        audioMimeType: audioMimeType || "audio/webm",
-        durationSec: Number.isFinite(durationSec) ? durationSec : 0,
-        mediaExpired: false,
-        expiresAt,
-        fileSize: Math.floor((audioBase64.length * 3) / 4),
-      };
-      if (options?.replyTo) fields.replyTo = options.replyTo;
-      if (options?.forwarded) fields.forwarded = true;
-      if (options?.isPrivate) fields.isPrivate = true;
-      return {
-        firestoreFields: fields,
-        returnExtras: { audioBase64, expiresAt, mediaExpired: false },
-      };
-    });
+    return this.persistMessage(
+      receiverId,
+      async ({ convId, msgId, createdAt }) => {
+        const storagePath = `chat_media/${convId}/${msgId}_voice.webm`;
+        const audioUrl = await uploadBase64ToStorage(
+          storagePath,
+          audioBase64,
+          audioMimeType || "audio/webm"
+        );
+        const expiresAt = createdAt + MEDIA_EXPIRY_MS;
+        const fields: Record<string, unknown> = {
+          type: "voice",
+          text: (text || "").slice(0, 4000),
+          audioUrl,
+          mediaStoragePath: storagePath,
+          audioMimeType: audioMimeType || "audio/webm",
+          durationSec: Number.isFinite(durationSec) ? durationSec : 0,
+          mediaExpired: false,
+          expiresAt,
+          fileSize: Math.floor((audioBase64.length * 3) / 4),
+        };
+        if (options?.replyTo) fields.replyTo = options.replyTo;
+        if (options?.forwarded) fields.forwarded = true;
+        if (options?.isPrivate) fields.isPrivate = true;
+        return {
+          firestoreFields: fields,
+          returnExtras: { audioBase64, expiresAt, mediaExpired: false },
+        };
+      },
+      options?.clientMsgId,
+      options?.createdAt,
+      Boolean(options?.isRetry)
+    );
   }
 
   async sendMediaMessage(
@@ -3021,96 +3151,120 @@ class SurDatabaseService {
       replyTo?: ReplyPreview;
       forwarded?: boolean;
       isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
     }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendMediaMessage(token, receiverId, payload);
     }
-    return this.persistMessage(receiverId, async ({ convId, msgId, createdAt }) => {
-      const safeName = sanitizeFileName(payload.fileName);
-      const storagePath = `chat_media/${convId}/${msgId}_${safeName}`;
-      const mediaUrl = await uploadBase64ToStorage(
-        storagePath,
-        payload.mediaBase64,
-        payload.mediaMimeType
-      );
-      const isPhotoOrVideo = payload.type === "image" || payload.type === "video";
-      const isViewOnce = isPhotoOrVideo && Boolean(payload.viewOnce);
-      const expiresAt = isPhotoOrVideo ? createdAt + MEDIA_EXPIRY_MS : undefined;
+    return this.persistMessage(
+      receiverId,
+      async ({ convId, msgId, createdAt }) => {
+        const safeName = sanitizeFileName(payload.fileName);
+        const storagePath = `chat_media/${convId}/${msgId}_${safeName}`;
+        const mediaUrl = await uploadBase64ToStorage(
+          storagePath,
+          payload.mediaBase64,
+          payload.mediaMimeType
+        );
+        const isPhotoOrVideo = payload.type === "image" || payload.type === "video";
+        const isViewOnce = isPhotoOrVideo && Boolean(payload.viewOnce);
+        const expiresAt = isPhotoOrVideo ? createdAt + MEDIA_EXPIRY_MS : undefined;
 
-      if (!isViewOnce) {
-        messageMediaUrlCache.set(msgId, {
-          mediaUrl,
-          mediaMimeType: payload.mediaMimeType,
-          fileName: payload.fileName,
-          fileSize: payload.fileSize,
-          mediaQuality: payload.mediaQuality,
-          expiresAt,
-        });
-      }
-
-      const fields: Record<string, unknown> = {
-        type: payload.type,
-        text: (payload.text || "").slice(0, 4000),
-        mediaUrl,
-        mediaStoragePath: storagePath,
-        mediaMimeType: payload.mediaMimeType,
-        hasMedia: true,
-        mediaExpired: false,
-        fileName: payload.fileName.slice(0, 260),
-        fileSize: payload.fileSize,
-      };
-      if (isPhotoOrVideo) {
-        fields.mediaQuality = payload.mediaQuality === "hd" ? "hd" : "normal";
-        fields.expiresAt = expiresAt;
-        if (isViewOnce) {
-          fields.viewOnce = true;
-          fields.viewOnceViewed = false;
+        if (!isViewOnce) {
+          messageMediaUrlCache.set(msgId, {
+            mediaUrl,
+            mediaMimeType: payload.mediaMimeType,
+            fileName: payload.fileName,
+            fileSize: payload.fileSize,
+            mediaQuality: payload.mediaQuality,
+            expiresAt,
+          });
         }
-      }
-      if (payload.replyTo) fields.replyTo = payload.replyTo;
-      if (payload.forwarded) fields.forwarded = true;
-      if (payload.isPrivate) fields.isPrivate = true;
 
-      return {
-        firestoreFields: fields,
-        returnExtras:
-          payload.type === "file"
-            ? { mediaBase64: payload.mediaBase64, mediaUrl }
-            : !isViewOnce
-              ? { mediaUrl }
-              : {},
-      };
-    });
+        const fields: Record<string, unknown> = {
+          type: payload.type,
+          text: (payload.text || "").slice(0, 4000),
+          mediaUrl,
+          mediaStoragePath: storagePath,
+          mediaMimeType: payload.mediaMimeType,
+          hasMedia: true,
+          mediaExpired: false,
+          fileName: payload.fileName.slice(0, 260),
+          fileSize: payload.fileSize,
+        };
+        if (isPhotoOrVideo) {
+          fields.mediaQuality = payload.mediaQuality === "hd" ? "hd" : "normal";
+          fields.expiresAt = expiresAt;
+          if (isViewOnce) {
+            fields.viewOnce = true;
+            fields.viewOnceViewed = false;
+          }
+        }
+        if (payload.replyTo) fields.replyTo = payload.replyTo;
+        if (payload.forwarded) fields.forwarded = true;
+        if (payload.isPrivate) fields.isPrivate = true;
+
+        return {
+          firestoreFields: fields,
+          returnExtras:
+            payload.type === "file"
+              ? { mediaBase64: payload.mediaBase64, mediaUrl }
+              : !isViewOnce
+                ? { mediaUrl }
+                : {},
+        };
+      },
+      payload.clientMsgId,
+      payload.createdAt
+    );
   }
 
   async sendLocationMessage(
     token: string,
     receiverId: string,
     location: { lat: number; lng: number; label?: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+    }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendLocationMessage(token, receiverId, location, options);
     }
-    return this.persistMessage(receiverId, async () => {
-      const fields: Record<string, unknown> = {
-        type: "location",
-        text: (location.label || "Shared Location").slice(0, 4000),
-        location,
-      };
-      if (options?.replyTo) fields.replyTo = options.replyTo;
-      if (options?.forwarded) fields.forwarded = true;
-      if (options?.isPrivate) fields.isPrivate = true;
-      return { firestoreFields: fields };
-    });
+    return this.persistMessage(
+      receiverId,
+      async () => {
+        const fields: Record<string, unknown> = {
+          type: "location",
+          text: (location.label || "Shared Location").slice(0, 4000),
+          location,
+        };
+        if (options?.replyTo) fields.replyTo = options.replyTo;
+        if (options?.forwarded) fields.forwarded = true;
+        if (options?.isPrivate) fields.isPrivate = true;
+        return { firestoreFields: fields };
+      },
+      options?.clientMsgId,
+      options?.createdAt
+    );
   }
 
   async sendContactMessage(
     token: string,
     receiverId: string,
     sharedContact: { id: string; name: string; phone: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+    }
   ): Promise<Message> {
     if (token.startsWith("local_tok_")) {
       return localStore.sendContactMessage(
@@ -3120,17 +3274,22 @@ class SurDatabaseService {
         options
       );
     }
-    return this.persistMessage(receiverId, async () => {
-      const fields: Record<string, unknown> = {
-        type: "contact",
-        text: sharedContact.name.slice(0, 4000),
-        sharedContact,
-      };
-      if (options?.replyTo) fields.replyTo = options.replyTo;
-      if (options?.forwarded) fields.forwarded = true;
-      if (options?.isPrivate) fields.isPrivate = true;
-      return { firestoreFields: fields };
-    });
+    return this.persistMessage(
+      receiverId,
+      async () => {
+        const fields: Record<string, unknown> = {
+          type: "contact",
+          text: sharedContact.name.slice(0, 4000),
+          sharedContact,
+        };
+        if (options?.replyTo) fields.replyTo = options.replyTo;
+        if (options?.forwarded) fields.forwarded = true;
+        if (options?.isPrivate) fields.isPrivate = true;
+        return { firestoreFields: fields };
+      },
+      options?.clientMsgId,
+      options?.createdAt
+    );
   }
 
   async sendMissedCallMessage(

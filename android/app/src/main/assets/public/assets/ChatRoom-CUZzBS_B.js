@@ -1,10 +1,10 @@
-import { $t as ChevronDown, B as CUSTOM_WALLPAPER_EVENT, Bt as PhoneIncoming, D as compressGroupPhotoFile, Dt as Video, E as GROUP_PHOTO_CHANGED_EVENT, Et as X, Ft as Pin, G as saveCustomWallpaper, H as getCustomWallpaperMeta, I as hasDownloadedMediaOnDevice, It as Phone, Jt as FileText, Kt as Image$1, L as markMediaDownloadedOnDevice, Lt as PhoneOutgoing, Mt as ShieldCheck, N as OUTBOUND_TRANSLATE_STORAGE_KEY, Nt as Search, O as getGroupPhoto, Ot as Users, Pt as Plus, Qt as Copy, R as sessionMediaCache, Rt as PhoneOff, S as useBackHandler, St as getLocaleForLanguage, T as authService, U as getCustomWallpaperUrl, Ut as MapPin, V as clearAllPeerCustomWallpapers, Vt as Mic, W as getCustomWallpaperUrlSync, Wt as Lock, Xt as EyeOff, Yt as Eye, _ as stopLocalSpeechPlayback, _t as getVisibleAvatar, an as createLucideIcon, b as Avatar, bt as SUPPORTED_LANGUAGES, c as getAdaptiveVoiceBitrate, d as dbService, en as Check, f as estimateSpeechDurationSec, g as startLiveSpeechCapture, gt as canViewLastSeen, h as speakTranslatedVoiceLocally, i as acquireCleanVoiceRecordingStream, in as ArrowLeft, j as isStandaloneNative, jt as Trash2, kt as UserPlus, m as rememberVoiceTranscript, nn as Bell, on as require_react, p as getRememberedVoiceTranscript, rn as BellOff, tn as Camera, u as BLOCKED_USERS_CHANGED_EVENT, v as supportsNativeAudioSourceTranscription, vt as isTargetOnlineVisible, w as require_jsx_runtime, x as setNativeSecureScreen, xt as TRANSLATIONS, z as shouldAutoDownloadMedia, zt as PhoneMissed } from "./index-OPIHlUxC.js";
-import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-CmZyPAsX.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-Ctz082JQ.js";
-import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-DJCgopY5.js";
-import { t as ShieldAlert } from "./shield-alert-mIsce0i1.js";
-import { t as Sparkles } from "./sparkles-CTlE6ERK.js";
-import { t as Volume2 } from "./volume-2-C11LItps.js";
+import { $t as Copy, At as UserPlus, B as shouldAutoDownloadMedia, Bt as PhoneMissed, C as useBackHandler, Ct as getLocaleForLanguage, D as GROUP_PHOTO_CHANGED_EVENT, Dt as X, E as authService, Ft as Plus, G as getCustomWallpaperUrlSync, Gt as Lock, H as clearAllPeerCustomWallpapers, Ht as Mic, It as Pin, K as saveCustomWallpaper, L as hasDownloadedMediaOnDevice, Lt as Phone, M as isStandaloneNative, Mt as Trash2, Nt as ShieldCheck, O as compressGroupPhotoFile, Ot as Video, P as OUTBOUND_TRANSLATE_STORAGE_KEY, Pt as Search, R as markMediaDownloadedOnDevice, Rt as PhoneOutgoing, S as setNativeSecureScreen, St as TRANSLATIONS, T as require_jsx_runtime, U as getCustomWallpaperMeta, V as CUSTOM_WALLPAPER_EVENT, Vt as PhoneIncoming, W as getCustomWallpaperUrl, Wt as MapPin, Xt as Eye, Yt as FileText, Zt as EyeOff, _ as startLiveSpeechCapture, _t as canViewLastSeen, an as ArrowLeft, c as getAdaptiveVoiceBitrate, d as dbService, en as ChevronDown, f as isRecipientBlockedError, g as speakTranslatedVoiceLocally, h as rememberVoiceTranscript, i as acquireCleanVoiceRecordingStream, in as BellOff, k as getGroupPhoto, kt as Users, m as getRememberedVoiceTranscript, nn as Camera, on as createLucideIcon, p as estimateSpeechDurationSec, qt as Image$1, rn as Bell, sn as require_react, tn as Check, u as BLOCKED_USERS_CHANGED_EVENT, v as stopLocalSpeechPlayback, vt as getVisibleAvatar, x as Avatar, xt as SUPPORTED_LANGUAGES, y as supportsNativeAudioSourceTranscription, yt as isTargetOnlineVisible, z as sessionMediaCache, zt as PhoneOff } from "./index-BFOJ1L2r.js";
+import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-Bovz3wKc.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-CEasC-O8.js";
+import { a as dataUrlToFile, i as compressVideo, s as Send, t as compressImage } from "./mediaCompress-CAJKfs4R.js";
+import { t as ShieldAlert } from "./shield-alert-BKpJy9Qk.js";
+import { t as Sparkles } from "./sparkles-CVs4zaEQ.js";
+import { t as Volume2 } from "./volume-2-D-5805ku.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -786,6 +786,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	const [lightboxReactionExpanded, setLightboxReactionExpanded] = (0, import_react.useState)(false);
 	const lightboxTouchStartRef = (0, import_react.useRef)(null);
 	const sendTextLockRef = (0, import_react.useRef)(false);
+	const actionSendLockRef = (0, import_react.useRef)(false);
+	const forwardLockRef = (0, import_react.useRef)(false);
 	const [replyTo, setReplyTo] = (0, import_react.useState)(null);
 	const [contextMenuMsg, setContextMenuMsg] = (0, import_react.useState)(null);
 	const [contextMenuMode, setContextMenuMode] = (0, import_react.useState)("tap");
@@ -860,7 +862,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		const deduped = [];
 		for (const m of base) {
 			if (!m || !m.id || seenIds.has(m.id)) continue;
-			if (m.pendingSync && nonPending.some((s) => s.senderId === m.senderId && s.type === m.type && (s.text || "").trim() === (m.text || "").trim() && (s.fileName || "") === (m.fileName || "") && (s.durationSec || 0) === (m.durationSec || 0) && Math.abs((s.createdAt || 0) - (m.createdAt || 0)) <= 45e3)) continue;
+			if (m.pendingSync && nonPending.some((s) => s.id === m.id || s.senderId === m.senderId && s.type === m.type && (s.text || "").trim() === (m.text || "").trim() && (s.fileName || "") === (m.fileName || "") && (s.durationSec || 0) === (m.durationSec || 0) && Math.abs((s.createdAt || 0) - (m.createdAt || 0)) <= 45e3)) continue;
 			seenIds.add(m.id);
 			deduped.push(m);
 		}
@@ -2092,19 +2094,26 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		}
 	};
 	const handleForwardToPeer = async (targetPeerId) => {
-		if (!forwardMsg || forwardingToId) return;
+		if (!forwardMsg || forwardingToId || forwardLockRef.current) return;
+		forwardLockRef.current = true;
 		setForwardingToId(targetPeerId);
 		setComposerError("");
+		const clientMsgId = dbService.makeClientMessageId();
+		const createdAt = Date.now();
 		try {
 			const targetIsPrivate = privacyIds.includes(targetPeerId) || void 0;
 			let saved;
 			if (forwardMsg.type === "text") saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text, {
 				forwarded: true,
-				isPrivate: targetIsPrivate
+				isPrivate: targetIsPrivate,
+				clientMsgId,
+				createdAt
 			});
 			else if (forwardMsg.type === "voice" && forwardMsg.audioBase64) saved = await dbService.sendVoiceMessage(token, targetPeerId, forwardMsg.audioBase64, forwardMsg.audioMimeType || "audio/webm", forwardMsg.durationSec || 1, forwardMsg.text, {
 				forwarded: true,
-				isPrivate: targetIsPrivate
+				isPrivate: targetIsPrivate,
+				clientMsgId,
+				createdAt
 			});
 			else if (forwardMsg.type === "image" || forwardMsg.type === "video") {
 				const dataUrl = await ensureMediaDataUrl(forwardMsg);
@@ -2118,7 +2127,9 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					fileSize: forwardMsg.fileSize || Math.floor(b64.length * 3 / 4),
 					text: forwardMsg.text,
 					forwarded: true,
-					isPrivate: targetIsPrivate
+					isPrivate: targetIsPrivate,
+					clientMsgId,
+					createdAt
 				});
 				setDownloadedMedia((prev) => ({
 					...prev,
@@ -2132,19 +2143,27 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				fileSize: forwardMsg.fileSize || 0,
 				text: forwardMsg.text,
 				forwarded: true,
-				isPrivate: targetIsPrivate
+				isPrivate: targetIsPrivate,
+				clientMsgId,
+				createdAt
 			});
 			else if (forwardMsg.type === "location" && forwardMsg.location) saved = await dbService.sendLocationMessage(token, targetPeerId, forwardMsg.location, {
 				forwarded: true,
-				isPrivate: targetIsPrivate
+				isPrivate: targetIsPrivate,
+				clientMsgId,
+				createdAt
 			});
 			else if (forwardMsg.type === "contact" && forwardMsg.sharedContact) saved = await dbService.sendContactMessage(token, targetPeerId, forwardMsg.sharedContact, {
 				forwarded: true,
-				isPrivate: targetIsPrivate
+				isPrivate: targetIsPrivate,
+				clientMsgId,
+				createdAt
 			});
 			else saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text || t.chatRoom.messageLabel, {
 				forwarded: true,
-				isPrivate: targetIsPrivate
+				isPrivate: targetIsPrivate,
+				clientMsgId,
+				createdAt
 			});
 			onMessageSent(saved);
 			setForwardMsg(null);
@@ -2154,6 +2173,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		} catch (err) {
 			setComposerError(err instanceof Error ? err.message : t.errors.generic);
 		} finally {
+			forwardLockRef.current = false;
 			setForwardingToId(null);
 		}
 	};
@@ -2256,9 +2276,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	};
 	const dispatchTextMessage = async (textToSend, keepKeyboardOpen = false) => {
 		const activeReply = replyTo || void 0;
-		const tempId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+		const clientMsgId = dbService.makeClientMessageId();
+		const createdAt = Date.now();
 		const optimistic = {
-			id: tempId,
+			id: clientMsgId,
 			conversationId: peer.id,
 			senderId: currentUser.id,
 			receiverId: peer.id,
@@ -2269,7 +2290,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			replyTo: activeReply,
 			isPrivate: isPrivacyChat || void 0,
 			status: "sent",
-			createdAt: Date.now(),
+			createdAt,
 			pendingSync: true
 		};
 		setComposerDraft("");
@@ -2283,9 +2304,16 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		try {
 			onMessageSent(await dbService.sendTextMessage(token, peer.id, textToSend, {
 				replyTo: activeReply,
-				isPrivate: isPrivacyChat || void 0
-			}), tempId);
-		} catch {} finally {
+				isPrivate: isPrivacyChat || void 0,
+				clientMsgId,
+				createdAt
+			}), clientMsgId);
+		} catch (err) {
+			if (isRecipientBlockedError(err)) {
+				onDeleteMessage(peer.id, clientMsgId);
+				setComposerError(err instanceof Error ? err.message : t.errors.generic);
+			}
+		} finally {
 			setSending(false);
 		}
 	};
@@ -2299,14 +2327,15 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		try {
 			await dispatchTextMessage(trimmed, wasFocused);
 		} finally {
-			queueMicrotask(() => {
+			setTimeout(() => {
 				sendTextLockRef.current = false;
-			});
+			}, 320);
 		}
 	};
 	const handleTranslateAndSendText = async (targetLang) => {
 		const trimmed = getLiveComposerText().trim();
-		if (!trimmed || translatingSend) return;
+		if (!trimmed || translatingSend || sendTextLockRef.current) return;
+		sendTextLockRef.current = true;
 		const wasFocused = document.activeElement === textareaRef.current || composerFocused;
 		setTranslatingSend(true);
 		setComposerError("");
@@ -2317,13 +2346,19 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			setComposerError(err instanceof Error ? err.message : t.chatRoom.translationError);
 		} finally {
 			setTranslatingSend(false);
+			setTimeout(() => {
+				sendTextLockRef.current = false;
+			}, 320);
 		}
 	};
 	const dispatchVoiceMessage = async (audioBase64, audioMimeType, durationSec, captionText = "") => {
+		if (actionSendLockRef.current) return;
+		actionSendLockRef.current = true;
 		const activeReply = replyTo || void 0;
-		const tempId = `pending_v_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+		const clientMsgId = dbService.makeClientMessageId();
+		const createdAt = Date.now();
 		onQueueMessage({
-			id: tempId,
+			id: clientMsgId,
 			conversationId: peer.id,
 			senderId: currentUser.id,
 			receiverId: peer.id,
@@ -2337,7 +2372,7 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			replyTo: activeReply,
 			isPrivate: isPrivacyChat || void 0,
 			status: "sent",
-			createdAt: Date.now(),
+			createdAt,
 			pendingSync: true
 		});
 		setPendingVoice(null);
@@ -2347,12 +2382,20 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		try {
 			const saved = await dbService.sendVoiceMessage(token, peer.id, audioBase64, audioMimeType, durationSec, captionText, {
 				replyTo: activeReply,
-				isPrivate: isPrivacyChat || void 0
+				isPrivate: isPrivacyChat || void 0,
+				clientMsgId,
+				createdAt
 			});
 			if (captionText.trim()) rememberVoiceTranscript(saved.id, captionText);
-			onMessageSent(saved, tempId);
-		} catch {} finally {
+			onMessageSent(saved, clientMsgId);
+		} catch (err) {
+			if (isRecipientBlockedError(err)) {
+				onDeleteMessage(peer.id, clientMsgId);
+				setComposerError(err instanceof Error ? err.message : t.errors.generic);
+			}
+		} finally {
 			setSending(false);
+			actionSendLockRef.current = false;
 		}
 	};
 	const handleTranslateAndSendVoice = async (targetLang) => {
@@ -2533,9 +2576,10 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 	};
 	const handleSendPendingBatch = async () => {
 		const curr = pendingBatchRef.current;
-		if (!curr || sending) return;
+		if (!curr || sending || actionSendLockRef.current) return;
 		const quality = curr.selectedQuality;
 		if (curr.items.some((it) => it.compressing && !it.variants[quality])) return;
+		actionSendLockRef.current = true;
 		const activeReply = replyTo || void 0;
 		const caption = curr.caption.trim();
 		const isViewOnce = curr.viewOnce;
@@ -2557,7 +2601,9 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					fileSize: variant.sizeBytes,
 					text: !isViewOnce && i === 0 ? caption : "",
 					replyTo: i === 0 ? activeReply : void 0,
-					isPrivate: isPrivacyChat || void 0
+					isPrivate: isPrivacyChat || void 0,
+					clientMsgId: dbService.makeClientMessageId(),
+					createdAt: Date.now() + i
 				});
 				if (!isViewOnce) {
 					sessionMediaCache.set(saved.id, variant.dataUrl);
@@ -2575,10 +2621,11 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			setComposerError(err instanceof Error ? err.message : t.errors.generic);
 		} finally {
 			setSending(false);
+			actionSendLockRef.current = false;
 		}
 	};
 	const sendPickedFiles = async (files, forcedType) => {
-		if (!files || files.length === 0) return;
+		if (!files || files.length === 0 || actionSendLockRef.current) return;
 		setComposerError("");
 		const mediaFiles = files.filter((f) => {
 			const mime = f.type || "";
@@ -2594,19 +2641,27 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 			setComposerError(t.chatRoom.fileSizeLimitError);
 			return;
 		}
+		actionSendLockRef.current = true;
 		const reader = new FileReader();
 		reader.onload = async () => {
 			const dataUrl = typeof reader.result === "string" ? reader.result : "";
 			const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
-			if (!base64) return;
+			if (!base64) {
+				actionSendLockRef.current = false;
+				return;
+			}
 			const activeReply = replyTo || void 0;
+			const clientMsgId = dbService.makeClientMessageId();
+			const createdAt = Date.now();
 			setTrayMode("none");
 			setSending(true);
 			try {
 				if (forcedType === "voice" || mime.startsWith("audio/")) {
 					const saved = await dbService.sendVoiceMessage(token, peer.id, base64, mime, Math.max(1, Math.round(file.size / 4e3)), file.name, {
 						replyTo: activeReply,
-						isPrivate: isPrivacyChat || void 0
+						isPrivate: isPrivacyChat || void 0,
+						clientMsgId,
+						createdAt
 					});
 					setReplyTo(null);
 					onMessageSent(saved);
@@ -2619,7 +2674,9 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 						fileSize: file.size,
 						text: file.name,
 						replyTo: activeReply,
-						isPrivate: isPrivacyChat || void 0
+						isPrivate: isPrivacyChat || void 0,
+						clientMsgId,
+						createdAt
 					});
 					setReplyTo(null);
 					onMessageSent(saved);
@@ -2628,7 +2685,11 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				setComposerError(err instanceof Error ? err.message : t.errors.generic);
 			} finally {
 				setSending(false);
+				actionSendLockRef.current = false;
 			}
+		};
+		reader.onerror = () => {
+			actionSendLockRef.current = false;
 		};
 		reader.readAsDataURL(file);
 	};
@@ -2649,8 +2710,12 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		}, "image/jpeg", .92);
 	};
 	const handleShareLocation = () => {
+		if (actionSendLockRef.current) return;
+		actionSendLockRef.current = true;
 		setComposerError("");
 		setTrayMode("none");
+		const clientMsgId = dbService.makeClientMessageId();
+		const createdAt = Date.now();
 		const sendLoc = async (lat, lng, label) => {
 			setSending(true);
 			try {
@@ -2658,11 +2723,16 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 					lat,
 					lng,
 					label
-				}, { isPrivate: isPrivacyChat || void 0 }));
+				}, {
+					isPrivate: isPrivacyChat || void 0,
+					clientMsgId,
+					createdAt
+				}));
 			} catch (err) {
 				setComposerError(err instanceof Error ? err.message : t.errors.generic);
 			} finally {
 				setSending(false);
+				actionSendLockRef.current = false;
 			}
 		};
 		if (typeof navigator !== "undefined" && navigator.geolocation) navigator.geolocation.getCurrentPosition((pos) => {
@@ -2673,6 +2743,8 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 		else sendLoc(23.8103, 90.4125, t.chatRoom.sharedLocationLabel);
 	};
 	const handleShareContact = async (cUser) => {
+		if (actionSendLockRef.current) return;
+		actionSendLockRef.current = true;
 		setContactPickerOpen(false);
 		setTrayMode("none");
 		setSending(true);
@@ -2681,11 +2753,16 @@ function ChatRoom({ token, currentUser, peer, isGroup, messages, contacts, langu
 				id: cUser.id,
 				name: cUser.name,
 				phone: cUser.phone
-			}, { isPrivate: isPrivacyChat || void 0 }));
+			}, {
+				isPrivate: isPrivacyChat || void 0,
+				clientMsgId: dbService.makeClientMessageId(),
+				createdAt: Date.now()
+			}));
 		} catch (err) {
 			setComposerError(err instanceof Error ? err.message : t.errors.generic);
 		} finally {
 			setSending(false);
+			actionSendLockRef.current = false;
 		}
 	};
 	const handleAskSurAi = async (e) => {

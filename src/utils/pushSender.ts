@@ -1,6 +1,66 @@
 import { firebaseAuth, isBrowserOffline } from "../services/firebaseClient";
 import { apiUrl, isStandaloneNative } from "./apiUrl";
 
+let warnedMissingPushServer = false;
+
+interface PushSendResult {
+  ok?: boolean;
+  configured?: boolean;
+  blocked?: boolean;
+  reason?: string;
+  fcmErrorCode?: string;
+  error?: string;
+}
+
+export async function checkRecipientAllowsDelivery(
+  targetUserId: string
+): Promise<{ allowed: boolean; reason?: string }> {
+  const cleanTarget = (targetUserId || "").trim();
+  if (!cleanTarget || cleanTarget.startsWith("grp_")) {
+    return { allowed: true };
+  }
+  if (isBrowserOffline() || isStandaloneNative()) {
+    return { allowed: true };
+  }
+  const user = firebaseAuth.currentUser;
+  if (!user || user.uid === cleanTarget) {
+    return { allowed: true };
+  }
+
+  try {
+    const idToken = await user.getIdToken();
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+    try {
+      const resp = await fetch(apiUrl("/api/push/send"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          mode: "check_block",
+          targetUserId: cleanTarget,
+        }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!resp.ok) {
+        return { allowed: true };
+      }
+      const data = (await resp.json()) as PushSendResult;
+      if (data?.ok === true && data?.blocked === true) {
+        return { allowed: false, reason: "blocked" };
+      }
+      return { allowed: true };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    return { allowed: true };
+  }
+}
+
 export function sendHighPriorityPushBestEffort(payload: {
   type: "message" | "call";
   targetUserId: string;
@@ -8,25 +68,65 @@ export function sendHighPriorityPushBestEffort(payload: {
 }): void {
   if (!payload.targetUserId || payload.targetUserId.startsWith("grp_")) return;
   if (isBrowserOffline()) return;
-  // On standalone Capacitor APK builds without VITE_API_BASE_URL, skip relative /api call silently
-  if (isStandaloneNative()) return;
+  if (isStandaloneNative()) {
+    if (!warnedMissingPushServer) {
+      warnedMissingPushServer = true;
+      console.warn(
+        "[SUR Push] Push skipped: VITE_API_BASE_URL (SUR_SERVER_URL) is not configured in this build."
+      );
+    }
+    return;
+  }
 
   const user = firebaseAuth.currentUser;
   if (!user || user.uid === payload.targetUserId) return;
 
-  void user
-    .getIdToken()
-    .then((idToken) =>
-      fetch(apiUrl("/api/push/send"), {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify(payload),
-      })
-    )
-    .catch(() => {
-      // Best-effort push; real-time Firestore delivery and native watcher remain active
+  const postPushOnce = async (): Promise<{ retryable: boolean }> => {
+    const idToken = await user.getIdToken();
+    const resp = await fetch(apiUrl("/api/push/send"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!resp.ok) {
+      console.warn(`[SUR Push] Server returned HTTP ${resp.status} for ${payload.type} push.`);
+      return { retryable: resp.status >= 500 };
+    }
+
+    const resData = (await resp.json().catch(() => null)) as PushSendResult | null;
+    if (resData && resData.ok === false) {
+      if (resData.configured === false) {
+        console.warn("[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid.");
+      } else if (resData.reason && resData.reason !== "blocked" && resData.reason !== "self") {
+        console.warn(
+          `[SUR Push] Delivery skipped (${resData.reason}${resData.fcmErrorCode ? `: ${resData.fcmErrorCode}` : ""}).`
+        );
+      }
+      return { retryable: false };
+    }
+
+    return { retryable: false };
+  };
+
+  void postPushOnce()
+    .then((outcome) => {
+      if (outcome.retryable) {
+        setTimeout(() => {
+          void postPushOnce().catch(() => {});
+        }, 1200);
+      }
+    })
+    .catch((err) => {
+      console.warn(
+        "[SUR Push] Initial push request failed, retrying:",
+        err instanceof Error ? err.message : String(err)
+      );
+      setTimeout(() => {
+        void postPushOnce().catch(() => {});
+      }, 1500);
     });
 }

@@ -72,6 +72,7 @@ import { authService } from "../services/authService";
 import {
   BLOCKED_USERS_CHANGED_EVENT,
   dbService,
+  isRecipientBlockedError,
   type BlockedUsersEventDetail,
 } from "../services/dbService";
 import { setNativeSecureScreen, useBackHandler } from "../utils/backNavigation";
@@ -507,6 +508,8 @@ export function ChatRoom({
   const [lightboxReactionExpanded, setLightboxReactionExpanded] = useState(false);
   const lightboxTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const sendTextLockRef = useRef(false);
+  const actionSendLockRef = useRef(false);
+  const forwardLockRef = useRef(false);
 
   const [replyTo, setReplyTo] = useState<ReplyPreview | null>(null);
   const [contextMenuMsg, setContextMenuMsg] = useState<Message | null>(null);
@@ -623,12 +626,13 @@ export function ChatRoom({
         m.pendingSync &&
         nonPending.some(
           (s) =>
-            s.senderId === m.senderId &&
-            s.type === m.type &&
-            (s.text || "").trim() === (m.text || "").trim() &&
-            (s.fileName || "") === (m.fileName || "") &&
-            (s.durationSec || 0) === (m.durationSec || 0) &&
-            Math.abs((s.createdAt || 0) - (m.createdAt || 0)) <= 45_000
+            s.id === m.id ||
+            (s.senderId === m.senderId &&
+              s.type === m.type &&
+              (s.text || "").trim() === (m.text || "").trim() &&
+              (s.fileName || "") === (m.fileName || "") &&
+              (s.durationSec || 0) === (m.durationSec || 0) &&
+              Math.abs((s.createdAt || 0) - (m.createdAt || 0)) <= 45_000)
         )
       ) {
         continue;
@@ -2226,9 +2230,12 @@ export function ChatRoom({
   };
 
   const handleForwardToPeer = async (targetPeerId: string) => {
-    if (!forwardMsg || forwardingToId) return;
+    if (!forwardMsg || forwardingToId || forwardLockRef.current) return;
+    forwardLockRef.current = true;
     setForwardingToId(targetPeerId);
     setComposerError("");
+    const clientMsgId = dbService.makeClientMessageId();
+    const createdAt = Date.now();
     try {
       const targetIsPrivate = privacyIds.includes(targetPeerId) || undefined;
       let saved: Message;
@@ -2236,6 +2243,8 @@ export function ChatRoom({
         saved = await dbService.sendTextMessage(token, targetPeerId, forwardMsg.text, {
           forwarded: true,
           isPrivate: targetIsPrivate,
+          clientMsgId,
+          createdAt,
         });
       } else if (forwardMsg.type === "voice" && forwardMsg.audioBase64) {
         saved = await dbService.sendVoiceMessage(
@@ -2245,7 +2254,7 @@ export function ChatRoom({
           forwardMsg.audioMimeType || "audio/webm",
           forwardMsg.durationSec || 1,
           forwardMsg.text,
-          { forwarded: true, isPrivate: targetIsPrivate }
+          { forwarded: true, isPrivate: targetIsPrivate, clientMsgId, createdAt }
         );
       } else if (forwardMsg.type === "image" || forwardMsg.type === "video") {
         const dataUrl = await ensureMediaDataUrl(forwardMsg);
@@ -2262,6 +2271,8 @@ export function ChatRoom({
           text: forwardMsg.text,
           forwarded: true,
           isPrivate: targetIsPrivate,
+          clientMsgId,
+          createdAt,
         });
         setDownloadedMedia((prev) => ({ ...prev, [saved.id]: dataUrl }));
       } else if (forwardMsg.type === "file" && forwardMsg.mediaBase64) {
@@ -2274,23 +2285,29 @@ export function ChatRoom({
           text: forwardMsg.text,
           forwarded: true,
           isPrivate: targetIsPrivate,
+          clientMsgId,
+          createdAt,
         });
       } else if (forwardMsg.type === "location" && forwardMsg.location) {
         saved = await dbService.sendLocationMessage(token, targetPeerId, forwardMsg.location, {
           forwarded: true,
           isPrivate: targetIsPrivate,
+          clientMsgId,
+          createdAt,
         });
       } else if (forwardMsg.type === "contact" && forwardMsg.sharedContact) {
         saved = await dbService.sendContactMessage(token, targetPeerId, forwardMsg.sharedContact, {
           forwarded: true,
           isPrivate: targetIsPrivate,
+          clientMsgId,
+          createdAt,
         });
       } else {
         saved = await dbService.sendTextMessage(
           token,
           targetPeerId,
           forwardMsg.text || t.chatRoom.messageLabel,
-          { forwarded: true, isPrivate: targetIsPrivate }
+          { forwarded: true, isPrivate: targetIsPrivate, clientMsgId, createdAt }
         );
       }
       onMessageSent(saved);
@@ -2301,6 +2318,7 @@ export function ChatRoom({
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.errors.generic);
     } finally {
+      forwardLockRef.current = false;
       setForwardingToId(null);
     }
   };
@@ -2432,9 +2450,10 @@ export function ChatRoom({
 
   const dispatchTextMessage = async (textToSend: string, keepKeyboardOpen = false) => {
     const activeReply = replyTo || undefined;
-    const tempId = `pending_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const clientMsgId = dbService.makeClientMessageId();
+    const createdAt = Date.now();
     const optimistic: Message = {
-      id: tempId,
+      id: clientMsgId,
       conversationId: peer.id,
       senderId: currentUser.id,
       receiverId: peer.id,
@@ -2445,7 +2464,7 @@ export function ChatRoom({
       replyTo: activeReply,
       isPrivate: isPrivacyChat || undefined,
       status: "sent",
-      createdAt: Date.now(),
+      createdAt,
       pendingSync: true,
     };
 
@@ -2466,10 +2485,16 @@ export function ChatRoom({
       const saved = await dbService.sendTextMessage(token, peer.id, textToSend, {
         replyTo: activeReply,
         isPrivate: isPrivacyChat || undefined,
+        clientMsgId,
+        createdAt,
       });
-      onMessageSent(saved, tempId);
-    } catch {
-      // Kept in pendingSync queue for automatic retry
+      onMessageSent(saved, clientMsgId);
+    } catch (err) {
+      if (isRecipientBlockedError(err)) {
+        onDeleteMessage(peer.id, clientMsgId);
+        setComposerError(err instanceof Error ? err.message : t.errors.generic);
+      }
+      // Transient errors kept in pendingSync queue with the SAME clientMsgId for idempotent retry
     } finally {
       setSending(false);
     }
@@ -2485,15 +2510,16 @@ export function ChatRoom({
     try {
       await dispatchTextMessage(trimmed, wasFocused);
     } finally {
-      queueMicrotask(() => {
+      setTimeout(() => {
         sendTextLockRef.current = false;
-      });
+      }, 320);
     }
   };
 
   const handleTranslateAndSendText = async (targetLang: LanguageCode) => {
     const trimmed = getLiveComposerText().trim();
-    if (!trimmed || translatingSend) return;
+    if (!trimmed || translatingSend || sendTextLockRef.current) return;
+    sendTextLockRef.current = true;
     const wasFocused = document.activeElement === textareaRef.current || composerFocused;
     setTranslatingSend(true);
     setComposerError("");
@@ -2505,6 +2531,9 @@ export function ChatRoom({
       setComposerError(err instanceof Error ? err.message : t.chatRoom.translationError);
     } finally {
       setTranslatingSend(false);
+      setTimeout(() => {
+        sendTextLockRef.current = false;
+      }, 320);
     }
   };
 
@@ -2514,10 +2543,13 @@ export function ChatRoom({
     durationSec: number,
     captionText = ""
   ) => {
+    if (actionSendLockRef.current) return;
+    actionSendLockRef.current = true;
     const activeReply = replyTo || undefined;
-    const tempId = `pending_v_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const clientMsgId = dbService.makeClientMessageId();
+    const createdAt = Date.now();
     onQueueMessage({
-      id: tempId,
+      id: clientMsgId,
       conversationId: peer.id,
       senderId: currentUser.id,
       receiverId: peer.id,
@@ -2531,7 +2563,7 @@ export function ChatRoom({
       replyTo: activeReply,
       isPrivate: isPrivacyChat || undefined,
       status: "sent",
-      createdAt: Date.now(),
+      createdAt,
       pendingSync: true,
     });
 
@@ -2547,16 +2579,26 @@ export function ChatRoom({
         audioMimeType,
         durationSec,
         captionText,
-        { replyTo: activeReply, isPrivate: isPrivacyChat || undefined }
+        {
+          replyTo: activeReply,
+          isPrivate: isPrivacyChat || undefined,
+          clientMsgId,
+          createdAt,
+        }
       );
       if (captionText.trim()) {
         rememberVoiceTranscript(saved.id, captionText);
       }
-      onMessageSent(saved, tempId);
-    } catch {
-      // Kept in pendingSync queue
+      onMessageSent(saved, clientMsgId);
+    } catch (err) {
+      if (isRecipientBlockedError(err)) {
+        onDeleteMessage(peer.id, clientMsgId);
+        setComposerError(err instanceof Error ? err.message : t.errors.generic);
+      }
+      // Transient errors kept in pendingSync queue with the SAME clientMsgId
     } finally {
       setSending(false);
+      actionSendLockRef.current = false;
     }
   };
 
@@ -2810,11 +2852,12 @@ export function ChatRoom({
 
   const handleSendPendingBatch = async () => {
     const curr = pendingBatchRef.current;
-    if (!curr || sending) return;
+    if (!curr || sending || actionSendLockRef.current) return;
     const quality = curr.selectedQuality;
     const isAnyCompressing = curr.items.some((it) => it.compressing && !it.variants[quality]);
     if (isAnyCompressing) return;
 
+    actionSendLockRef.current = true;
     const activeReply = replyTo || undefined;
     const caption = curr.caption.trim();
     const isViewOnce = curr.viewOnce;
@@ -2848,6 +2891,8 @@ export function ChatRoom({
           text: !isViewOnce && i === 0 ? caption : "",
           replyTo: i === 0 ? activeReply : undefined,
           isPrivate: isPrivacyChat || undefined,
+          clientMsgId: dbService.makeClientMessageId(),
+          createdAt: Date.now() + i,
         });
 
         if (!isViewOnce) {
@@ -2864,6 +2909,7 @@ export function ChatRoom({
       setComposerError(err instanceof Error ? err.message : t.errors.generic);
     } finally {
       setSending(false);
+      actionSendLockRef.current = false;
     }
   };
 
@@ -2871,7 +2917,7 @@ export function ChatRoom({
     files: File[],
     forcedType?: "image" | "video" | "file" | "voice"
   ) => {
-    if (!files || files.length === 0) return;
+    if (!files || files.length === 0 || actionSendLockRef.current) return;
     setComposerError("");
 
     const mediaFiles = files.filter((f) => {
@@ -2898,12 +2944,18 @@ export function ChatRoom({
       setComposerError(t.chatRoom.fileSizeLimitError);
       return;
     }
+    actionSendLockRef.current = true;
     const reader = new FileReader();
     reader.onload = async () => {
       const dataUrl = typeof reader.result === "string" ? reader.result : "";
       const base64 = dataUrl.includes(",") ? dataUrl.split(",")[1] : dataUrl;
-      if (!base64) return;
+      if (!base64) {
+        actionSendLockRef.current = false;
+        return;
+      }
       const activeReply = replyTo || undefined;
+      const clientMsgId = dbService.makeClientMessageId();
+      const createdAt = Date.now();
 
       setTrayMode("none");
       setSending(true);
@@ -2916,7 +2968,12 @@ export function ChatRoom({
             mime,
             Math.max(1, Math.round(file.size / 4000)),
             file.name,
-            { replyTo: activeReply, isPrivate: isPrivacyChat || undefined }
+            {
+              replyTo: activeReply,
+              isPrivate: isPrivacyChat || undefined,
+              clientMsgId,
+              createdAt,
+            }
           );
           setReplyTo(null);
           onMessageSent(saved);
@@ -2930,6 +2987,8 @@ export function ChatRoom({
             text: file.name,
             replyTo: activeReply,
             isPrivate: isPrivacyChat || undefined,
+            clientMsgId,
+            createdAt,
           });
           setReplyTo(null);
           onMessageSent(saved);
@@ -2938,7 +2997,11 @@ export function ChatRoom({
         setComposerError(err instanceof Error ? err.message : t.errors.generic);
       } finally {
         setSending(false);
+        actionSendLockRef.current = false;
       }
+    };
+    reader.onerror = () => {
+      actionSendLockRef.current = false;
     };
     reader.readAsDataURL(file);
   };
@@ -2967,8 +3030,12 @@ export function ChatRoom({
   };
 
   const handleShareLocation = () => {
+    if (actionSendLockRef.current) return;
+    actionSendLockRef.current = true;
     setComposerError("");
     setTrayMode("none");
+    const clientMsgId = dbService.makeClientMessageId();
+    const createdAt = Date.now();
     const sendLoc = async (lat: number, lng: number, label: string) => {
       setSending(true);
       try {
@@ -2980,36 +3047,43 @@ export function ChatRoom({
             lng,
             label,
           },
-          { isPrivate: isPrivacyChat || undefined }
+          {
+            isPrivate: isPrivacyChat || undefined,
+            clientMsgId,
+            createdAt,
+          }
         );
         onMessageSent(saved);
       } catch (err: unknown) {
         setComposerError(err instanceof Error ? err.message : t.errors.generic);
       } finally {
         setSending(false);
+        actionSendLockRef.current = false;
       }
     };
 
     if (typeof navigator !== "undefined" && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
-          sendLoc(
+          void sendLoc(
             pos.coords.latitude,
             pos.coords.longitude,
             t.chatRoom.sharedLocationLabel
           );
         },
         () => {
-          sendLoc(23.8103, 90.4125, t.chatRoom.sharedLocationLabel);
+          void sendLoc(23.8103, 90.4125, t.chatRoom.sharedLocationLabel);
         },
         { timeout: 5000 }
       );
     } else {
-      sendLoc(23.8103, 90.4125, t.chatRoom.sharedLocationLabel);
+      void sendLoc(23.8103, 90.4125, t.chatRoom.sharedLocationLabel);
     }
   };
 
   const handleShareContact = async (cUser: User) => {
+    if (actionSendLockRef.current) return;
+    actionSendLockRef.current = true;
     setContactPickerOpen(false);
     setTrayMode("none");
     setSending(true);
@@ -3022,13 +3096,18 @@ export function ChatRoom({
           name: cUser.name,
           phone: cUser.phone,
         },
-        { isPrivate: isPrivacyChat || undefined }
+        {
+          isPrivate: isPrivacyChat || undefined,
+          clientMsgId: dbService.makeClientMessageId(),
+          createdAt: Date.now(),
+        }
       );
       onMessageSent(saved);
     } catch (err: unknown) {
       setComposerError(err instanceof Error ? err.message : t.errors.generic);
     } finally {
       setSending(false);
+      actionSendLockRef.current = false;
     }
   };
 

@@ -24,6 +24,10 @@ public class SurCallWatchService extends Service {
     static void startForActiveCall(Context ctx) {
         if (ctx == null || !SurBackPlugin.isCallActive()) return;
         Context appCtx = ctx.getApplicationContext();
+        if (SurCallPrefs.getUid(appCtx).isEmpty()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !SurBackPlugin.isAppCurrentlyForeground()) {
+            return;
+        }
         try {
             Intent intent = new Intent(appCtx, SurCallWatchService.class);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -75,12 +79,14 @@ public class SurCallWatchService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!SurBackPlugin.isCallActive() || SurCallPrefs.getUid(this).isEmpty()) {
+        // Always call startForeground() immediately to honor the Android 8-16 startForegroundService()
+        // contract before deciding whether to stop, preventing ForegroundServiceDidNotStartInTimeException.
+        boolean promoted = promoteForeground();
+        if (!promoted || !SurBackPlugin.isCallActive() || SurCallPrefs.getUid(this).isEmpty()) {
             stopForegroundCompat();
             stopSelf();
             return START_NOT_STICKY;
         }
-        promoteForeground();
         return START_NOT_STICKY;
     }
 
@@ -103,8 +109,9 @@ public class SurCallWatchService extends Service {
         super.onDestroy();
     }
 
-    private void promoteForeground() {
+    private boolean promoteForeground() {
         try {
+            SurCallNotificationHelper.ensureCallNotificationChannels(this);
             Intent openApp = new Intent(this, MainActivity.class);
             openApp.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
             int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
@@ -141,7 +148,9 @@ public class SurCallWatchService extends Service {
             } else {
                 startForeground(FOREGROUND_ID, notif);
             }
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 

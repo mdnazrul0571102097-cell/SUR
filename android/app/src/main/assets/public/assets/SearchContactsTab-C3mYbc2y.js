@@ -1,4 +1,4 @@
-import { Et as X, It as Phone, Nt as Search, Ot as Users, _t as getVisibleAvatar, b as Avatar, d as dbService, kt as UserPlus, on as require_react, vt as isTargetOnlineVisible, w as require_jsx_runtime, xt as TRANSLATIONS } from "./index-OPIHlUxC.js";
+import { At as UserPlus, Dt as X, Lt as Phone, Pt as Search, St as TRANSLATIONS, T as require_jsx_runtime, d as dbService, kt as Users, sn as require_react, vt as getVisibleAvatar, x as Avatar, yt as isTargetOnlineVisible } from "./index-BFOJ1L2r.js";
 // src/components/SearchContactsTab.tsx
 var import_react = require_react();
 var import_jsx_runtime = require_jsx_runtime();

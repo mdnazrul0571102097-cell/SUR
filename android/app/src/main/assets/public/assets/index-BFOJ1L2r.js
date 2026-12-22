@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-B1vQDbKT.js","assets/volume-x-DLLd3G0J.js","assets/share-2-Ctz082JQ.js","assets/mediaCompress-DJCgopY5.js","assets/volume-2-C11LItps.js","assets/ChatRoom-BG6wqCmr.js","assets/wallpaperPresets-CmZyPAsX.js","assets/shield-alert-mIsce0i1.js","assets/sparkles-CTlE6ERK.js","assets/VoiceCallModal-Bs0u_mt9.js","assets/smartphone-C-sJ7K36.js","assets/ProfileModal-BKFKE2TI.js","assets/AppLockScreen-D2ve6-RR.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-BLxRgjVf.js","assets/volume-x-CLYw1Eoh.js","assets/share-2-CEasC-O8.js","assets/mediaCompress-CAJKfs4R.js","assets/volume-2-D-5805ku.js","assets/ChatRoom-CUZzBS_B.js","assets/wallpaperPresets-Bovz3wKc.js","assets/shield-alert-BKpJy9Qk.js","assets/sparkles-CVs4zaEQ.js","assets/VoiceCallModal-DvXMw4eY.js","assets/smartphone-gjHYi5Z2.js","assets/ProfileModal-CtHtqHhD.js","assets/AppLockScreen-BYLluqkz.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -61405,7 +61405,21 @@ async function testFirestoreConnection() {
 		await withNetworkTimeout(getDocFromServer(doc(firebaseDb, "test", "connection")), 6e3, "Firestore connection test").catch(() => {});
 	} catch {}
 }
-var API_BASE_URL = "".replace(/\/+$/, "");
+// src/utils/apiUrl.ts
+function normalizeApiBaseUrl(raw) {
+	const trimmed = (raw || "").trim().replace(/\/+$/, "");
+	if (!trimmed) return "";
+	if (/^https?:\/\//i.test(trimmed)) try {
+		const parsed = new URL(trimmed);
+		if (parsed.protocol === "http:" && !/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname)) parsed.protocol = "https:";
+		return parsed.toString().replace(/\/+$/, "");
+	} catch {
+		return trimmed;
+	}
+	if (/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(trimmed)) return `https://${trimmed}`.replace(/\/+$/, "");
+	return trimmed;
+}
+var API_BASE_URL = normalizeApiBaseUrl(void 0);
 var localFallbackActivated = false;
 function isStandaloneNative() {
 	if (localFallbackActivated) return true;
@@ -63128,21 +63142,27 @@ var LocalSurStore = class {
 	addMessage(token, receiverId, fields) {
 		const data = this.load();
 		const me = this.requireUser(data, token);
+		const { clientMsgId, createdAt: customCreatedAt, ...restFields } = fields;
+		const safeClientId = clientMsgId && /^[a-zA-Z0-9_-]{1,200}$/.test(clientMsgId) ? clientMsgId : "";
+		if (safeClientId) {
+			const existing = data.messages.find((m) => m.id === safeClientId && m.senderId === me.id);
+			if (existing) return toSafeMessage(existing);
+		}
 		const isGroup = receiverId.startsWith("grp_");
-		const createdAt = Date.now();
-		const isPhotoOrVideo = fields.type === "image" || fields.type === "video";
-		const isExpirableMedia = isPhotoOrVideo || fields.type === "voice";
+		const createdAt = typeof customCreatedAt === "number" && Number.isFinite(customCreatedAt) && customCreatedAt > 0 ? customCreatedAt : Date.now();
+		const isPhotoOrVideo = restFields.type === "image" || restFields.type === "video";
+		const isExpirableMedia = isPhotoOrVideo || restFields.type === "voice";
 		const record = {
-			...fields,
-			id: makeId$1("msg"),
+			...restFields,
+			id: safeClientId || makeId$1("msg"),
 			conversationId: getConversationId$1(me.id, receiverId),
 			senderId: me.id,
 			senderName: me.name,
 			receiverId,
 			isGroup,
-			mediaQuality: isPhotoOrVideo ? fields.mediaQuality === "hd" ? "hd" : "normal" : void 0,
-			viewOnce: isPhotoOrVideo ? Boolean(fields.viewOnce) : void 0,
-			viewOnceViewed: isPhotoOrVideo && fields.viewOnce ? false : void 0,
+			mediaQuality: isPhotoOrVideo ? restFields.mediaQuality === "hd" ? "hd" : "normal" : void 0,
+			viewOnce: isPhotoOrVideo ? Boolean(restFields.viewOnce) : void 0,
+			viewOnceViewed: isPhotoOrVideo && restFields.viewOnce ? false : void 0,
 			mediaExpired: isExpirableMedia ? false : void 0,
 			expiresAt: isExpirableMedia ? createdAt + MEDIA_EXPIRY_MS$1 : void 0,
 			status: "delivered",
@@ -63162,7 +63182,9 @@ var LocalSurStore = class {
 			text: text.trim(),
 			replyTo: options?.replyTo,
 			forwarded: Boolean(options?.forwarded),
-			isPrivate: options?.isPrivate ? true : void 0
+			isPrivate: options?.isPrivate ? true : void 0,
+			clientMsgId: options?.clientMsgId,
+			createdAt: options?.createdAt
 		});
 	}
 	sendVoiceMessage(token, receiverId, audioBase64, audioMimeType, durationSec, text, options) {
@@ -63174,7 +63196,9 @@ var LocalSurStore = class {
 			durationSec,
 			replyTo: options?.replyTo,
 			forwarded: Boolean(options?.forwarded),
-			isPrivate: options?.isPrivate ? true : void 0
+			isPrivate: options?.isPrivate ? true : void 0,
+			clientMsgId: options?.clientMsgId,
+			createdAt: options?.createdAt
 		});
 	}
 	sendMediaMessage(token, receiverId, payload) {
@@ -63189,7 +63213,9 @@ var LocalSurStore = class {
 			fileSize: payload.fileSize,
 			replyTo: payload.replyTo,
 			forwarded: Boolean(payload.forwarded),
-			isPrivate: payload.isPrivate ? true : void 0
+			isPrivate: payload.isPrivate ? true : void 0,
+			clientMsgId: payload.clientMsgId,
+			createdAt: payload.createdAt
 		});
 	}
 	sendLocationMessage(token, receiverId, location, options) {
@@ -63199,7 +63225,9 @@ var LocalSurStore = class {
 			location,
 			replyTo: options?.replyTo,
 			forwarded: Boolean(options?.forwarded),
-			isPrivate: options?.isPrivate ? true : void 0
+			isPrivate: options?.isPrivate ? true : void 0,
+			clientMsgId: options?.clientMsgId,
+			createdAt: options?.createdAt
 		});
 	}
 	sendContactMessage(token, receiverId, sharedContact, options) {
@@ -63209,7 +63237,9 @@ var LocalSurStore = class {
 			sharedContact,
 			replyTo: options?.replyTo,
 			forwarded: Boolean(options?.forwarded),
-			isPrivate: options?.isPrivate ? true : void 0
+			isPrivate: options?.isPrivate ? true : void 0,
+			clientMsgId: options?.clientMsgId,
+			createdAt: options?.createdAt
 		});
 	}
 	sendMissedCallMessage(token, receiverId, callType) {
@@ -63409,7 +63439,9 @@ function normalizePreferences(raw) {
 		pinnedConversationIds: ensureStringArray(src.pinnedConversationIds),
 		hiddenConversationIds: ensureStringArray(src.hiddenConversationIds),
 		deletedContactIds: ensureStringArray(src.deletedContactIds),
-		autoDeleteTimers: { ...rawAutoTimers }
+		autoDeleteTimers: { ...rawAutoTimers },
+		...typeof src.fcmToken === "string" && src.fcmToken.trim() ? { fcmToken: src.fcmToken.trim() } : {},
+		...typeof src.fcmTokenUpdatedAt === "number" && Number.isFinite(src.fcmTokenUpdatedAt) ? { fcmTokenUpdatedAt: src.fcmTokenUpdatedAt } : {}
 	};
 }
 function inferCountryCode(e164) {
@@ -64235,7 +64267,8 @@ var SurAuthService = class {
 						...current.preferences,
 						activeSessions: filtered,
 						activeSessionDeviceId: "",
-						activeSessionNonce: ""
+						activeSessionNonce: "",
+						fcmToken: ""
 					}, Date.now(), { merge: true }).catch(() => {});
 					await updateDoc(doc(firebaseDb, "users", uid), {
 						online: false,
@@ -80410,20 +80443,88 @@ var require_jsQR = /* @__PURE__ */ __commonJSMin(((exports, module, this$1) => {
 // src/utils/pushSender.ts
 var import_browser = /* @__PURE__ */ __toESM(require_browser(), 1);
 var import_jsQR = /* @__PURE__ */ __toESM(require_jsQR(), 1);
+var warnedMissingPushServer = false;
+async function checkRecipientAllowsDelivery(targetUserId) {
+	const cleanTarget = (targetUserId || "").trim();
+	if (!cleanTarget || cleanTarget.startsWith("grp_")) return { allowed: true };
+	if (isBrowserOffline() || isStandaloneNative()) return { allowed: true };
+	const user = firebaseAuth.currentUser;
+	if (!user || user.uid === cleanTarget) return { allowed: true };
+	try {
+		const idToken = await user.getIdToken();
+		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+		const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+		try {
+			const resp = await fetch(apiUrl("/api/push/send"), {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${idToken}`
+				},
+				body: JSON.stringify({
+					mode: "check_block",
+					targetUserId: cleanTarget
+				}),
+				...controller ? { signal: controller.signal } : {}
+			});
+			if (!resp.ok) return { allowed: true };
+			const data = await resp.json();
+			if (data?.ok === true && data?.blocked === true) return {
+				allowed: false,
+				reason: "blocked"
+			};
+			return { allowed: true };
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
+	} catch {
+		return { allowed: true };
+	}
+}
 function sendHighPriorityPushBestEffort(payload) {
 	if (!payload.targetUserId || payload.targetUserId.startsWith("grp_")) return;
 	if (isBrowserOffline()) return;
-	if (isStandaloneNative()) return;
+	if (isStandaloneNative()) {
+		if (!warnedMissingPushServer) {
+			warnedMissingPushServer = true;
+			console.warn("[SUR Push] Push skipped: VITE_API_BASE_URL (SUR_SERVER_URL) is not configured in this build.");
+		}
+		return;
+	}
 	const user = firebaseAuth.currentUser;
 	if (!user || user.uid === payload.targetUserId) return;
-	user.getIdToken().then((idToken) => fetch(apiUrl("/api/push/send"), {
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-			Authorization: `Bearer ${idToken}`
-		},
-		body: JSON.stringify(payload)
-	})).catch(() => {});
+	const postPushOnce = async () => {
+		const idToken = await user.getIdToken();
+		const resp = await fetch(apiUrl("/api/push/send"), {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${idToken}`
+			},
+			body: JSON.stringify(payload)
+		});
+		if (!resp.ok) {
+			console.warn(`[SUR Push] Server returned HTTP ${resp.status} for ${payload.type} push.`);
+			return { retryable: resp.status >= 500 };
+		}
+		const resData = await resp.json().catch(() => null);
+		if (resData && resData.ok === false) {
+			if (resData.configured === false) console.warn("[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid.");
+			else if (resData.reason && resData.reason !== "blocked" && resData.reason !== "self") console.warn(`[SUR Push] Delivery skipped (${resData.reason}${resData.fcmErrorCode ? `: ${resData.fcmErrorCode}` : ""}).`);
+			return { retryable: false };
+		}
+		return { retryable: false };
+	};
+	postPushOnce().then((outcome) => {
+		if (outcome.retryable) setTimeout(() => {
+			postPushOnce().catch(() => {});
+		}, 1200);
+	}).catch((err) => {
+		console.warn("[SUR Push] Initial push request failed, retrying:", err instanceof Error ? err.message : String(err));
+		setTimeout(() => {
+			postPushOnce().catch(() => {});
+		}, 1500);
+	});
 }
 // src/utils/clientTranslator.ts
 var LANG_DISPLAY_NAMES = {
@@ -81447,6 +81548,16 @@ function requireFirebaseUid() {
 	if (!uid) throw new Error("Authentication required.");
 	return uid;
 }
+function createRecipientBlockedError() {
+	const err = /* @__PURE__ */ new Error("Message could not be delivered.");
+	err.code = "recipient-blocked";
+	return err;
+}
+function isRecipientBlockedError(err) {
+	if (!err || typeof err !== "object") return false;
+	const code = err.code;
+	return code === "recipient-blocked" || code === "permission-denied";
+}
 async function hydrateMessage(rec, fallbackId = "", fallbackConvId = "") {
 	const raw = rec && typeof rec === "object" ? rec : {};
 	const safeId = typeof raw.id === "string" && raw.id.trim() || fallbackId || makeId("msg");
@@ -81638,6 +81749,9 @@ var SurDatabaseService = class {
 	constructor() {
 		this.lastPresenceWrite = null;
 	}
+	makeClientMessageId() {
+		return makeId("msg");
+	}
 	authHeaders(token) {
 		return {
 			"Content-Type": "application/json",
@@ -81728,7 +81842,9 @@ var SurDatabaseService = class {
 					createdAt: starter.createdAt
 				};
 			}
-			const unreadCount = lastMessage && lastMessage.senderId !== uid && lastMessage.status !== "seen" && Boolean(existingConv) ? 1 : 0;
+			const blockedAt = readLocalBlockedMap(uid)[peer.id || peerId] || 0;
+			if (blockedAt > 0 && lastMessage && lastMessage.senderId !== uid && lastMessage.createdAt >= blockedAt) lastMessage = null;
+			const unreadCount = !blockedAt && lastMessage && lastMessage.senderId !== uid && lastMessage.status !== "seen" && Boolean(existingConv) ? 1 : 0;
 			list.push({
 				user: {
 					...peer,
@@ -82715,7 +82831,10 @@ var SurDatabaseService = class {
 			markConversationKnown(convId);
 			const convData = convSnap.data();
 			const msgSnap = await getDocs(query(collection(firebaseDb, "conversations", convId, "messages"), orderBy("createdAt", "asc"), limit(150)));
-			const realMsgs = await Promise.all(msgSnap.docs.map((d) => hydrateMessage(d.data(), d.id, convId)));
+			const rawRealMsgs = await Promise.all(msgSnap.docs.map((d) => hydrateMessage(d.data(), d.id, convId)));
+			const localBlocked = readLocalBlockedMap(uid);
+			const blockedAt = !peerId.startsWith("grp_") ? localBlocked[peerId] || 0 : 0;
+			const realMsgs = blockedAt > 0 ? rawRealMsgs.filter((m) => m.senderId === uid || m.createdAt < blockedAt) : rawRealMsgs;
 			if (cutoff > 0) {
 				if (realMsgs.filter((m) => Boolean(m.isPrivate) && m.createdAt <= cutoff).length > 0) this.purgeAutoDeletedMessages(token, peerId, autoDeleteDuration);
 				const activeReal = realMsgs.filter((m) => !m.isPrivate || m.createdAt > cutoff);
@@ -82936,14 +83055,37 @@ var SurDatabaseService = class {
 			handleFirestoreError(err, OperationType.DELETE, `conversations/${convId}/messages`);
 		}
 	}
-	async persistMessage(receiverId, builder, customMsgId) {
+	async findExistingServerMessage(msgRef, uid, msgId, convId) {
+		try {
+			const snap = await withNetworkTimeout(getDocFromServer(msgRef), 6e3, "Duplicate check");
+			if (snap.exists()) {
+				const data = snap.data();
+				if (data?.senderId === uid) {
+					messageConvIndex.set(msgId, convId);
+					return await hydrateMessage(data, msgId, convId);
+				}
+			}
+		} catch {}
+		return null;
+	}
+	async persistMessage(receiverId, builder, customMsgId, customCreatedAt, isRetry = false) {
 		const uid = requireFirebaseUid();
 		if (!receiverId || typeof receiverId !== "string") throw new Error("Recipient is missing. Please reopen this chat.");
 		const convId = getConversationId(uid, receiverId);
 		const isGroup = receiverId.startsWith("grp_");
-		const msgId = (customMsgId && /^[a-zA-Z0-9_-]{1,200}$/.test(customMsgId) ? customMsgId : "") || makeId("msg");
-		const createdAt = Date.now();
+		const safeCustomId = customMsgId && /^[a-zA-Z0-9_-]{1,200}$/.test(customMsgId) ? customMsgId : "";
+		const msgId = safeCustomId || makeId("msg");
+		const createdAt = typeof customCreatedAt === "number" && Number.isFinite(customCreatedAt) && customCreatedAt > 0 ? customCreatedAt : Date.now();
 		if (isBrowserOffline()) throw new Error("Network connection failed. Please check your internet and try again.");
+		if (!isGroup && receiverId !== uid && !getDemoUserById(receiverId)) {
+			if (readLocalBlockedMap(uid)[receiverId]) throw createRecipientBlockedError();
+			if (!(await checkRecipientAllowsDelivery(receiverId)).allowed) throw createRecipientBlockedError();
+		}
+		const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
+		if (safeCustomId && isRetry) {
+			const alreadyCommitted = await this.findExistingServerMessage(msgRef, uid, msgId, convId);
+			if (alreadyCommitted) return alreadyCommitted;
+		}
 		let myName = firebaseAuth.currentUser?.displayName || "SUR User";
 		try {
 			const mySnap = await withNetworkTimeout(getDoc(doc(firebaseDb, "users", uid)), 5e3, "Sender lookup");
@@ -82978,10 +83120,16 @@ var SurDatabaseService = class {
 				createdAt,
 				...firestoreFields
 			});
-			const msgRef = doc(firebaseDb, "conversations", convId, "messages", msgId);
 			try {
 				await withNetworkTimeout(setDoc(msgRef, docData), 15e3, "Message delivery");
 			} catch (writeErr) {
+				if (safeCustomId) {
+					const alreadyCommitted = await this.findExistingServerMessage(msgRef, uid, msgId, convId);
+					if (alreadyCommitted) return {
+						...alreadyCommitted,
+						...returnExtras || {}
+					};
+				}
 				if ((typeof writeErr === "object" && writeErr !== null && "code" in writeErr ? String(writeErr.code || "") : "") === "permission-denied") {
 					knownConversationIds.delete(convId);
 					await withNetworkTimeout(ensureConversationDoc(convId, uid, receiverId), 12e3, "Conversation sync");
@@ -83018,6 +83166,7 @@ var SurDatabaseService = class {
 			}
 			return messageObj;
 		} catch (err) {
+			if (isRecipientBlockedError(err)) throw err;
 			if (isTransientNetworkError(err)) throw new Error("Network connection failed. Please check your internet and try again.");
 			handleFirestoreError(err, OperationType.CREATE, `conversations/${convId}/messages/${msgId}`);
 		}
@@ -83033,7 +83182,7 @@ var SurDatabaseService = class {
 			if (options?.forwarded) fields.forwarded = true;
 			if (options?.isPrivate) fields.isPrivate = true;
 			return { firestoreFields: fields };
-		});
+		}, options?.clientMsgId, options?.createdAt, Boolean(options?.isRetry));
 	}
 	async sendVoiceMessage(token, receiverId, audioBase64, audioMimeType, durationSec, text, options) {
 		if (token.startsWith("local_tok_")) return localStore.sendVoiceMessage(token, receiverId, audioBase64, audioMimeType, durationSec, text, options);
@@ -83063,7 +83212,7 @@ var SurDatabaseService = class {
 					mediaExpired: false
 				}
 			};
-		});
+		}, options?.clientMsgId, options?.createdAt, Boolean(options?.isRetry));
 	}
 	async sendMediaMessage(token, receiverId, payload) {
 		if (token.startsWith("local_tok_")) return localStore.sendMediaMessage(token, receiverId, payload);
@@ -83110,7 +83259,7 @@ var SurDatabaseService = class {
 					mediaUrl
 				} : !isViewOnce ? { mediaUrl } : {}
 			};
-		});
+		}, payload.clientMsgId, payload.createdAt);
 	}
 	async sendLocationMessage(token, receiverId, location, options) {
 		if (token.startsWith("local_tok_")) return localStore.sendLocationMessage(token, receiverId, location, options);
@@ -83124,7 +83273,7 @@ var SurDatabaseService = class {
 			if (options?.forwarded) fields.forwarded = true;
 			if (options?.isPrivate) fields.isPrivate = true;
 			return { firestoreFields: fields };
-		});
+		}, options?.clientMsgId, options?.createdAt);
 	}
 	async sendContactMessage(token, receiverId, sharedContact, options) {
 		if (token.startsWith("local_tok_")) return localStore.sendContactMessage(token, receiverId, sharedContact, options);
@@ -83138,7 +83287,7 @@ var SurDatabaseService = class {
 			if (options?.forwarded) fields.forwarded = true;
 			if (options?.isPrivate) fields.isPrivate = true;
 			return { firestoreFields: fields };
-		});
+		}, options?.clientMsgId, options?.createdAt);
 	}
 	async sendMissedCallMessage(token, receiverId, callType, callId) {
 		if (token.startsWith("local_tok_")) return localStore.sendMissedCallMessage(token, receiverId, callType);
@@ -85788,6 +85937,10 @@ var SurWebRtcCallSession = class {
 			this.callbacks.onConnectionStateChange?.("failed");
 			throw new Error("No internet connection. Please connect and try calling again.");
 		}
+		if (!(await checkRecipientAllowsDelivery(params.calleeId)).allowed) {
+			this.callbacks.onConnectionStateChange?.("failed");
+			throw new Error("Call could not be completed.");
+		}
 		getDocs(query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))).then((snap) => {
 			for (const d of snap.docs) {
 				if (d.id === this.callId) continue;
@@ -86304,12 +86457,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-B1vQDbKT.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-DDPVq0n_.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-BG6wqCmr.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-Bs0u_mt9.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-BKFKE2TI.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-D2ve6-RR.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-BLxRgjVf.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-C3mYbc2y.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-CUZzBS_B.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-DvXMw4eY.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-CtHtqHhD.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BYLluqkz.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -86352,6 +86505,7 @@ function writeDismissedChats(userId, map) {
 var MAX_SPLASH_WAIT_MS = 4500;
 function isSameOptimisticMessage(pending, saved) {
 	if (!pending.pendingSync) return false;
+	if (pending.id && saved.id && pending.id === saved.id) return true;
 	if (pending.senderId !== saved.senderId || pending.type !== saved.type) return false;
 	if (Math.abs((saved.createdAt || 0) - (pending.createdAt || 0)) > 45e3) return false;
 	if (pending.type === "voice") return (pending.durationSec || 0) === (saved.durationSec || 0) && (pending.text || "").trim() === (saved.text || "").trim();
@@ -86786,7 +86940,7 @@ function App() {
 			const myUid = sessionRef.current?.user.id;
 			const isBlocked = !peerId.startsWith("grp_") && blockedUserIdsRef.current.has(peerId);
 			const blockedAt = isBlocked ? blockedUserMapRef.current[peerId] || 0 : 0;
-			const msgs = isBlocked && blockedAt > 0 ? rawMsgs.filter((m) => m.senderId === myUid || m.createdAt < blockedAt) : rawMsgs;
+			const msgs = isBlocked ? rawMsgs.filter((m) => m.senderId === myUid || blockedAt > 0 && m.createdAt < blockedAt) : rawMsgs;
 			setMessagesByPeer((prev) => ({
 				...prev,
 				[peerId]: mergeServerAndPendingMessages(msgs, prev[peerId] || [])
@@ -86794,27 +86948,49 @@ function App() {
 			if (!isBlocked && prefsRef.current?.readReceiptsEnabled !== false) dbService.markSeen(token, peerId).catch(() => {});
 		} catch {}
 	}, []);
+	const flushingPendingIdsRef = (0, import_react.useRef)(/* @__PURE__ */ new Set());
 	const flushPendingMessages = (0, import_react.useCallback)(async (token) => {
 		if (pendingQueueRef.current.length === 0) return;
 		const queue = [...pendingQueueRef.current];
-		for (const pending of queue) try {
-			const saved = pending.type === "voice" && pending.audioBase64 ? await dbService.sendVoiceMessage(token, pending.receiverId, pending.audioBase64, pending.audioMimeType || "audio/webm", pending.durationSec || 1, pending.text, {
-				replyTo: pending.replyTo,
-				isPrivate: pending.isPrivate
-			}) : await dbService.sendTextMessage(token, pending.receiverId, pending.text, {
-				replyTo: pending.replyTo,
-				isPrivate: pending.isPrivate
-			});
-			pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== pending.id);
-			setMessagesByPeer((prev) => {
-				const withoutTemp = (prev[pending.receiverId] || []).filter((m) => m.id !== pending.id);
-				const merged = mergeServerAndPendingMessages(withoutTemp.some((m) => m.id === saved.id) ? withoutTemp : [...withoutTemp, saved], []);
-				return {
-					...prev,
-					[pending.receiverId]: merged
-				};
-			});
-		} catch {}
+		for (const pending of queue) {
+			if (!pending.id || flushingPendingIdsRef.current.has(pending.id)) continue;
+			if (!pendingQueueRef.current.some((p) => p.id === pending.id)) continue;
+			flushingPendingIdsRef.current.add(pending.id);
+			try {
+				const saved = pending.type === "voice" && pending.audioBase64 ? await dbService.sendVoiceMessage(token, pending.receiverId, pending.audioBase64, pending.audioMimeType || "audio/webm", pending.durationSec || 1, pending.text, {
+					replyTo: pending.replyTo,
+					isPrivate: pending.isPrivate,
+					clientMsgId: pending.id,
+					createdAt: pending.createdAt,
+					isRetry: true
+				}) : await dbService.sendTextMessage(token, pending.receiverId, pending.text, {
+					replyTo: pending.replyTo,
+					isPrivate: pending.isPrivate,
+					clientMsgId: pending.id,
+					createdAt: pending.createdAt,
+					isRetry: true
+				});
+				pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== pending.id && p.id !== saved.id);
+				setMessagesByPeer((prev) => {
+					const withoutTemp = (prev[pending.receiverId] || []).filter((m) => m.id !== pending.id);
+					const merged = mergeServerAndPendingMessages(withoutTemp.some((m) => m.id === saved.id) ? withoutTemp.map((m) => m.id === saved.id ? saved : m) : [...withoutTemp, saved], []);
+					return {
+						...prev,
+						[pending.receiverId]: merged
+					};
+				});
+			} catch (err) {
+				if (isRecipientBlockedError(err)) {
+					pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== pending.id);
+					setMessagesByPeer((prev) => ({
+						...prev,
+						[pending.receiverId]: (prev[pending.receiverId] || []).filter((m) => m.id !== pending.id)
+					}));
+				}
+			} finally {
+				flushingPendingIdsRef.current.delete(pending.id);
+			}
+		}
 	}, []);
 	const sessionUserId = session?.user.id || null;
 	const sessionToken = session?.token || null;
@@ -87107,13 +87283,17 @@ function App() {
 		if (!sessionUserId || !sessionToken || !firebaseReady || sessionToken.startsWith("local_tok_") || !activePeerId) return;
 		const token = sessionToken;
 		const peerId = activePeerId;
-		return dbService.subscribeToPeerMessages(token, peerId, (liveMsgs) => {
+		return dbService.subscribeToPeerMessages(token, peerId, (rawLiveMsgs) => {
+			const myUid = sessionRef.current?.user.id;
+			const isBlocked = !peerId.startsWith("grp_") && blockedUserIdsRef.current.has(peerId);
+			const blockedAt = isBlocked ? blockedUserMapRef.current[peerId] || 0 : 0;
+			const liveMsgs = isBlocked ? rawLiveMsgs.filter((m) => m.senderId === myUid || blockedAt > 0 && m.createdAt < blockedAt) : rawLiveMsgs;
 			setMessagesByPeer((prev) => ({
 				...prev,
 				[peerId]: mergeServerAndPendingMessages(liveMsgs, prev[peerId] || [])
 			}));
 			const latest = liveMsgs[liveMsgs.length - 1];
-			if (latest) {
+			if (latest && !isBlocked) {
 				setContacts((prev) => prev.map((c) => c.user.id === peerId ? {
 					...c,
 					lastMessage: {
@@ -87331,38 +87511,68 @@ function App() {
 	(0, import_react.useEffect)(() => {
 		if (!sessionUserId || !sessionToken || !firebaseReady || sessionToken.startsWith("local_tok_")) return;
 		let cancelled = false;
+		let verifiedRemoteToken = "";
+		let retryTimer = null;
+		let syncInFlight = false;
 		const persistFcmToken = async (rawToken) => {
 			const clean = (rawToken || "").trim();
-			if (!clean || cancelled) return;
-			if (sessionRef.current?.user.preferences?.fcmToken === clean) return;
+			if (!clean || cancelled || syncInFlight) return;
+			if (verifiedRemoteToken === clean) return;
+			syncInFlight = true;
 			try {
 				const updatedUser = await authService.updatePreferences(sessionToken, {
 					fcmToken: clean,
 					fcmTokenUpdatedAt: Date.now()
 				});
-				if (!cancelled && updatedUser) setSession((prev) => prev && prev.user.id === updatedUser.id ? {
-					...prev,
-					user: updatedUser
-				} : prev);
-			} catch {}
+				if (!cancelled && updatedUser) {
+					verifiedRemoteToken = clean;
+					setSession((prev) => prev && prev.user.id === updatedUser.id ? {
+						...prev,
+						user: updatedUser
+					} : prev);
+				}
+			} catch {
+				if (!cancelled && !retryTimer) retryTimer = setTimeout(() => {
+					retryTimer = null;
+					refreshAndPersist();
+				}, 8e3);
+			} finally {
+				syncInFlight = false;
+			}
 		};
-		const win = window;
-		if (win.__surPendingFcmToken) {
-			const pending = win.__surPendingFcmToken;
-			win.__surPendingFcmToken = void 0;
-			persistFcmToken(pending);
-		}
-		getNativeFcmToken().then((tok) => {
-			if (tok) persistFcmToken(tok);
-		});
+		const refreshAndPersist = async () => {
+			if (cancelled) return;
+			const win = window;
+			if (win.__surPendingFcmToken) {
+				const pending = win.__surPendingFcmToken;
+				win.__surPendingFcmToken = void 0;
+				await persistFcmToken(pending);
+			}
+			const tok = await getNativeFcmToken();
+			if (tok) await persistFcmToken(tok);
+			else if (!cancelled && !verifiedRemoteToken && !retryTimer) retryTimer = setTimeout(() => {
+				retryTimer = null;
+				refreshAndPersist();
+			}, 6e3);
+		};
+		refreshAndPersist();
 		const onFcmRefresh = (ev) => {
 			const token = ev.detail?.token;
 			if (token) persistFcmToken(token);
 		};
+		const onForegroundOrOnline = () => {
+			if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+			refreshAndPersist();
+		};
 		window.addEventListener("surFcmTokenRefresh", onFcmRefresh);
+		window.addEventListener("online", onForegroundOrOnline);
+		document.addEventListener("visibilitychange", onForegroundOrOnline);
 		return () => {
 			cancelled = true;
+			if (retryTimer) clearTimeout(retryTimer);
 			window.removeEventListener("surFcmTokenRefresh", onFcmRefresh);
+			window.removeEventListener("online", onForegroundOrOnline);
+			document.removeEventListener("visibilitychange", onForegroundOrOnline);
 		};
 	}, [
 		sessionUserId,
@@ -87400,12 +87610,23 @@ function App() {
 			const detail = ev.detail;
 			if (detail?.targetUserId) {
 				if (detail.action === "block") {
+					const nextBlockedAt = detail.blockedAt || Date.now();
 					const nextMap = {
 						...blockedUserMapRef.current,
-						[detail.targetUserId]: detail.blockedAt || Date.now()
+						[detail.targetUserId]: nextBlockedAt
 					};
 					applyBlockedMap(nextMap);
-					setContacts((prev) => prev.map((c) => c.user.id === detail.targetUserId ? {
+					const targetId = detail.targetUserId;
+					setMessagesByPeer((prev) => {
+						const existing = prev[targetId];
+						if (!existing) return prev;
+						const filtered = existing.filter((m) => m.senderId === sessionUserId || m.createdAt < nextBlockedAt);
+						return filtered.length === existing.length ? prev : {
+							...prev,
+							[targetId]: filtered
+						};
+					});
+					setContacts((prev) => prev.map((c) => c.user.id === targetId ? {
 						...c,
 						unreadCount: 0
 					} : c));
@@ -87747,7 +87968,7 @@ function App() {
 	};
 	const handleMessageSent = (msg, tempId) => {
 		if (!session) return;
-		pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== tempId && !isSameOptimisticMessage(p, msg));
+		pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== tempId && p.id !== msg.id && !isSameOptimisticMessage(p, msg));
 		const peerId = msg.receiverId;
 		if (dismissedChatsRef.current[peerId]) {
 			const nextDismissed = { ...dismissedChatsRef.current };
@@ -87758,10 +87979,23 @@ function App() {
 			authService.updatePreferences(session.token, { dismissedChatIds: nextDismissed }).catch(() => {});
 		}
 		setMessagesByPeer((prev) => {
-			const filtered = (prev[peerId] || []).filter((m) => m.id !== tempId && m.id !== msg.id && !isSameOptimisticMessage(m, msg));
+			const existing = prev[peerId] || [];
+			let replaced = false;
+			const next = [];
+			for (const m of existing) {
+				if (m.id === tempId || m.id === msg.id || isSameOptimisticMessage(m, msg)) {
+					if (!replaced) {
+						next.push(msg);
+						replaced = true;
+					}
+					continue;
+				}
+				next.push(m);
+			}
+			if (!replaced) next.push(msg);
 			return {
 				...prev,
-				[peerId]: [...filtered, msg]
+				[peerId]: next
 			};
 		});
 		setContacts((prev) => prev.map((c) => c.user.id === peerId ? {
@@ -88096,6 +88330,7 @@ function App() {
 						onQueueMessage: handleQueueMessage,
 						onMessageSent: handleMessageSent,
 						onDeleteMessage: (peerId, messageId) => {
+							pendingQueueRef.current = pendingQueueRef.current.filter((p) => p.id !== messageId);
 							setMessagesByPeer((prev) => {
 								const existing = prev[peerId] || [];
 								return {
@@ -88681,4 +88916,4 @@ var ErrorBoundary = class extends import_react.Component {
 };
 // src/main.tsx
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { MESSAGE_TONE_IDS as $, ChevronDown as $t, floral_blossom_bg_1796906072221_default as A, UserCheck as At, CUSTOM_WALLPAPER_EVENT as B, PhoneIncoming as Bt, CountryPickerModal as C, COUNTRY_CODES as Ct, compressGroupPhotoFile as D, Video as Dt, GROUP_PHOTO_CHANGED_EVENT as E, X$1 as Et, clearSurCache as F, Pin as Ft, saveCustomWallpaper as G, KeyRound as Gt, getCustomWallpaperMeta as H, MessageSquare as Ht, hasDownloadedMediaOnDevice as I, Phone as It, isValidAppLockPin as J, FileText as Jt, clearLocalAppLock as K, Image$1 as Kt, markMediaDownloadedOnDevice as L, PhoneOutgoing as Lt, firebaseAuth as M, ShieldCheck as Mt, OUTBOUND_TRANSLATE_STORAGE_KEY as N, Search as Nt, getGroupPhoto as O, Users as Ot, calculateRealCacheBytes as P, Plus as Pt, verifyAppLockSecret as Q, Copy as Qt, sessionMediaCache as R, PhoneOff as Rt, useBackHandler as S, getLocaleForLanguage as St, authService as T, validatePhoneForCountry as Tt, getCustomWallpaperUrl as U, MapPin as Ut, clearAllPeerCustomWallpapers as V, Mic as Vt, getCustomWallpaperUrlSync as W, Lock as Wt, normalizePatternSequence as X, EyeOff as Xt, isValidPattern as Y, Eye as Yt, saveLocalAppLock as Z, Delete as Zt, stopLocalSpeechPlayback as _, getVisibleAvatar as _t, buildAdaptiveVideoConstraints as a, createLucideIcon as an, startCallRingback as at, Avatar as b, SUPPORTED_LANGUAGES as bt, getAdaptiveVoiceBitrate as c, triggerVibration as ct, dbService as d, saveCustomTone as dt, Check as en, RINGTONE_IDS as et, estimateSpeechDurationSec as f, getCurrentDeviceInfo as ft, startLiveSpeechCapture as g, canViewLastSeen as gt, speakTranslatedVoiceLocally as h, isSessionOnline as ht, acquireCleanVoiceRecordingStream as i, ArrowLeft as in, playRingtonePreview as it, isStandaloneNative as j, Trash2 as jt, floral_botanical_bg_1796906071837_default as k, UserPlus as kt, subscribeNetworkQuality as l, getCustomToneMeta as lt, rememberVoiceTranscript as m, initDeviceSessionIdentity as mt, isQuietHoursActive as n, Bell as nn, playCallDeclinedTone as nt, buildCallAudioConstraints as o, require_react as on, startOutgoingDialTone as ot, getRememberedVoiceTranscript as p, getDeviceSessionId as pt, hashAppLockSecret as q, Globe as qt, SurWebRtcCallSession as r, BellOff as rn, playMessageSound as rt, enforceCallAudioTrackProcessing as s, stopAllAppSounds as st, dismissIncomingCallOverlayNotification as t, Camera as tn, playCallBusyTone as tt, BLOCKED_USERS_CHANGED_EVENT as u, preloadCustomTones as ut, supportsNativeAudioSourceTranscription as v, isTargetOnlineVisible as vt, require_jsx_runtime as w, formatCountryPhoneError as wt, setNativeSecureScreen as x, TRANSLATIONS as xt, PatternLockGrid as y, LANGUAGE_LABELS as yt, shouldAutoDownloadMedia as z, PhoneMissed as zt };
+export { verifyAppLockSecret as $, Copy as $t, floral_botanical_bg_1796906071837_default as A, UserPlus as At, shouldAutoDownloadMedia as B, PhoneMissed as Bt, useBackHandler as C, getLocaleForLanguage as Ct, GROUP_PHOTO_CHANGED_EVENT as D, X$1 as Dt, authService as E, validatePhoneForCountry as Et, calculateRealCacheBytes as F, Plus as Ft, getCustomWallpaperUrlSync as G, Lock as Gt, clearAllPeerCustomWallpapers as H, Mic as Ht, clearSurCache as I, Pin as It, hashAppLockSecret as J, Globe as Jt, saveCustomWallpaper as K, KeyRound as Kt, hasDownloadedMediaOnDevice as L, Phone as Lt, isStandaloneNative as M, Trash2 as Mt, firebaseAuth as N, ShieldCheck as Nt, compressGroupPhotoFile as O, Video as Ot, OUTBOUND_TRANSLATE_STORAGE_KEY as P, Search as Pt, saveLocalAppLock as Q, Delete as Qt, markMediaDownloadedOnDevice as R, PhoneOutgoing as Rt, setNativeSecureScreen as S, TRANSLATIONS as St, require_jsx_runtime as T, formatCountryPhoneError as Tt, getCustomWallpaperMeta as U, MessageSquare as Ut, CUSTOM_WALLPAPER_EVENT as V, PhoneIncoming as Vt, getCustomWallpaperUrl as W, MapPin as Wt, isValidPattern as X, Eye as Xt, isValidAppLockPin as Y, FileText as Yt, normalizePatternSequence as Z, EyeOff as Zt, startLiveSpeechCapture as _, canViewLastSeen as _t, buildAdaptiveVideoConstraints as a, ArrowLeft as an, playRingtonePreview as at, PatternLockGrid as b, LANGUAGE_LABELS as bt, getAdaptiveVoiceBitrate as c, stopAllAppSounds as ct, dbService as d, preloadCustomTones as dt, ChevronDown as en, MESSAGE_TONE_IDS as et, isRecipientBlockedError as f, saveCustomTone as ft, speakTranslatedVoiceLocally as g, isSessionOnline as gt, rememberVoiceTranscript as h, initDeviceSessionIdentity as ht, acquireCleanVoiceRecordingStream as i, BellOff as in, playMessageSound as it, floral_blossom_bg_1796906072221_default as j, UserCheck as jt, getGroupPhoto as k, Users as kt, subscribeNetworkQuality as l, triggerVibration as lt, getRememberedVoiceTranscript as m, getDeviceSessionId as mt, isQuietHoursActive as n, Camera as nn, playCallBusyTone as nt, buildCallAudioConstraints as o, createLucideIcon as on, startCallRingback as ot, estimateSpeechDurationSec as p, getCurrentDeviceInfo as pt, clearLocalAppLock as q, Image$1 as qt, SurWebRtcCallSession as r, Bell as rn, playCallDeclinedTone as rt, enforceCallAudioTrackProcessing as s, require_react as sn, startOutgoingDialTone as st, dismissIncomingCallOverlayNotification as t, Check as tn, RINGTONE_IDS as tt, BLOCKED_USERS_CHANGED_EVENT as u, getCustomToneMeta as ut, stopLocalSpeechPlayback as v, getVisibleAvatar as vt, CountryPickerModal as w, COUNTRY_CODES as wt, Avatar as x, SUPPORTED_LANGUAGES as xt, supportsNativeAudioSourceTranscription as y, isTargetOnlineVisible as yt, sessionMediaCache as z, PhoneOff as zt };

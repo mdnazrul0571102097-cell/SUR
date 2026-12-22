@@ -49,8 +49,14 @@ jobs:
 
       - name: Build SUR web assets
         env:
-          VITE_API_BASE_URL: ${{ vars.SUR_SERVER_URL || '' }}
-        run: npm run build
+          VITE_API_BASE_URL: ${{ vars.SUR_SERVER_URL || secrets.SUR_SERVER_URL || '' }}
+        run: |
+          if [ -n "$VITE_API_BASE_URL" ]; then
+            echo "SUR_SERVER_URL configured: yes"
+          else
+            echo "::warning::SUR_SERVER_URL is not configured in GitHub Variables or Secrets; FCM push relay will be skipped in APK."
+          fi
+          npm run build
 
       - name: Sync Capacitor Android project
         run: |

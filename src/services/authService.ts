@@ -276,6 +276,13 @@ export function normalizePreferences(
     hiddenConversationIds: ensureStringArray(src.hiddenConversationIds),
     deletedContactIds: ensureStringArray(src.deletedContactIds),
     autoDeleteTimers: { ...rawAutoTimers },
+    ...(typeof src.fcmToken === "string" && src.fcmToken.trim()
+      ? { fcmToken: src.fcmToken.trim() }
+      : {}),
+    ...(typeof src.fcmTokenUpdatedAt === "number" &&
+    Number.isFinite(src.fcmTokenUpdatedAt)
+      ? { fcmTokenUpdatedAt: src.fcmTokenUpdatedAt }
+      : {}),
   };
 }
 
@@ -1746,6 +1753,7 @@ class SurAuthService implements AuthProvider {
                 activeSessions: filtered,
                 activeSessionDeviceId: "",
                 activeSessionNonce: "",
+                fcmToken: "",
               },
               Date.now(),
               { merge: true }

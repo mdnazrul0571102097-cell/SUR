@@ -1735,25 +1735,44 @@ class LocalSurStore {
   addMessage(
     token: string,
     receiverId: string,
-    fields: Omit<Message, "id" | "conversationId" | "senderId" | "receiverId" | "status" | "createdAt">
+    fields: Omit<Message, "id" | "conversationId" | "senderId" | "receiverId" | "status" | "createdAt"> & {
+      clientMsgId?: string;
+      createdAt?: number;
+    }
   ): Message {
     const data = this.load();
     const me = this.requireUser(data, token);
+    const { clientMsgId, createdAt: customCreatedAt, ...restFields } = fields;
+    const safeClientId =
+      clientMsgId && /^[a-zA-Z0-9_-]{1,200}$/.test(clientMsgId)
+        ? clientMsgId
+        : "";
+    if (safeClientId) {
+      const existing = data.messages.find(
+        (m) => m.id === safeClientId && m.senderId === me.id
+      );
+      if (existing) {
+        return toSafeMessage(existing);
+      }
+    }
     const isGroup = receiverId.startsWith("grp_");
-    const createdAt = Date.now();
-    const isPhotoOrVideo = fields.type === "image" || fields.type === "video";
-    const isExpirableMedia = isPhotoOrVideo || fields.type === "voice";
+    const createdAt =
+      typeof customCreatedAt === "number" && Number.isFinite(customCreatedAt) && customCreatedAt > 0
+        ? customCreatedAt
+        : Date.now();
+    const isPhotoOrVideo = restFields.type === "image" || restFields.type === "video";
+    const isExpirableMedia = isPhotoOrVideo || restFields.type === "voice";
     const record: Message = {
-      ...fields,
-      id: makeId("msg"),
+      ...restFields,
+      id: safeClientId || makeId("msg"),
       conversationId: getConversationId(me.id, receiverId),
       senderId: me.id,
       senderName: me.name,
       receiverId,
       isGroup,
-      mediaQuality: isPhotoOrVideo ? (fields.mediaQuality === "hd" ? "hd" : "normal") : undefined,
-      viewOnce: isPhotoOrVideo ? Boolean(fields.viewOnce) : undefined,
-      viewOnceViewed: isPhotoOrVideo && fields.viewOnce ? false : undefined,
+      mediaQuality: isPhotoOrVideo ? (restFields.mediaQuality === "hd" ? "hd" : "normal") : undefined,
+      viewOnce: isPhotoOrVideo ? Boolean(restFields.viewOnce) : undefined,
+      viewOnceViewed: isPhotoOrVideo && restFields.viewOnce ? false : undefined,
       mediaExpired: isExpirableMedia ? false : undefined,
       expiresAt: isExpirableMedia ? createdAt + MEDIA_EXPIRY_MS : undefined,
       status: "delivered",
@@ -1774,7 +1793,14 @@ class LocalSurStore {
     token: string,
     receiverId: string,
     text: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+      isRetry?: boolean;
+    }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "text",
@@ -1782,6 +1808,8 @@ class LocalSurStore {
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
       isPrivate: options?.isPrivate ? true : undefined,
+      clientMsgId: options?.clientMsgId,
+      createdAt: options?.createdAt,
     });
   }
 
@@ -1792,7 +1820,14 @@ class LocalSurStore {
     audioMimeType: string,
     durationSec: number,
     text?: string,
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+      isRetry?: boolean;
+    }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "voice",
@@ -1803,6 +1838,8 @@ class LocalSurStore {
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
       isPrivate: options?.isPrivate ? true : undefined,
+      clientMsgId: options?.clientMsgId,
+      createdAt: options?.createdAt,
     });
   }
 
@@ -1821,6 +1858,8 @@ class LocalSurStore {
       replyTo?: ReplyPreview;
       forwarded?: boolean;
       isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
     }
   ): Message {
     return this.addMessage(token, receiverId, {
@@ -1835,6 +1874,8 @@ class LocalSurStore {
       replyTo: payload.replyTo,
       forwarded: Boolean(payload.forwarded),
       isPrivate: payload.isPrivate ? true : undefined,
+      clientMsgId: payload.clientMsgId,
+      createdAt: payload.createdAt,
     });
   }
 
@@ -1842,7 +1883,13 @@ class LocalSurStore {
     token: string,
     receiverId: string,
     location: { lat: number; lng: number; label?: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+    }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "location",
@@ -1851,6 +1898,8 @@ class LocalSurStore {
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
       isPrivate: options?.isPrivate ? true : undefined,
+      clientMsgId: options?.clientMsgId,
+      createdAt: options?.createdAt,
     });
   }
 
@@ -1858,7 +1907,13 @@ class LocalSurStore {
     token: string,
     receiverId: string,
     sharedContact: { id: string; name: string; phone: string },
-    options?: { replyTo?: ReplyPreview; forwarded?: boolean; isPrivate?: boolean }
+    options?: {
+      replyTo?: ReplyPreview;
+      forwarded?: boolean;
+      isPrivate?: boolean;
+      clientMsgId?: string;
+      createdAt?: number;
+    }
   ): Message {
     return this.addMessage(token, receiverId, {
       type: "contact",
@@ -1867,6 +1922,8 @@ class LocalSurStore {
       replyTo: options?.replyTo,
       forwarded: Boolean(options?.forwarded),
       isPrivate: options?.isPrivate ? true : undefined,
+      clientMsgId: options?.clientMsgId,
+      createdAt: options?.createdAt,
     });
   }
 

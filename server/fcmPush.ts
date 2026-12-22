@@ -16,34 +16,49 @@ let cachedServiceAccount: ServiceAccount | null | undefined;
 let cachedAccessToken: { token: string; expiresAt: number } | null = null;
 let cachedCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 
-function loadServiceAccount(): ServiceAccount | null {
-  if (cachedServiceAccount !== undefined) return cachedServiceAccount;
-  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
-  if (!raw) {
-    cachedServiceAccount = null;
-    return null;
+function parseServiceAccountJson(rawInput: string): Partial<ServiceAccount> | null {
+  let candidate = rawInput.trim();
+  if (
+    (candidate.startsWith("'") && candidate.endsWith("'")) ||
+    (candidate.startsWith('"') && candidate.endsWith('"'))
+  ) {
+    candidate = candidate.slice(1, -1).trim();
   }
   try {
-    const parsed = JSON.parse(raw) as Partial<ServiceAccount>;
-    if (
-      typeof parsed.project_id === "string" &&
-      parsed.project_id.trim() &&
-      typeof parsed.client_email === "string" &&
-      parsed.client_email.trim() &&
-      typeof parsed.private_key === "string" &&
-      parsed.private_key.includes("PRIVATE KEY")
-    ) {
-      cachedServiceAccount = {
-        project_id: parsed.project_id.trim(),
-        client_email: parsed.client_email.trim(),
-        private_key: parsed.private_key.replace(/\\n/g, "\n"),
-      };
-      return cachedServiceAccount;
-    }
+    return JSON.parse(candidate) as Partial<ServiceAccount>;
   } catch {
-    // Malformed env JSON; stay disabled without logging secrets
+    const escapedNewlines = candidate.replace(/\r\n/g, "\n").replace(/\n/g, "\\n");
+    try {
+      return JSON.parse(escapedNewlines) as Partial<ServiceAccount>;
+    } catch {
+      return null;
+    }
   }
-  cachedServiceAccount = null;
+}
+
+function loadServiceAccount(): ServiceAccount | null {
+  if (cachedServiceAccount) return cachedServiceAccount;
+  const raw = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (!raw) {
+    return null;
+  }
+  const parsed = parseServiceAccountJson(raw);
+  if (
+    parsed &&
+    typeof parsed.project_id === "string" &&
+    parsed.project_id.trim() &&
+    typeof parsed.client_email === "string" &&
+    parsed.client_email.trim() &&
+    typeof parsed.private_key === "string" &&
+    parsed.private_key.includes("PRIVATE KEY")
+  ) {
+    cachedServiceAccount = {
+      project_id: parsed.project_id.trim(),
+      client_email: parsed.client_email.trim(),
+      private_key: parsed.private_key.replace(/\\n/g, "\n"),
+    };
+    return cachedServiceAccount;
+  }
   return null;
 }
 
@@ -213,12 +228,33 @@ async function fetchTargetFcmToken(
   return typeof token === "string" && token.trim().length >= 20 ? token.trim() : null;
 }
 
+export async function checkRecipientBlockedServerSide(params: {
+  callerUid: string;
+  targetUserId: string;
+}): Promise<{ ok: boolean; blocked: boolean }> {
+  const sa = loadServiceAccount();
+  if (!sa) {
+    return { ok: false, blocked: false };
+  }
+  if (params.targetUserId === params.callerUid) {
+    return { ok: true, blocked: false };
+  }
+  const accessToken = await getGoogleAccessToken(sa);
+  const blocked = await isBlockedByTarget(
+    sa,
+    accessToken,
+    params.targetUserId,
+    params.callerUid
+  );
+  return { ok: true, blocked };
+}
+
 export async function sendHighPriorityFcmPush(params: {
   callerUid: string;
   targetUserId: string;
   type: "message" | "call";
   data: Record<string, string>;
-}): Promise<{ ok: boolean; reason?: string }> {
+}): Promise<{ ok: boolean; reason?: string; fcmErrorCode?: string }> {
   const sa = loadServiceAccount();
   if (!sa) {
     return { ok: false, reason: "not_configured" };
@@ -269,7 +305,23 @@ export async function sendHighPriorityFcmPush(params: {
   });
 
   if (!resp.ok) {
-    return { ok: false, reason: `fcm_${resp.status}` };
+    let fcmErrorCode = "";
+    try {
+      const errJson = (await resp.json()) as {
+        error?: { status?: string; details?: Array<{ errorCode?: string }> };
+      };
+      fcmErrorCode =
+        errJson?.error?.details?.find((d) => typeof d?.errorCode === "string")?.errorCode ||
+        errJson?.error?.status ||
+        "";
+    } catch {
+      // Ignore non-JSON error body
+    }
+    return {
+      ok: false,
+      reason: `fcm_${resp.status}`,
+      ...(fcmErrorCode ? { fcmErrorCode } : {}),
+    };
   }
   return { ok: true };
 }

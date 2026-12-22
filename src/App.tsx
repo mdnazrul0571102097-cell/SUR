@@ -13,6 +13,7 @@ import { authService, DEFAULT_PREFERENCES } from "./services/authService";
 import {
   BLOCKED_USERS_CHANGED_EVENT,
   dbService,
+  isRecipientBlockedError,
   type BlockedUsersEventDetail,
 } from "./services/dbService";
 import {
@@ -159,6 +160,7 @@ const MAX_SPLASH_WAIT_MS = 4500;
 
 function isSameOptimisticMessage(pending: Message, saved: Message): boolean {
   if (!pending.pendingSync) return false;
+  if (pending.id && saved.id && pending.id === saved.id) return true;
   if (pending.senderId !== saved.senderId || pending.type !== saved.type) return false;
   if (Math.abs((saved.createdAt || 0) - (pending.createdAt || 0)) > 45_000) {
     return false;
@@ -814,12 +816,11 @@ export default function App() {
         const isBlocked =
           !peerId.startsWith("grp_") && blockedUserIdsRef.current.has(peerId);
         const blockedAt = isBlocked ? blockedUserMapRef.current[peerId] || 0 : 0;
-        const msgs =
-          isBlocked && blockedAt > 0
-            ? rawMsgs.filter(
-                (m) => m.senderId === myUid || m.createdAt < blockedAt
-              )
-            : rawMsgs;
+        const msgs = isBlocked
+          ? rawMsgs.filter(
+              (m) => m.senderId === myUid || (blockedAt > 0 && m.createdAt < blockedAt)
+            )
+          : rawMsgs;
         setMessagesByPeer((prev) => ({
           ...prev,
           [peerId]: mergeServerAndPendingMessages(msgs, prev[peerId] || []),
@@ -834,10 +835,15 @@ export default function App() {
     []
   );
 
+  const flushingPendingIdsRef = useRef<Set<string>>(new Set());
+
   const flushPendingMessages = useCallback(async (token: string) => {
     if (pendingQueueRef.current.length === 0) return;
     const queue = [...pendingQueueRef.current];
     for (const pending of queue) {
+      if (!pending.id || flushingPendingIdsRef.current.has(pending.id)) continue;
+      if (!pendingQueueRef.current.some((p) => p.id === pending.id)) continue;
+      flushingPendingIdsRef.current.add(pending.id);
       try {
         const saved =
           pending.type === "voice" && pending.audioBase64
@@ -848,29 +854,51 @@ export default function App() {
                 pending.audioMimeType || "audio/webm",
                 pending.durationSec || 1,
                 pending.text,
-                { replyTo: pending.replyTo, isPrivate: pending.isPrivate }
+                {
+                  replyTo: pending.replyTo,
+                  isPrivate: pending.isPrivate,
+                  clientMsgId: pending.id,
+                  createdAt: pending.createdAt,
+                  isRetry: true,
+                }
               )
             : await dbService.sendTextMessage(token, pending.receiverId, pending.text, {
                 replyTo: pending.replyTo,
                 isPrivate: pending.isPrivate,
+                clientMsgId: pending.id,
+                createdAt: pending.createdAt,
+                isRetry: true,
               });
 
         pendingQueueRef.current = pendingQueueRef.current.filter(
-          (p) => p.id !== pending.id
+          (p) => p.id !== pending.id && p.id !== saved.id
         );
         setMessagesByPeer((prev) => {
           const existing = prev[pending.receiverId] || [];
           const withoutTemp = existing.filter((m) => m.id !== pending.id);
           const merged = mergeServerAndPendingMessages(
             withoutTemp.some((m) => m.id === saved.id)
-              ? withoutTemp
+              ? withoutTemp.map((m) => (m.id === saved.id ? saved : m))
               : [...withoutTemp, saved],
             []
           );
           return { ...prev, [pending.receiverId]: merged };
         });
-      } catch {
-        // Retry on next reconnect or online event
+      } catch (err) {
+        if (isRecipientBlockedError(err)) {
+          pendingQueueRef.current = pendingQueueRef.current.filter(
+            (p) => p.id !== pending.id
+          );
+          setMessagesByPeer((prev) => ({
+            ...prev,
+            [pending.receiverId]: (prev[pending.receiverId] || []).filter(
+              (m) => m.id !== pending.id
+            ),
+          }));
+        }
+        // Retry transient errors on next reconnect or online event
+      } finally {
+        flushingPendingIdsRef.current.delete(pending.id);
       }
     }
   }, []);
@@ -1334,13 +1362,23 @@ export default function App() {
     const token = sessionToken;
     const peerId = activePeerId;
 
-    return dbService.subscribeToPeerMessages(token, peerId, (liveMsgs) => {
+    return dbService.subscribeToPeerMessages(token, peerId, (rawLiveMsgs) => {
+      const myUid = sessionRef.current?.user.id;
+      const isBlocked =
+        !peerId.startsWith("grp_") && blockedUserIdsRef.current.has(peerId);
+      const blockedAt = isBlocked ? blockedUserMapRef.current[peerId] || 0 : 0;
+      const liveMsgs = isBlocked
+        ? rawLiveMsgs.filter(
+            (m) => m.senderId === myUid || (blockedAt > 0 && m.createdAt < blockedAt)
+          )
+        : rawLiveMsgs;
+
       setMessagesByPeer((prev) => ({
         ...prev,
         [peerId]: mergeServerAndPendingMessages(liveMsgs, prev[peerId] || []),
       }));
       const latest = liveMsgs[liveMsgs.length - 1];
-      if (latest) {
+      if (latest && !isBlocked) {
         setContacts((prev) =>
           prev.map((c) =>
             c.user.id === peerId
@@ -1658,17 +1696,22 @@ export default function App() {
       return;
     }
     let cancelled = false;
+    let verifiedRemoteToken = "";
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let syncInFlight = false;
+
     const persistFcmToken = async (rawToken: string) => {
       const clean = (rawToken || "").trim();
-      if (!clean || cancelled) return;
-      const existing = sessionRef.current?.user.preferences?.fcmToken;
-      if (existing === clean) return;
+      if (!clean || cancelled || syncInFlight) return;
+      if (verifiedRemoteToken === clean) return;
+      syncInFlight = true;
       try {
         const updatedUser = await authService.updatePreferences(sessionToken, {
           fcmToken: clean,
           fcmTokenUpdatedAt: Date.now(),
         });
         if (!cancelled && updatedUser) {
+          verifiedRemoteToken = clean;
           setSession((prev) =>
             prev && prev.user.id === updatedUser.id
               ? { ...prev, user: updatedUser }
@@ -1676,28 +1719,61 @@ export default function App() {
           );
         }
       } catch {
-        // Retry on next foreground or token refresh
+        if (!cancelled && !retryTimer) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            void refreshAndPersist();
+          }, 8000);
+        }
+      } finally {
+        syncInFlight = false;
       }
     };
 
-    const win = window as unknown as { __surPendingFcmToken?: string };
-    if (win.__surPendingFcmToken) {
-      const pending = win.__surPendingFcmToken;
-      win.__surPendingFcmToken = undefined;
-      void persistFcmToken(pending);
-    }
-    void getNativeFcmToken().then((tok) => {
-      if (tok) void persistFcmToken(tok);
-    });
+    const refreshAndPersist = async () => {
+      if (cancelled) return;
+      const win = window as unknown as { __surPendingFcmToken?: string };
+      if (win.__surPendingFcmToken) {
+        const pending = win.__surPendingFcmToken;
+        win.__surPendingFcmToken = undefined;
+        await persistFcmToken(pending);
+      }
+      const tok = await getNativeFcmToken();
+      if (tok) {
+        await persistFcmToken(tok);
+      } else if (!cancelled && !verifiedRemoteToken && !retryTimer) {
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          void refreshAndPersist();
+        }, 6000);
+      }
+    };
+
+    void refreshAndPersist();
 
     const onFcmRefresh = (ev: Event) => {
       const token = (ev as CustomEvent<{ token?: string }>).detail?.token;
       if (token) void persistFcmToken(token);
     };
+    const onForegroundOrOnline = () => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      void refreshAndPersist();
+    };
+
     window.addEventListener("surFcmTokenRefresh", onFcmRefresh);
+    window.addEventListener("online", onForegroundOrOnline);
+    document.addEventListener("visibilitychange", onForegroundOrOnline);
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       window.removeEventListener("surFcmTokenRefresh", onFcmRefresh);
+      window.removeEventListener("online", onForegroundOrOnline);
+      document.removeEventListener("visibilitychange", onForegroundOrOnline);
     };
   }, [sessionUserId, sessionToken, firebaseReady]);
 
@@ -1746,14 +1822,26 @@ export default function App() {
       const detail = (ev as CustomEvent<BlockedUsersEventDetail>).detail;
       if (detail?.targetUserId) {
         if (detail.action === "block") {
+          const nextBlockedAt = detail.blockedAt || Date.now();
           const nextMap = {
             ...blockedUserMapRef.current,
-            [detail.targetUserId]: detail.blockedAt || Date.now(),
+            [detail.targetUserId]: nextBlockedAt,
           };
           applyBlockedMap(nextMap);
+          const targetId = detail.targetUserId;
+          setMessagesByPeer((prev) => {
+            const existing = prev[targetId];
+            if (!existing) return prev;
+            const filtered = existing.filter(
+              (m) => m.senderId === sessionUserId || m.createdAt < nextBlockedAt
+            );
+            return filtered.length === existing.length
+              ? prev
+              : { ...prev, [targetId]: filtered };
+          });
           setContacts((prev) =>
             prev.map((c) =>
-              c.user.id === detail.targetUserId ? { ...c, unreadCount: 0 } : c
+              c.user.id === targetId ? { ...c, unreadCount: 0 } : c
             )
           );
           return;
@@ -2189,7 +2277,7 @@ export default function App() {
   const handleMessageSent = (msg: Message, tempId?: string) => {
     if (!session) return;
     pendingQueueRef.current = pendingQueueRef.current.filter(
-      (p) => p.id !== tempId && !isSameOptimisticMessage(p, msg)
+      (p) => p.id !== tempId && p.id !== msg.id && !isSameOptimisticMessage(p, msg)
     );
     const peerId = msg.receiverId;
     if (dismissedChatsRef.current[peerId]) {
@@ -2204,10 +2292,22 @@ export default function App() {
     }
     setMessagesByPeer((prev) => {
       const existing = prev[peerId] || [];
-      const filtered = existing.filter(
-        (m) => m.id !== tempId && m.id !== msg.id && !isSameOptimisticMessage(m, msg)
-      );
-      return { ...prev, [peerId]: [...filtered, msg] };
+      let replaced = false;
+      const next: Message[] = [];
+      for (const m of existing) {
+        if (m.id === tempId || m.id === msg.id || isSameOptimisticMessage(m, msg)) {
+          if (!replaced) {
+            next.push(msg);
+            replaced = true;
+          }
+          continue;
+        }
+        next.push(m);
+      }
+      if (!replaced) {
+        next.push(msg);
+      }
+      return { ...prev, [peerId]: next };
     });
     setContacts((prev) =>
       prev.map((c) =>
@@ -2658,6 +2758,9 @@ export default function App() {
               onQueueMessage={handleQueueMessage}
               onMessageSent={handleMessageSent}
               onDeleteMessage={(peerId, messageId) => {
+                pendingQueueRef.current = pendingQueueRef.current.filter(
+                  (p) => p.id !== messageId
+                );
                 setMessagesByPeer((prev) => {
                   const existing = prev[peerId] || [];
                   return {

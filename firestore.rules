@@ -14,6 +14,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isNotBlockedBy(targetUserId) {
+      return !exists(/databases/$(database)/documents/users/$(targetUserId)/blocked/$(request.auth.uid));
+    }
+
     function isValidId(id) {
       return id is string && id.size() > 0 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -297,13 +301,26 @@ service cloud.firestore {
       allow list: if isSignedIn() && request.auth.uid in resource.data.participantIds;
       allow create: if isSignedIn() && isValidId(conversationId)
         && isValidConversation(incoming(), conversationId)
-        && request.auth.uid in incoming().participantIds;
+        && request.auth.uid in incoming().participantIds
+        && (
+          incoming().isGroup == true
+          || !(incoming().lastMessage is map)
+          || incoming().lastMessage.senderId != request.auth.uid
+          || isNotBlockedBy(incoming().lastMessage.receiverId)
+        );
       allow update: if isSignedIn() && isValidId(conversationId)
         && request.auth.uid in existing().participantIds
         && isValidConversation(incoming(), conversationId)
         && incoming().id == existing().id
         && incoming().isGroup == existing().isGroup
-        && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'groupName', 'lastMessage', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['participantIds', 'groupName', 'lastMessage', 'updatedAt'])
+        && (
+          existing().isGroup == true
+          || !(incoming().lastMessage is map)
+          || incoming().lastMessage.senderId != request.auth.uid
+          || incoming().lastMessage == existing().lastMessage
+          || isNotBlockedBy(incoming().lastMessage.receiverId)
+        );
       allow delete: if isSignedIn() && isValidId(conversationId) && request.auth.uid in existing().participantIds;
 
       match /messages/{messageId} {
@@ -312,7 +329,8 @@ service cloud.firestore {
         allow create: if isValidId(conversationId) && isValidId(messageId)
           && isConversationParticipant(conversationId)
           && isValidMessage(incoming(), conversationId, messageId)
-          && incoming().senderId == request.auth.uid;
+          && incoming().senderId == request.auth.uid
+          && ((('isGroup' in incoming()) && incoming().isGroup == true) || isNotBlockedBy(incoming().receiverId));
         allow update: if isValidId(conversationId) && isValidId(messageId)
           && isConversationParticipant(conversationId)
           && isValidMessage(incoming(), conversationId, messageId)
@@ -344,6 +362,7 @@ service cloud.firestore {
       allow create: if isSignedIn() && isValidId(callId)
         && isValidCallSignal(incoming(), callId)
         && incoming().callerId == request.auth.uid
+        && isNotBlockedBy(incoming().calleeId)
         && incoming().status == 'ringing'
         && !('answer' in incoming())
         && !('endedBy' in incoming());

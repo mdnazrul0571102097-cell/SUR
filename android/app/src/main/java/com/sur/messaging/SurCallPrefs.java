@@ -71,7 +71,7 @@ final class SurCallPrefs {
         ed.putString(KEY_WHO_CAN_CALL, whoCanCallMe != null ? whoCanCallMe : "everyone");
         ed.putString(KEY_HIDDEN_IDS, hiddenIdsCsv != null ? hiddenIdsCsv : "");
         ed.putString(KEY_CONTACT_IDS, contactIdsCsv != null ? contactIdsCsv : "");
-        ed.apply();
+        ed.commit();
     }
 
     static void updateTokens(Context ctx, String idToken, String refreshToken) {
@@ -105,7 +105,7 @@ final class SurCallPrefs {
 
     static void saveFcmToken(Context ctx, String token) {
         if (ctx == null || token == null || token.trim().isEmpty()) return;
-        prefs(ctx).edit().putString(KEY_FCM_TOKEN, token.trim()).apply();
+        prefs(ctx).edit().putString(KEY_FCM_TOKEN, token.trim()).commit();
     }
 
     static String getFcmToken(Context ctx) {
