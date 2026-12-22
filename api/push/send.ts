@@ -366,30 +366,108 @@ async function isBlockedByTarget(
   }
 }
 
+interface TokenLookupResult {
+  token: string | null;
+  detail: string;
+}
+
 async function fetchTargetFcmToken(
   sa: ServiceAccount,
   accessToken: string,
   targetUserId: string
-): Promise<string | null> {
+): Promise<TokenLookupResult> {
   const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/databases/(default)/documents/users/${encodeURIComponent(targetUserId)}/private/settings`;
-  const resp = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    signal: AbortSignal.timeout(6_000),
-  });
-  if (!resp.ok) return null;
-  const doc = (await resp.json()) as {
-    fields?: {
-      preferences?: {
-        mapValue?: {
-          fields?: {
-            fcmToken?: { stringValue?: string };
+  try {
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(6_000),
+    });
+    if (!resp.ok) {
+      return { token: null, detail: `http_${resp.status}` };
+    }
+    const doc = (await resp.json()) as {
+      fields?: {
+        fcmToken?: { stringValue?: string };
+        preferences?: {
+          mapValue?: {
+            fields?: {
+              fcmToken?: { stringValue?: string };
+            };
           };
         };
       };
     };
-  };
-  const token = doc.fields?.preferences?.mapValue?.fields?.fcmToken?.stringValue;
-  return typeof token === "string" && token.trim().length >= 20 ? token.trim() : null;
+    const prefsFields = doc.fields?.preferences?.mapValue?.fields;
+    const rawNested = prefsFields?.fcmToken?.stringValue;
+    const rawTop = doc.fields?.fcmToken?.stringValue;
+    const chosen = typeof rawNested === "string" && rawNested.trim()
+      ? rawNested
+      : typeof rawTop === "string" && rawTop.trim()
+        ? rawTop
+        : null;
+    if (chosen === null) {
+      if (!doc.fields?.preferences?.mapValue?.fields) {
+        return { token: null, detail: "missing_prefs" };
+      }
+      if (!("fcmToken" in (prefsFields || {}))) {
+        return { token: null, detail: "missing_field" };
+      }
+      return { token: null, detail: "empty_token" };
+    }
+    const trimmed = chosen.trim();
+    if (trimmed.length < 20) {
+      return { token: null, detail: `short_token_${trimmed.length}` };
+    }
+    return { token: trimmed, detail: "ok" };
+  } catch (err) {
+    return {
+      token: null,
+      detail: `exception_${err instanceof Error ? err.name : "unknown"}`,
+    };
+  }
+}
+
+async function saveUserFcmTokenAdmin(
+  sa: ServiceAccount,
+  accessToken: string,
+  userId: string,
+  fcmToken: string
+): Promise<{ ok: boolean; status: number; code?: string }> {
+  const nowMs = Date.now();
+  const baseUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/databases/(default)/documents/users/${encodeURIComponent(userId)}/private/settings`;
+  const url = `${baseUrl}?updateMask.fieldPaths=preferences.fcmToken&updateMask.fieldPaths=preferences.fcmTokenUpdatedAt&updateMask.fieldPaths=updatedAt`;
+  const resp = await fetch(url, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      fields: {
+        updatedAt: { integerValue: String(nowMs) },
+        preferences: {
+          mapValue: {
+            fields: {
+              fcmToken: { stringValue: fcmToken },
+              fcmTokenUpdatedAt: { integerValue: String(nowMs) },
+            },
+          },
+        },
+      },
+    }),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (resp.ok) {
+    return { ok: true, status: resp.status };
+  }
+  let code = "";
+  try {
+    const errJson = (await resp.json()) as { error?: { status?: string } };
+    code = errJson?.error?.status || "";
+  } catch {
+    // Ignore non-JSON error body
+  }
+  return { ok: false, status: resp.status, ...(code ? { code } : {}) };
 }
 
 export default async function handler(
@@ -448,7 +526,56 @@ export default async function handler(
   }
 
   const body = await readJsonBody(req);
-  const mode = body.mode === "check_block" ? "check_block" : "push";
+  const mode =
+    body.mode === "check_block"
+      ? "check_block"
+      : body.mode === "register_token"
+        ? "register_token"
+        : body.mode === "client_token_status"
+          ? "client_token_status"
+          : "push";
+
+  if (mode === "client_token_status") {
+    const rawCode = typeof body.errorCode === "string" ? body.errorCode : "empty";
+    const safeCode = rawCode.replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 80);
+    console.warn(`[SUR Push] client_token_error=${safeCode}`);
+    sendJson(res, 200, { ok: true });
+    return;
+  }
+
+  if (mode === "register_token") {
+    const fcmToken =
+      typeof body.fcmToken === "string" ? body.fcmToken.trim() : "";
+    if (fcmToken.length < 20 || fcmToken.length > 512) {
+      sendJson(res, 400, { ok: false, error: "Invalid fcmToken." });
+      return;
+    }
+    try {
+      const accessToken = await getGoogleAccessToken(sa);
+      const saved = await saveUserFcmTokenAdmin(sa, accessToken, callerUid, fcmToken);
+      if (!saved.ok) {
+        console.error(
+          `[SUR Push] token_register_failed status=${saved.status} code=${saved.code || "unknown"}`
+        );
+        sendJson(res, 502, {
+          ok: false,
+          reason: `firestore_${saved.status}`,
+          ...(saved.code ? { code: saved.code } : {}),
+        });
+        return;
+      }
+      console.log(`[SUR Push] token_registered len=${fcmToken.length}`);
+      sendJson(res, 200, { ok: true });
+      return;
+    } catch (err) {
+      console.error(
+        `[SUR Push] token_register_exception: ${err instanceof Error ? err.message : "unknown"}`
+      );
+      sendJson(res, 502, { ok: false, error: "Token registration failed." });
+      return;
+    }
+  }
+
   const targetUserId =
     typeof body.targetUserId === "string" ? body.targetUserId.trim() : "";
   if (!/^[a-zA-Z0-9_-]{4,128}$/.test(targetUserId)) {
@@ -507,12 +634,13 @@ export default async function handler(
       sendJson(res, 200, { ok: false, reason: "blocked" });
       return;
     }
-    const fcmToken = await fetchTargetFcmToken(sa, accessToken, targetUserId);
-    if (!fcmToken) {
-      console.warn(`[SUR Push] no_token type=${pushType}`);
-      sendJson(res, 200, { ok: false, reason: "no_token" });
+    const tokenResult = await fetchTargetFcmToken(sa, accessToken, targetUserId);
+    if (!tokenResult.token) {
+      console.warn(`[SUR Push] no_token type=${pushType} detail=${tokenResult.detail}`);
+      sendJson(res, 200, { ok: false, reason: "no_token", detail: tokenResult.detail });
       return;
     }
+    const fcmToken = tokenResult.token;
 
     const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
     const fcmResp = await fetch(endpoint, {

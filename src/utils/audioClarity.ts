@@ -101,31 +101,12 @@ export function buildCleanAudioConstraints(weakNet: boolean): MediaTrackConstrai
  * AEC, Noise Suppression, and AGC run smoothly without WebView AudioTrack crashes.
  */
 export function buildCallAudioConstraints(): MediaTrackConstraints {
-  const base: MediaTrackConstraints = {
+  return {
     echoCancellation: true,
     noiseSuppression: true,
     autoGainControl: true,
     channelCount: { ideal: 1 },
-    // Chromium/WebView hardware AEC3 + Noise Suppression + Highpass Filter flags in `advanced`
-    // so standards-only engines never reject top-level constraints while Android WebView engages full DSP.
-    advanced: [
-      {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        googEchoCancellation: true,
-        googEchoCancellation2: true,
-        googDAEchoCancellation: true,
-        googNoiseSuppression: true,
-        googNoiseSuppression2: true,
-        googHighpassFilter: true,
-        googTypingNoiseDetection: true,
-        googAutoGainControl: true,
-        googAutoGainControl2: true,
-      } as unknown as MediaTrackConstraints,
-    ],
   };
-  return base;
 }
 
 /**

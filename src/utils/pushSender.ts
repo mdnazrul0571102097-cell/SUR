@@ -31,7 +31,7 @@ export async function checkRecipientAllowsDelivery(
     const idToken = await user.getIdToken();
     const controller =
       typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 2000) : null;
     try {
       const resp = await fetch(apiUrl("/api/push/send"), {
         method: "POST",
@@ -59,6 +59,67 @@ export async function checkRecipientAllowsDelivery(
   } catch {
     return { allowed: true };
   }
+}
+
+export async function registerPushTokenOnServer(
+  fcmToken: string
+): Promise<boolean> {
+  const clean = (fcmToken || "").trim();
+  if (clean.length < 20 || isBrowserOffline() || isStandaloneNative()) {
+    return false;
+  }
+  const user = firebaseAuth.currentUser;
+  if (!user) return false;
+  try {
+    const idToken = await user.getIdToken();
+    const controller =
+      typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    try {
+      const resp = await fetch(apiUrl("/api/push/send"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          mode: "register_token",
+          fcmToken: clean,
+        }),
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (!resp.ok) return false;
+      const data = (await resp.json().catch(() => null)) as PushSendResult | null;
+      return Boolean(data?.ok === true);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+export function reportClientTokenErrorBestEffort(errorCode: string): void {
+  if (isBrowserOffline() || isStandaloneNative()) return;
+  const user = firebaseAuth.currentUser;
+  if (!user) return;
+  const safeCode = (errorCode || "empty").replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 80);
+  void user
+    .getIdToken()
+    .then((idToken) =>
+      fetch(apiUrl("/api/push/send"), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          mode: "client_token_status",
+          errorCode: safeCode,
+        }),
+      })
+    )
+    .catch(() => {});
 }
 
 export function sendHighPriorityPushBestEffort(payload: {

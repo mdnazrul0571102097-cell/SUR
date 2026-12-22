@@ -52,7 +52,7 @@ import {
   dismissIncomingCallOverlayNotification,
   dispatchBackgroundMessageNotification,
   formatIncomingMessagePreview,
-  getNativeFcmToken,
+  getNativeFcmTokenDetailed,
   hasNativeIncomingCallNotification,
   hasNativeMessageNotification,
   isAppBackgrounded,
@@ -63,6 +63,10 @@ import {
   syncNativeCallWatchCredentials,
   type PendingNativeCallAction,
 } from "./utils/notifications";
+import {
+  registerPushTokenOnServer,
+  reportClientTokenErrorBestEffort,
+} from "./utils/pushSender";
 import {
   clearLocalAppLock,
   clearLocalHiddenLock,
@@ -391,12 +395,20 @@ export default function App() {
 
       let targetPeer = peer;
       if (peer.id && !peer.id.startsWith("grp_")) {
-        const fresh = await dbService.getFreshUserProfile(currentSession.token, peer.id);
+        let fresh: User | null = null;
+        try {
+          fresh = await Promise.race<User | null>([
+            dbService.getFreshUserProfile(currentSession.token, peer.id),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
+          ]);
+        } catch {
+          fresh = null;
+        }
         if (fresh) {
           targetPeer = { ...peer, ...fresh };
           setContacts((prev) =>
             prev.map((c) =>
-              c.user.id === fresh.id ? { ...c, user: { ...c.user, ...fresh } } : c
+              c.user.id === fresh!.id ? { ...c, user: { ...c.user, ...fresh! } } : c
             )
           );
         }
@@ -1696,30 +1708,44 @@ export default function App() {
       return;
     }
     let cancelled = false;
-    let verifiedRemoteToken = "";
+    let verifiedServerToken = "";
+    let verifiedClientToken = "";
+    let lastReportedError = "";
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let syncInFlight = false;
 
     const persistFcmToken = async (rawToken: string) => {
       const clean = (rawToken || "").trim();
       if (!clean || cancelled || syncInFlight) return;
-      if (verifiedRemoteToken === clean) return;
+      if (verifiedServerToken === clean && verifiedClientToken === clean) return;
       syncInFlight = true;
       try {
-        const updatedUser = await authService.updatePreferences(sessionToken, {
-          fcmToken: clean,
-          fcmTokenUpdatedAt: Date.now(),
-        });
-        if (!cancelled && updatedUser) {
-          verifiedRemoteToken = clean;
-          setSession((prev) =>
-            prev && prev.user.id === updatedUser.id
-              ? { ...prev, user: updatedUser }
-              : prev
-          );
-        }
-      } catch {
-        if (!cancelled && !retryTimer) {
+        const [serverOk, clientOk] = await Promise.all([
+          verifiedServerToken === clean
+            ? Promise.resolve(true)
+            : registerPushTokenOnServer(clean).catch(() => false),
+          verifiedClientToken === clean
+            ? Promise.resolve(true)
+            : authService
+                .updatePreferences(sessionToken, {
+                  fcmToken: clean,
+                  fcmTokenUpdatedAt: Date.now(),
+                })
+                .then((updatedUser) => {
+                  if (!cancelled && updatedUser) {
+                    setSession((prev) =>
+                      prev && prev.user.id === updatedUser.id
+                        ? { ...prev, user: updatedUser }
+                        : prev
+                    );
+                  }
+                  return Boolean(updatedUser);
+                })
+                .catch(() => false),
+        ]);
+        if (serverOk) verifiedServerToken = clean;
+        if (clientOk) verifiedClientToken = clean;
+        if (!cancelled && (!serverOk || !clientOk) && !retryTimer) {
           retryTimer = setTimeout(() => {
             retryTimer = null;
             void refreshAndPersist();
@@ -1738,14 +1764,20 @@ export default function App() {
         win.__surPendingFcmToken = undefined;
         await persistFcmToken(pending);
       }
-      const tok = await getNativeFcmToken();
+      const { token: tok, error } = await getNativeFcmTokenDetailed();
       if (tok) {
         await persistFcmToken(tok);
-      } else if (!cancelled && !verifiedRemoteToken && !retryTimer) {
-        retryTimer = setTimeout(() => {
-          retryTimer = null;
-          void refreshAndPersist();
-        }, 6000);
+      } else {
+        if (error && error !== "no_native_plugin" && error !== lastReportedError) {
+          lastReportedError = error;
+          reportClientTokenErrorBestEffort(error);
+        }
+        if (!cancelled && !verifiedServerToken && !verifiedClientToken && !retryTimer) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            void refreshAndPersist();
+          }, 6000);
+        }
       }
     };
 

@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-D4MR6jNG.js","assets/volume-x-BFPBF0hN.js","assets/share-2-Db68bfyy.js","assets/mediaCompress-DWq9bIbb.js","assets/volume-2-BMHZNhWI.js","assets/ChatRoom-D4nAXc51.js","assets/wallpaperPresets-C_FCmh92.js","assets/shield-alert-0U6tVHbp.js","assets/sparkles-BRiWg_g6.js","assets/VoiceCallModal-CZ_9RWov.js","assets/smartphone-PCkMkdGZ.js","assets/ProfileModal-DMWNnckK.js","assets/AppLockScreen-BQSOMoMS.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-Bbru7QhR.js","assets/volume-x-CpON3rRi.js","assets/share-2-C3uBU4wm.js","assets/mediaCompress-BX1lqsFu.js","assets/volume-2-CLKuPVka.js","assets/ChatRoom-VGrxrkg1.js","assets/wallpaperPresets-Dz9bwocj.js","assets/shield-alert-58vtv9lL.js","assets/sparkles-CclJ7rF5.js","assets/VoiceCallModal-BoitzYQO.js","assets/smartphone-C4LELXCM.js","assets/ProfileModal-Pg4Z2hQH.js","assets/AppLockScreen-BTeHjYOt.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -80443,7 +80443,7 @@ async function checkRecipientAllowsDelivery(targetUserId) {
 	try {
 		const idToken = await user.getIdToken();
 		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-		const timer = controller ? setTimeout(() => controller.abort(), 4500) : null;
+		const timer = controller ? setTimeout(() => controller.abort(), 2e3) : null;
 		try {
 			const resp = await fetch(apiUrl("/api/push/send"), {
 				method: "POST",
@@ -80470,6 +80470,55 @@ async function checkRecipientAllowsDelivery(targetUserId) {
 	} catch {
 		return { allowed: true };
 	}
+}
+async function registerPushTokenOnServer(fcmToken) {
+	const clean = (fcmToken || "").trim();
+	if (clean.length < 20 || isBrowserOffline() || isStandaloneNative()) return false;
+	const user = firebaseAuth.currentUser;
+	if (!user) return false;
+	try {
+		const idToken = await user.getIdToken();
+		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+		const timer = controller ? setTimeout(() => controller.abort(), 8e3) : null;
+		try {
+			const resp = await fetch(apiUrl("/api/push/send"), {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${idToken}`
+				},
+				body: JSON.stringify({
+					mode: "register_token",
+					fcmToken: clean
+				}),
+				...controller ? { signal: controller.signal } : {}
+			});
+			if (!resp.ok) return false;
+			const data = await resp.json().catch(() => null);
+			return Boolean(data?.ok === true);
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
+	} catch {
+		return false;
+	}
+}
+function reportClientTokenErrorBestEffort(errorCode) {
+	if (isBrowserOffline() || isStandaloneNative()) return;
+	const user = firebaseAuth.currentUser;
+	if (!user) return;
+	const safeCode = (errorCode || "empty").replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 80);
+	user.getIdToken().then((idToken) => fetch(apiUrl("/api/push/send"), {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			Authorization: `Bearer ${idToken}`
+		},
+		body: JSON.stringify({
+			mode: "client_token_status",
+			errorCode: safeCode
+		})
+	})).catch(() => {});
 }
 function sendHighPriorityPushBestEffort(payload) {
 	if (!payload.targetUserId || payload.targetUserId.startsWith("grp_")) return;
@@ -85308,21 +85357,7 @@ function buildCallAudioConstraints() {
 		echoCancellation: true,
 		noiseSuppression: true,
 		autoGainControl: true,
-		channelCount: { ideal: 1 },
-		advanced: [{
-			echoCancellation: true,
-			noiseSuppression: true,
-			autoGainControl: true,
-			googEchoCancellation: true,
-			googEchoCancellation2: true,
-			googDAEchoCancellation: true,
-			googNoiseSuppression: true,
-			googNoiseSuppression2: true,
-			googHighpassFilter: true,
-			googTypingNoiseDetection: true,
-			googAutoGainControl: true,
-			googAutoGainControl2: true
-		}]
+		channelCount: { ideal: 1 }
 	};
 }
 /**
@@ -85457,10 +85492,6 @@ function buildRtcConfiguration() {
 	const iceServers = [{ urls: [
 		"stun:stun.l.google.com:19302",
 		"stun:stun1.l.google.com:19302",
-		"stun:stun2.l.google.com:19302",
-		"stun:stun3.l.google.com:19302",
-		"stun:stun4.l.google.com:19302",
-		"stun:global.stun.twilio.com:3478",
 		"stun:stun.cloudflare.com:3478"
 	] }];
 	const env = {
@@ -85478,7 +85509,7 @@ function buildRtcConfiguration() {
 	});
 	return {
 		iceServers,
-		iceCandidatePoolSize: 8,
+		iceCandidatePoolSize: 2,
 		bundlePolicy: "max-bundle",
 		rtcpMuxPolicy: "require"
 	};
@@ -86349,14 +86380,25 @@ function notifyNativeAppForeground(foreground) {
 	if (!nativePlugin?.setAppForeground) return;
 	nativePlugin.setAppForeground({ foreground }).catch(() => {});
 }
-async function getNativeFcmToken() {
+async function getNativeFcmTokenDetailed() {
 	const nativePlugin = getSurBackPlugin();
-	if (!nativePlugin?.getFcmToken) return "";
+	if (!nativePlugin?.getFcmToken) return {
+		token: "",
+		error: "no_native_plugin"
+	};
 	try {
 		const res = await nativePlugin.getFcmToken();
-		return typeof res?.token === "string" ? res.token.trim() : "";
-	} catch {
-		return "";
+		const token = typeof res?.token === "string" ? res.token.trim() : "";
+		const error = typeof res?.error === "string" && res.error.trim() ? res.error.trim() : void 0;
+		return {
+			token,
+			...error ? { error } : {}
+		};
+	} catch (err) {
+		return {
+			token: "",
+			error: err instanceof Error ? err.message.slice(0, 80) : "get_fcm_threw"
+		};
 	}
 }
 // src/assets/images/sur_splash_logo.png
@@ -86469,12 +86511,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-D4MR6jNG.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-BcSfaB9r.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-D4nAXc51.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-CZ_9RWov.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-DMWNnckK.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BQSOMoMS.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-Bbru7QhR.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-Cd6t_mcV.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-VGrxrkg1.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-BoitzYQO.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-Pg4Z2hQH.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BTeHjYOt.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -86668,7 +86710,12 @@ function App() {
 		if (!currentSession?.user) return;
 		let targetPeer = peer;
 		if (peer.id && !peer.id.startsWith("grp_")) {
-			const fresh = await dbService.getFreshUserProfile(currentSession.token, peer.id);
+			let fresh = null;
+			try {
+				fresh = await Promise.race([dbService.getFreshUserProfile(currentSession.token, peer.id), new Promise((resolve) => setTimeout(() => resolve(null), 1800))]);
+			} catch {
+				fresh = null;
+			}
 			if (fresh) {
 				targetPeer = {
 					...peer,
@@ -87523,28 +87570,30 @@ function App() {
 	(0, import_react.useEffect)(() => {
 		if (!sessionUserId || !sessionToken || !firebaseReady || sessionToken.startsWith("local_tok_")) return;
 		let cancelled = false;
-		let verifiedRemoteToken = "";
+		let verifiedServerToken = "";
+		let verifiedClientToken = "";
+		let lastReportedError = "";
 		let retryTimer = null;
 		let syncInFlight = false;
 		const persistFcmToken = async (rawToken) => {
 			const clean = (rawToken || "").trim();
 			if (!clean || cancelled || syncInFlight) return;
-			if (verifiedRemoteToken === clean) return;
+			if (verifiedServerToken === clean && verifiedClientToken === clean) return;
 			syncInFlight = true;
 			try {
-				const updatedUser = await authService.updatePreferences(sessionToken, {
+				const [serverOk, clientOk] = await Promise.all([verifiedServerToken === clean ? Promise.resolve(true) : registerPushTokenOnServer(clean).catch(() => false), verifiedClientToken === clean ? Promise.resolve(true) : authService.updatePreferences(sessionToken, {
 					fcmToken: clean,
 					fcmTokenUpdatedAt: Date.now()
-				});
-				if (!cancelled && updatedUser) {
-					verifiedRemoteToken = clean;
-					setSession((prev) => prev && prev.user.id === updatedUser.id ? {
+				}).then((updatedUser) => {
+					if (!cancelled && updatedUser) setSession((prev) => prev && prev.user.id === updatedUser.id ? {
 						...prev,
 						user: updatedUser
 					} : prev);
-				}
-			} catch {
-				if (!cancelled && !retryTimer) retryTimer = setTimeout(() => {
+					return Boolean(updatedUser);
+				}).catch(() => false)]);
+				if (serverOk) verifiedServerToken = clean;
+				if (clientOk) verifiedClientToken = clean;
+				if (!cancelled && (!serverOk || !clientOk) && !retryTimer) retryTimer = setTimeout(() => {
 					retryTimer = null;
 					refreshAndPersist();
 				}, 8e3);
@@ -87560,12 +87609,18 @@ function App() {
 				win.__surPendingFcmToken = void 0;
 				await persistFcmToken(pending);
 			}
-			const tok = await getNativeFcmToken();
+			const { token: tok, error } = await getNativeFcmTokenDetailed();
 			if (tok) await persistFcmToken(tok);
-			else if (!cancelled && !verifiedRemoteToken && !retryTimer) retryTimer = setTimeout(() => {
-				retryTimer = null;
-				refreshAndPersist();
-			}, 6e3);
+			else {
+				if (error && error !== "no_native_plugin" && error !== lastReportedError) {
+					lastReportedError = error;
+					reportClientTokenErrorBestEffort(error);
+				}
+				if (!cancelled && !verifiedServerToken && !verifiedClientToken && !retryTimer) retryTimer = setTimeout(() => {
+					retryTimer = null;
+					refreshAndPersist();
+				}, 6e3);
+			}
 		};
 		refreshAndPersist();
 		const onFcmRefresh = (ev) => {

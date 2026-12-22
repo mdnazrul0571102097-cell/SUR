@@ -52,7 +52,7 @@ interface SurBackNotificationsPlugin {
     blockedIdsCsv?: string;
   }) => Promise<void>;
   saveBlockedUsers?: (opts: { blockedIdsCsv: string }) => Promise<void>;
-  getFcmToken?: () => Promise<{ token?: string }>;
+  getFcmToken?: () => Promise<{ token?: string; error?: string }>;
   clearCallWatchCredentials?: () => Promise<void>;
   consumePendingCallAction?: () => Promise<{
     hasAction?: boolean;
@@ -412,13 +412,30 @@ export function notifyNativeAppForeground(foreground: boolean): void {
   nativePlugin.setAppForeground({ foreground }).catch(() => {});
 }
 
-export async function getNativeFcmToken(): Promise<string> {
+export async function getNativeFcmTokenDetailed(): Promise<{
+  token: string;
+  error?: string;
+}> {
   const nativePlugin = getSurBackPlugin();
-  if (!nativePlugin?.getFcmToken) return "";
+  if (!nativePlugin?.getFcmToken) {
+    return { token: "", error: "no_native_plugin" };
+  }
   try {
     const res = await nativePlugin.getFcmToken();
-    return typeof res?.token === "string" ? res.token.trim() : "";
-  } catch {
-    return "";
+    const token = typeof res?.token === "string" ? res.token.trim() : "";
+    const error = typeof res?.error === "string" && res.error.trim()
+      ? res.error.trim()
+      : undefined;
+    return { token, ...(error ? { error } : {}) };
+  } catch (err) {
+    return {
+      token: "",
+      error: err instanceof Error ? err.message.slice(0, 80) : "get_fcm_threw",
+    };
   }
+}
+
+export async function getNativeFcmToken(): Promise<string> {
+  const res = await getNativeFcmTokenDetailed();
+  return res.token;
 }

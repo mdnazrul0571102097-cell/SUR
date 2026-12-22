@@ -260,6 +260,7 @@ async function fetchTargetFcmToken(
   if (!resp.ok) return null;
   const doc = (await resp.json()) as {
     fields?: {
+      fcmToken?: { stringValue?: string };
       preferences?: {
         mapValue?: {
           fields?: {
@@ -269,7 +270,9 @@ async function fetchTargetFcmToken(
       };
     };
   };
-  const token = doc.fields?.preferences?.mapValue?.fields?.fcmToken?.stringValue;
+  const nested = doc.fields?.preferences?.mapValue?.fields?.fcmToken?.stringValue;
+  const top = doc.fields?.fcmToken?.stringValue;
+  const token = typeof nested === "string" && nested.trim() ? nested : top;
   return typeof token === "string" && token.trim().length >= 20 ? token.trim() : null;
 }
 
