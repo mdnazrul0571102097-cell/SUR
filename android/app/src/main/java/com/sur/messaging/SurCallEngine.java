@@ -88,18 +88,19 @@ final class SurCallEngine {
         void onEngineEvent(JSObject event);
     }
 
+    private static final Object HANDLER_LOCK = new Object();
     private static final Object ENGINE_LOCK = new Object();
     private static final Object AUDIO_ROUTE_LOCK = new Object();
     private static final Object AUDIO_ROUTE_TOKEN = new Object();
 
-    private static Context appContext = null;
-    private static EventListener eventListener = null;
+    private static volatile Context appContext = null;
+    private static volatile EventListener eventListener = null;
 
     // Singleton factory / ADM / EGL resources (created once and reused across calls)
     private static volatile boolean factoryInitialized = false;
-    private static EglBase rootEglBase = null;
-    private static JavaAudioDeviceModule audioDeviceModule = null;
-    private static PeerConnectionFactory peerConnectionFactory = null;
+    private static volatile EglBase rootEglBase = null;
+    private static volatile JavaAudioDeviceModule audioDeviceModule = null;
+    private static volatile PeerConnectionFactory peerConnectionFactory = null;
 
     // Dedicated worker threads so AudioManager / WebRTC never block main thread
     private static HandlerThread engineThread = null;
@@ -118,19 +119,20 @@ final class SurCallEngine {
     private static volatile boolean activeCameraEnabled = true;
     private static volatile boolean activeFrontCamera = true;
     private static volatile boolean audioMediaActive = false;
+    private static volatile boolean audioInitialRoutePicked = false;
 
     private static PeerConnection peerConnection = null;
     private static AudioSource localAudioSource = null;
     private static AudioTrack localAudioTrack = null;
     private static VideoSource localVideoSource = null;
-    private static VideoTrack localVideoTrack = null;
+    private static volatile VideoTrack localVideoTrack = null;
     private static VideoCapturer videoCapturer = null;
     private static SurfaceTextureHelper surfaceTextureHelper = null;
-    private static VideoTrack remoteVideoTrack = null;
-    private static boolean hasRemoteVideoFrame = false;
-    private static boolean hasLocalVideoFrame = false;
+    private static volatile VideoTrack remoteVideoTrack = null;
+    private static volatile boolean hasRemoteVideoFrame = false;
+    private static volatile boolean hasLocalVideoFrame = false;
     private static boolean camera1FallbackAttempted = false;
-    private static boolean remoteDescriptionSet = false;
+    private static volatile boolean remoteDescriptionSet = false;
     private static final List<IceCandidate> queuedRemoteCandidates = new ArrayList<>();
     private static boolean localMediaPausedForRingback = false;
 
@@ -189,18 +191,16 @@ final class SurCallEngine {
     private SurCallEngine() {}
 
     static void initContext(Context ctx, EventListener listener) {
-        synchronized (ENGINE_LOCK) {
-            if (ctx != null && appContext == null) {
-                appContext = ctx.getApplicationContext();
-            }
-            if (listener != null) {
-                eventListener = listener;
-            }
+        if (ctx != null && appContext == null) {
+            appContext = ctx.getApplicationContext();
+        }
+        if (listener != null) {
+            eventListener = listener;
         }
     }
 
     private static Handler getEngineHandler() {
-        synchronized (ENGINE_LOCK) {
+        synchronized (HANDLER_LOCK) {
             if (engineThread == null || !engineThread.isAlive()) {
                 engineThread = new HandlerThread("SurCallEngine");
                 engineThread.start();
@@ -433,77 +433,98 @@ final class SurCallEngine {
 
     static void attachWebViewOverlay(Activity activity, WebView webView) {
         if (activity == null || webView == null) return;
-        mainHandler.post(() -> {
-            try {
-                if (activity.isFinishing() || activity.isDestroyed()) return;
-                synchronized (ENGINE_LOCK) {
-                    if (!ensureFactoryInitializedLocked(activity)) return;
-                }
-                attachedActivityRef = new WeakReference<>(activity);
-                if (attachedWebView == webView && videoOverlayContainer != null && mainRenderer != null && pipRenderer != null) {
-                    return;
-                }
-                if (!(webView.getParent() instanceof ViewGroup)) return;
-                ViewGroup parent = (ViewGroup) webView.getParent();
+        final Context safeCtx = activity.getApplicationContext();
+        if (appContext == null && safeCtx != null) {
+            appContext = safeCtx;
+        }
+        final WeakReference<Activity> actRef = new WeakReference<>(activity);
+        final WeakReference<WebView> webRef = new WeakReference<>(webView);
+        if (factoryInitialized && rootEglBase != null) {
+            mainHandler.post(() -> attachWebViewOverlayOnUiThread(actRef.get(), webRef.get()));
+            return;
+        }
+        // Initialize WebRTC factory / ADM / EGL on background thread so Main UI thread NEVER blocks
+        getEngineHandler().post(() -> {
+            synchronized (ENGINE_LOCK) {
+                ensureFactoryInitializedLocked(safeCtx);
+            }
+            mainHandler.post(() -> attachWebViewOverlayOnUiThread(actRef.get(), webRef.get()));
+        });
+    }
 
-                if (videoOverlayContainer != null && videoOverlayContainer.getParent() instanceof ViewGroup) {
-                    ((ViewGroup) videoOverlayContainer.getParent()).removeView(videoOverlayContainer);
-                }
+    private static void attachWebViewOverlayOnUiThread(Activity activity, WebView webView) {
+        if (activity == null || webView == null) return;
+        try {
+            if (activity.isFinishing() || activity.isDestroyed()) return;
+            final EglBase egl = rootEglBase;
+            if (egl == null) return;
+            final EglBase.Context eglCtx = egl.getEglBaseContext();
+            if (eglCtx == null) return;
 
-                attachedWebView = webView;
-                FrameLayout container = new FrameLayout(activity);
-                container.setBackgroundColor(Color.parseColor("#0F172A"));
-                container.setVisibility(View.GONE);
-                ViewGroup.LayoutParams containerLp = new ViewGroup.LayoutParams(
+            attachedActivityRef = new WeakReference<>(activity);
+            if (attachedWebView == webView && videoOverlayContainer != null && mainRenderer != null && pipRenderer != null) {
+                return;
+            }
+            if (!(webView.getParent() instanceof ViewGroup)) return;
+            ViewGroup parent = (ViewGroup) webView.getParent();
+
+            if (videoOverlayContainer != null && videoOverlayContainer.getParent() instanceof ViewGroup) {
+                ((ViewGroup) videoOverlayContainer.getParent()).removeView(videoOverlayContainer);
+            }
+
+            attachedWebView = webView;
+            FrameLayout container = new FrameLayout(activity);
+            container.setBackgroundColor(Color.parseColor("#0F172A"));
+            container.setVisibility(View.GONE);
+            ViewGroup.LayoutParams containerLp = new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            );
+
+            SurfaceViewRenderer mainR = new SurfaceViewRenderer(activity);
+            mainR.init(eglCtx, null);
+            mainR.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
+            mainR.setEnableHardwareScaler(true);
+            mainR.setZOrderMediaOverlay(false);
+            mainR.setVisibility(View.GONE);
+            container.addView(
+                mainR,
+                new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
-                );
+                )
+            );
 
-                SurfaceViewRenderer mainR = new SurfaceViewRenderer(activity);
-                mainR.init(rootEglBase.getEglBaseContext(), null);
-                mainR.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
-                mainR.setEnableHardwareScaler(true);
-                mainR.setZOrderMediaOverlay(false);
-                mainR.setVisibility(View.GONE);
-                container.addView(
-                    mainR,
-                    new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                );
-
-                SurfaceViewRenderer pipR = new SurfaceViewRenderer(activity);
-                pipR.init(rootEglBase.getEglBaseContext(), null);
-                pipR.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
-                pipR.setEnableHardwareScaler(true);
-                pipR.setZOrderMediaOverlay(true);
-                pipR.setVisibility(View.GONE);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    final float radiusPx = 16f * activity.getResources().getDisplayMetrics().density;
-                    pipR.setOutlineProvider(new ViewOutlineProvider() {
-                        @Override
-                        public void getOutline(View view, Outline outline) {
-                            outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
-                        }
-                    });
-                    pipR.setClipToOutline(true);
-                }
-                container.addView(pipR, new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.LEFT));
-
-                // Insert directly behind WebView so WebView stays on top of SurfaceViews
-                int webIndex = parent.indexOfChild(webView);
-                if (webIndex < 0) webIndex = 0;
-                parent.addView(container, webIndex, containerLp);
-
-                videoOverlayContainer = container;
-                mainRenderer = mainR;
-                pipRenderer = pipR;
-                syncRenderersOnUiThread();
-            } catch (Throwable t) {
-                Log.w(TAG, "attachWebViewOverlay failed", t);
+            SurfaceViewRenderer pipR = new SurfaceViewRenderer(activity);
+            pipR.init(eglCtx, null);
+            pipR.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
+            pipR.setEnableHardwareScaler(true);
+            pipR.setZOrderMediaOverlay(true);
+            pipR.setVisibility(View.GONE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                final float radiusPx = 16f * activity.getResources().getDisplayMetrics().density;
+                pipR.setOutlineProvider(new ViewOutlineProvider() {
+                    @Override
+                    public void getOutline(View view, Outline outline) {
+                        outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), radiusPx);
+                    }
+                });
+                pipR.setClipToOutline(true);
             }
-        });
+            container.addView(pipR, new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.LEFT));
+
+            // Insert directly behind WebView so WebView stays on top of SurfaceViews
+            int webIndex = parent.indexOfChild(webView);
+            if (webIndex < 0) webIndex = 0;
+            parent.addView(container, webIndex, containerLp);
+
+            videoOverlayContainer = container;
+            mainRenderer = mainR;
+            pipRenderer = pipR;
+            syncRenderersOnUiThread();
+        } catch (Throwable t) {
+            Log.w(TAG, "attachWebViewOverlay failed", t);
+        }
     }
 
     static void updateVideoLayout(
@@ -763,6 +784,7 @@ final class SurCallEngine {
         }
 
         getEngineHandler().post(() -> {
+            final PeerConnection pcForOffer;
             synchronized (ENGINE_LOCK) {
                 if (currentState != State.OUTGOING || !cleanCallId.equals(activeCallId)) {
                     return;
@@ -790,67 +812,89 @@ final class SurCallEngine {
                 }
 
                 applyAdaptiveBitrateLimitsLocked();
+                pcForOffer = peerConnection;
+            }
 
-                MediaConstraints offerConstraints = new MediaConstraints();
-                offerConstraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
-                offerConstraints.mandatory.add(
-                    new MediaConstraints.KeyValuePair("OfferToReceiveVideo", isVideo ? "true" : "false")
-                );
+            // Engage AudioFocus + MODE_IN_COMMUNICATION + initial route (earpiece for audio, speaker for video)
+            // without starting microphone capture yet.
+            engageAudioFocusAndModeSync(appContext, isVideo);
 
-                breadcrumb("create_offer");
-                peerConnection.createOffer(new SdpObserver() {
-                    @Override
-                    public void onCreateSuccess(SessionDescription sdp) {
-                        getEngineHandler().post(() -> {
-                            synchronized (ENGINE_LOCK) {
-                                if (!cleanCallId.equals(activeCallId) || peerConnection == null || sdp == null) {
-                                    return;
-                                }
-                                String tuned = optimizeSdpForSpeech(sdp.description);
-                                final SessionDescription finalOffer = new SessionDescription(SessionDescription.Type.OFFER, tuned);
-                                breadcrumb("set_local");
-                                peerConnection.setLocalDescription(new SdpObserver() {
-                                    @Override
-                                    public void onSetSuccess() {
-                                        JSObject ev = new JSObject();
-                                        ev.put("type", "offerCreated");
-                                        ev.put("callId", cleanCallId);
-                                        ev.put("sdpType", "offer");
-                                        ev.put("sdp", finalOffer.description);
-                                        emitEvent(ev);
-                                    }
+            if (pcForOffer == null || !cleanCallId.equals(activeCallId)) {
+                return;
+            }
 
-                                    @Override
-                                    public void onSetFailure(String err) {
-                                        synchronized (ENGINE_LOCK) {
-                                            if (cleanCallId.equals(activeCallId)) {
-                                                failAndCleanupLocked("set_local_failed", err);
-                                            }
+            MediaConstraints offerConstraints = new MediaConstraints();
+            offerConstraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
+            offerConstraints.mandatory.add(
+                new MediaConstraints.KeyValuePair("OfferToReceiveVideo", isVideo ? "true" : "false")
+            );
+
+            breadcrumb("create_offer");
+            // Never hold ENGINE_LOCK across WebRTC JNI createOffer/setLocalDescription
+            pcForOffer.createOffer(new SdpObserver() {
+                @Override
+                public void onCreateSuccess(SessionDescription sdp) {
+                    getEngineHandler().post(() -> {
+                        final PeerConnection pcForSetLocal;
+                        synchronized (ENGINE_LOCK) {
+                            if (!cleanCallId.equals(activeCallId) || peerConnection == null || sdp == null) {
+                                return;
+                            }
+                            pcForSetLocal = peerConnection;
+                        }
+                        String tuned = optimizeSdpForSpeech(sdp.description);
+                        final SessionDescription finalOffer = new SessionDescription(SessionDescription.Type.OFFER, tuned);
+                        final long setLocalStartMs = SystemClock.elapsedRealtime();
+                        breadcrumb("set_local_start");
+                        pcForSetLocal.setLocalDescription(new SdpObserver() {
+                            @Override
+                            public void onSetSuccess() {
+                                final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                                getEngineHandler().post(() -> {
+                                    if (!cleanCallId.equals(activeCallId)) return;
+                                    recordSetLocalDoneBreadcrumb("offer", elapsedMs);
+                                    JSObject ev = new JSObject();
+                                    ev.put("type", "offerCreated");
+                                    ev.put("callId", cleanCallId);
+                                    ev.put("sdpType", "offer");
+                                    ev.put("sdp", finalOffer.description);
+                                    emitEvent(ev);
+                                });
+                            }
+
+                            @Override
+                            public void onSetFailure(String err) {
+                                final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                                getEngineHandler().post(() -> {
+                                    synchronized (ENGINE_LOCK) {
+                                        if (cleanCallId.equals(activeCallId)) {
+                                            breadcrumb("set_local_fail_" + elapsedMs + "ms");
+                                            failAndCleanupLocked("set_local_failed", err);
                                         }
                                     }
-
-                                    @Override public void onCreateSuccess(SessionDescription d) {}
-                                    @Override public void onCreateFailure(String s) {}
-                                }, finalOffer);
+                                });
                             }
-                        });
-                    }
 
-                    @Override
-                    public void onCreateFailure(String err) {
-                        getEngineHandler().post(() -> {
-                            synchronized (ENGINE_LOCK) {
-                                if (cleanCallId.equals(activeCallId)) {
-                                    failAndCleanupLocked("create_offer_failed", err);
-                                }
+                            @Override public void onCreateSuccess(SessionDescription d) {}
+                            @Override public void onCreateFailure(String s) {}
+                        }, finalOffer);
+                    });
+                }
+
+                @Override
+                public void onCreateFailure(String err) {
+                    getEngineHandler().post(() -> {
+                        synchronized (ENGINE_LOCK) {
+                            if (cleanCallId.equals(activeCallId)) {
+                                failAndCleanupLocked("create_offer_failed", err);
                             }
-                        });
-                    }
+                        }
+                    });
+                }
 
-                    @Override public void onSetSuccess() {}
-                    @Override public void onSetFailure(String s) {}
-                }, offerConstraints);
-            }
+                @Override public void onSetSuccess() {}
+                @Override public void onSetFailure(String s) {}
+            }, offerConstraints);
         });
         return true;
     }
@@ -924,6 +968,7 @@ final class SurCallEngine {
             // Engage MODE_IN_COMMUNICATION & focus cleanly BEFORE PeerConnection starts audio capture
             engageAudioFocusAndModeSync(appContext, isVideo);
 
+            final PeerConnection pcForRemote;
             synchronized (ENGINE_LOCK) {
                 if (currentState != State.CONNECTING || !cleanCallId.equals(activeCallId)) {
                     return;
@@ -944,99 +989,120 @@ final class SurCallEngine {
                 }
 
                 applyAdaptiveBitrateLimitsLocked();
-
-                SessionDescription remoteOffer = new SessionDescription(SessionDescription.Type.OFFER, cleanOffer);
-                breadcrumb("set_remote");
-                peerConnection.setRemoteDescription(new SdpObserver() {
-                    @Override
-                    public void onSetSuccess() {
-                        getEngineHandler().post(() -> {
-                            synchronized (ENGINE_LOCK) {
-                                if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
-                                remoteDescriptionSet = true;
-                                flushRemoteIceCandidatesLocked();
-
-                                MediaConstraints answerConstraints = new MediaConstraints();
-                                answerConstraints.mandatory.add(
-                                    new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true")
-                                );
-                                answerConstraints.mandatory.add(
-                                    new MediaConstraints.KeyValuePair("OfferToReceiveVideo", isVideo ? "true" : "false")
-                                );
-
-                                breadcrumb("create_answer");
-                                peerConnection.createAnswer(new SdpObserver() {
-                                    @Override
-                                    public void onCreateSuccess(SessionDescription sdp) {
-                                        getEngineHandler().post(() -> {
-                                            synchronized (ENGINE_LOCK) {
-                                                if (!cleanCallId.equals(activeCallId) || peerConnection == null || sdp == null) {
-                                                    return;
-                                                }
-                                                String tuned = optimizeSdpForSpeech(sdp.description);
-                                                final SessionDescription finalAnswer =
-                                                    new SessionDescription(SessionDescription.Type.ANSWER, tuned);
-                                                breadcrumb("set_local");
-                                                peerConnection.setLocalDescription(new SdpObserver() {
-                                                    @Override
-                                                    public void onSetSuccess() {
-                                                        JSObject ev = new JSObject();
-                                                        ev.put("type", "answerCreated");
-                                                        ev.put("callId", cleanCallId);
-                                                        ev.put("sdpType", "answer");
-                                                        ev.put("sdp", finalAnswer.description);
-                                                        emitEvent(ev);
-                                                    }
-
-                                                    @Override
-                                                    public void onSetFailure(String err) {
-                                                        synchronized (ENGINE_LOCK) {
-                                                            if (cleanCallId.equals(activeCallId)) {
-                                                                failAndCleanupLocked("set_local_failed", err);
-                                                            }
-                                                        }
-                                                    }
-
-                                                    @Override public void onCreateSuccess(SessionDescription d) {}
-                                                    @Override public void onCreateFailure(String s) {}
-                                                }, finalAnswer);
-                                            }
-                                        });
-                                    }
-
-                                    @Override
-                                    public void onCreateFailure(String err) {
-                                        getEngineHandler().post(() -> {
-                                            synchronized (ENGINE_LOCK) {
-                                                if (cleanCallId.equals(activeCallId)) {
-                                                    failAndCleanupLocked("create_answer_failed", err);
-                                                }
-                                            }
-                                        });
-                                    }
-
-                                    @Override public void onSetSuccess() {}
-                                    @Override public void onSetFailure(String s) {}
-                                }, answerConstraints);
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onSetFailure(String err) {
-                        getEngineHandler().post(() -> {
-                            synchronized (ENGINE_LOCK) {
-                                if (cleanCallId.equals(activeCallId)) {
-                                    failAndCleanupLocked("set_remote_failed", err);
-                                }
-                            }
-                        });
-                    }
-
-                    @Override public void onCreateSuccess(SessionDescription d) {}
-                    @Override public void onCreateFailure(String s) {}
-                }, remoteOffer);
+                pcForRemote = peerConnection;
             }
+
+            if (pcForRemote == null || !cleanCallId.equals(activeCallId)) {
+                return;
+            }
+
+            SessionDescription remoteOffer = new SessionDescription(SessionDescription.Type.OFFER, cleanOffer);
+            breadcrumb("set_remote");
+            // Never hold ENGINE_LOCK across WebRTC JNI setRemoteDescription/createAnswer/setLocalDescription
+            pcForRemote.setRemoteDescription(new SdpObserver() {
+                @Override
+                public void onSetSuccess() {
+                    getEngineHandler().post(() -> {
+                        final PeerConnection pcForAnswer;
+                        synchronized (ENGINE_LOCK) {
+                            if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
+                            remoteDescriptionSet = true;
+                            flushRemoteIceCandidatesLocked();
+                            pcForAnswer = peerConnection;
+                        }
+
+                        MediaConstraints answerConstraints = new MediaConstraints();
+                        answerConstraints.mandatory.add(
+                            new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true")
+                        );
+                        answerConstraints.mandatory.add(
+                            new MediaConstraints.KeyValuePair("OfferToReceiveVideo", isVideo ? "true" : "false")
+                        );
+
+                        breadcrumb("create_answer");
+                        pcForAnswer.createAnswer(new SdpObserver() {
+                            @Override
+                            public void onCreateSuccess(SessionDescription sdp) {
+                                getEngineHandler().post(() -> {
+                                    final PeerConnection pcForSetLocal;
+                                    synchronized (ENGINE_LOCK) {
+                                        if (!cleanCallId.equals(activeCallId) || peerConnection == null || sdp == null) {
+                                            return;
+                                        }
+                                        pcForSetLocal = peerConnection;
+                                    }
+                                    String tuned = optimizeSdpForSpeech(sdp.description);
+                                    final SessionDescription finalAnswer =
+                                        new SessionDescription(SessionDescription.Type.ANSWER, tuned);
+                                    final long setLocalStartMs = SystemClock.elapsedRealtime();
+                                    breadcrumb("set_local_start");
+                                    pcForSetLocal.setLocalDescription(new SdpObserver() {
+                                        @Override
+                                        public void onSetSuccess() {
+                                            final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                                            getEngineHandler().post(() -> {
+                                                if (!cleanCallId.equals(activeCallId)) return;
+                                                recordSetLocalDoneBreadcrumb("answer", elapsedMs);
+                                                schedulePostConnectRouteAssertion();
+                                                JSObject ev = new JSObject();
+                                                ev.put("type", "answerCreated");
+                                                ev.put("callId", cleanCallId);
+                                                ev.put("sdpType", "answer");
+                                                ev.put("sdp", finalAnswer.description);
+                                                emitEvent(ev);
+                                            });
+                                        }
+
+                                        @Override
+                                        public void onSetFailure(String err) {
+                                            final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                                            getEngineHandler().post(() -> {
+                                                synchronized (ENGINE_LOCK) {
+                                                    if (cleanCallId.equals(activeCallId)) {
+                                                        breadcrumb("set_local_fail_" + elapsedMs + "ms");
+                                                        failAndCleanupLocked("set_local_failed", err);
+                                                    }
+                                                }
+                                            });
+                                        }
+
+                                        @Override public void onCreateSuccess(SessionDescription d) {}
+                                        @Override public void onCreateFailure(String s) {}
+                                    }, finalAnswer);
+                                });
+                            }
+
+                            @Override
+                            public void onCreateFailure(String err) {
+                                getEngineHandler().post(() -> {
+                                    synchronized (ENGINE_LOCK) {
+                                        if (cleanCallId.equals(activeCallId)) {
+                                            failAndCleanupLocked("create_answer_failed", err);
+                                        }
+                                    }
+                                });
+                            }
+
+                            @Override public void onSetSuccess() {}
+                            @Override public void onSetFailure(String s) {}
+                        }, answerConstraints);
+                    });
+                }
+
+                @Override
+                public void onSetFailure(String err) {
+                    getEngineHandler().post(() -> {
+                        synchronized (ENGINE_LOCK) {
+                            if (cleanCallId.equals(activeCallId)) {
+                                failAndCleanupLocked("set_remote_failed", err);
+                            }
+                        }
+                    });
+                }
+
+                @Override public void onCreateSuccess(SessionDescription d) {}
+                @Override public void onCreateFailure(String s) {}
+            }, remoteOffer);
         });
         return true;
     }
@@ -1054,58 +1120,73 @@ final class SurCallEngine {
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
 
         getEngineHandler().post(() -> {
-            // Switch AudioManager to MODE_IN_COMMUNICATION & focus ONLY after ringback stopped
+            // Switch/verify AudioManager in MODE_IN_COMMUNICATION & focus ONLY after ringback stopped
             engageAudioFocusAndModeSync(appContext, activeIsVideo);
 
+            final PeerConnection pcForAnswer;
             synchronized (ENGINE_LOCK) {
                 if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
                 if (remoteDescriptionSet) return;
                 if (currentState == State.ENDED || currentState == State.IDLE) return;
 
                 transitionStateLocked(State.CONNECTING, "");
-                SessionDescription answer = new SessionDescription(SessionDescription.Type.ANSWER, cleanSdp);
-                breadcrumb("set_remote");
-                peerConnection.setRemoteDescription(new SdpObserver() {
-                    @Override
-                    public void onSetSuccess() {
-                        getEngineHandler().post(() -> {
-                            synchronized (ENGINE_LOCK) {
-                                if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
-                                remoteDescriptionSet = true;
-                                localMediaPausedForRingback = false;
-                                try {
-                                    peerConnection.setAudioRecording(true);
-                                    peerConnection.setAudioPlayout(true);
-                                    if (localAudioTrack != null) {
-                                        localAudioTrack.setEnabled(!activeMuted);
-                                    }
-                                    if (audioDeviceModule != null) {
-                                        audioDeviceModule.setMicrophoneMute(activeMuted);
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                                schedulePostConnectRouteAssertion();
-                                flushRemoteIceCandidatesLocked();
-                            }
-                        });
-                    }
-
-                    @Override
-                    public void onSetFailure(String err) {
-                        getEngineHandler().post(() -> {
-                            synchronized (ENGINE_LOCK) {
-                                if (cleanCallId.equals(activeCallId)) {
-                                    failAndCleanupLocked("set_remote_failed", err);
-                                }
-                            }
-                        });
-                    }
-
-                    @Override public void onCreateSuccess(SessionDescription d) {}
-                    @Override public void onCreateFailure(String s) {}
-                }, answer);
+                pcForAnswer = peerConnection;
             }
+
+            SessionDescription answer = new SessionDescription(SessionDescription.Type.ANSWER, cleanSdp);
+            breadcrumb("set_remote");
+            pcForAnswer.setRemoteDescription(new SdpObserver() {
+                @Override
+                public void onSetSuccess() {
+                    getEngineHandler().post(() -> {
+                        synchronized (ENGINE_LOCK) {
+                            if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
+                            remoteDescriptionSet = true;
+                            localMediaPausedForRingback = false;
+                            try {
+                                peerConnection.setAudioRecording(true);
+                                peerConnection.setAudioPlayout(true);
+                                if (localAudioTrack != null) {
+                                    localAudioTrack.setEnabled(!activeMuted);
+                                }
+                                if (audioDeviceModule != null) {
+                                    audioDeviceModule.setMicrophoneMute(activeMuted);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            schedulePostConnectRouteAssertion();
+                            flushRemoteIceCandidatesLocked();
+                        }
+                    });
+                }
+
+                @Override
+                public void onSetFailure(String err) {
+                    getEngineHandler().post(() -> {
+                        synchronized (ENGINE_LOCK) {
+                            if (cleanCallId.equals(activeCallId)) {
+                                failAndCleanupLocked("set_remote_failed", err);
+                            }
+                        }
+                    });
+                }
+
+                @Override public void onCreateSuccess(SessionDescription d) {}
+                @Override public void onCreateFailure(String s) {}
+            }, answer);
         });
+    }
+
+    private static void recordSetLocalDoneBreadcrumb(String role, long elapsedMs) {
+        if (elapsedMs > 1000L) {
+            String cause = "v" + (activeIsVideo ? 1 : 0)
+                + "_cam" + (hasLocalVideoFrame ? 1 : 0)
+                + "_rem" + (remoteDescriptionSet ? 1 : 0);
+            breadcrumb("set_local_done_" + elapsedMs + "ms_slow_" + cause);
+            Log.w(TAG, "Slow setLocalDescription (" + role + "): " + elapsedMs + "ms (" + cause + ")");
+        } else {
+            breadcrumb("set_local_done_" + elapsedMs + "ms");
+        }
     }
 
     static void addRemoteIceCandidate(
@@ -1162,14 +1243,16 @@ final class SurCallEngine {
     }
 
     /**
-     * Synchronous cleanup helper callable from HandleOnDestroy or state resets.
+     * Async cleanup helper callable from handleOnDestroy so Main Thread never waits on ENGINE_LOCK.
      */
     static void forceResetOnDestroy() {
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
         getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
-        synchronized (ENGINE_LOCK) {
-            releaseActiveCallResourcesLocked("destroy");
-        }
+        getEngineHandler().post(() -> {
+            synchronized (ENGINE_LOCK) {
+                releaseActiveCallResourcesLocked("destroy");
+            }
+        });
     }
 
     static void setMicMuted(boolean muted) {
@@ -1267,7 +1350,7 @@ final class SurCallEngine {
         rtcConfig.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
         rtcConfig.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
         rtcConfig.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
-        rtcConfig.iceCandidatePoolSize = 2;
+        rtcConfig.iceCandidatePoolSize = 0;
 
         final String expectedCallId = activeCallId;
         peerConnection = peerConnectionFactory.createPeerConnection(rtcConfig, new PeerConnection.Observer() {
@@ -1346,7 +1429,7 @@ final class SurCallEngine {
 
     private static void bindRemoteVideoTrack(String expectedCallId, VideoTrack vt) {
         if (vt == null || !expectedCallId.equals(activeCallId)) return;
-        mainHandler.post(() -> {
+        getEngineHandler().post(() -> {
             synchronized (ENGINE_LOCK) {
                 if (!expectedCallId.equals(activeCallId)) return;
                 if (boundProbeTrack != null && boundProbeTrack != vt) {
@@ -1365,7 +1448,7 @@ final class SurCallEngine {
                     }
                 }
             }
-            syncRenderersOnUiThread();
+            mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
         });
     }
 
@@ -1965,37 +2048,59 @@ final class SurCallEngine {
         }
     }
 
+    private static boolean hasDeviceType(List<AudioDeviceInfo> devices, int targetType) {
+        if (devices == null) return false;
+        for (AudioDeviceInfo dev : devices) {
+            if (dev != null && dev.getType() == targetType) return true;
+        }
+        return false;
+    }
+
+    private static String describeAvailableDevices(List<AudioDeviceInfo> devices) {
+        if (devices == null || devices.isEmpty()) return "none";
+        StringBuilder sb = new StringBuilder();
+        for (AudioDeviceInfo dev : devices) {
+            if (dev == null) continue;
+            if (sb.length() > 0) sb.append(",");
+            sb.append(deviceTypeLabel(dev.getType())).append("(").append(dev.getId()).append(")");
+        }
+        return sb.length() > 0 ? sb.toString() : "none";
+    }
+
     @SuppressWarnings("deprecation")
-    private static String detectActualRoute(AudioManager am, String fallbackRoute) {
-        if (am == null) return fallbackRoute;
+    private static String detectActualRoute(AudioManager am) {
+        if (am == null) return "none";
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 AudioDeviceInfo current = am.getCommunicationDevice();
-                if (current != null) {
-                    int t = current.getType();
-                    if (t == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                if (current == null) {
+                    // Never mask actual=none as earpiece on Android 12/13+
+                    return "none";
+                }
+                int t = current.getType();
+                if (t == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                    return "speaker";
+                }
+                if (isBluetoothDeviceType(t)) {
+                    return "bluetooth";
+                }
+                if (t == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                    || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                    || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                    // On MediaTek/TECNO Android 13, AudioFlinger can report earpiece while speakerphone flag stays true
+                    if (am.isSpeakerphoneOn()) {
                         return "speaker";
                     }
-                    if (isBluetoothDeviceType(t)) {
-                        return "bluetooth";
-                    }
-                    if (t == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
-                        || t == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                        || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                        || t == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                        // On MediaTek/TECNO Android 13, AudioFlinger can report earpiece while speakerphone flag stays true
-                        if (am.isSpeakerphoneOn()) {
-                            return "speaker";
-                        }
-                        return "earpiece";
-                    }
+                    return "earpiece";
                 }
+                return "none";
             }
             if (am.isSpeakerphoneOn()) return "speaker";
             if (am.isBluetoothScoOn()) return "bluetooth";
             return "earpiece";
         } catch (Throwable ignored) {
-            return fallbackRoute;
+            return "none";
         }
     }
 
@@ -2003,21 +2108,16 @@ final class SurCallEngine {
     private static String describeActualDevice(AudioManager am) {
         if (am == null) return "none";
         try {
-            String modeStr = audioModeLabel(am.getMode());
-            boolean spkOn = am.isSpeakerphoneOn();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 AudioDeviceInfo dev = am.getCommunicationDevice();
                 if (dev != null) {
-                    return deviceTypeLabel(dev.getType())
-                        + "(id=" + dev.getId()
-                        + ",spk=" + spkOn
-                        + ",mode=" + modeStr + ")";
+                    return deviceTypeLabel(dev.getType()) + "(" + dev.getId() + ")";
                 }
-                return "null(spk=" + spkOn + ",mode=" + modeStr + ")";
+                return "none";
             }
-            return "legacy(spk=" + spkOn
-                + ",btSco=" + am.isBluetoothScoOn()
-                + ",mode=" + modeStr + ")";
+            return am.isSpeakerphoneOn()
+                ? "LEGACY_SPEAKER"
+                : (am.isBluetoothScoOn() ? "LEGACY_BT_SCO" : "LEGACY_EARPIECE");
         } catch (Throwable ignored) {
             return "unknown";
         }
@@ -2028,6 +2128,7 @@ final class SurCallEngine {
         JSObject ev = new JSObject();
         ev.put("type", "audioRouteChanged");
         ev.put("callId", activeCallId);
+        ev.put("ok", rr.ok);
         ev.put("mode", rr.appliedMode);
         ev.put("rolledBack", rr.rolledBack);
         ev.put("requestedRoute", rr.requestedRoute);
@@ -2036,31 +2137,52 @@ final class SurCallEngine {
         ev.put("speakerphoneOn", rr.speakerphoneOn);
         ev.put("setCommOk", rr.setCommOk);
         ev.put("usedFallback", rr.usedFallback);
+        ev.put("hasBuiltinEarpiece", rr.hasBuiltinEarpiece);
+        ev.put("availDevices", rr.availDevices);
+        ev.put("routeDiag", rr.routeDiag);
         if (!rr.error.isEmpty()) {
             ev.put("error", rr.error);
         }
         emitEvent(ev);
     }
 
+    private static boolean routeNeedsReassertion(AudioManager am, String target) {
+        if (am == null) return false;
+        if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) return true;
+        String actual = detectActualRoute(am);
+        if ("none".equals(actual) || !target.equals(actual)) return true;
+        if ("earpiece".equals(target) && am.isSpeakerphoneOn()) return true;
+        if ("speaker".equals(target) && !am.isSpeakerphoneOn()) return true;
+        return false;
+    }
+
     private static void schedulePostConnectRouteAssertion() {
         final Context ctx = appContext;
         final String expectedCallId = activeCallId;
         if (ctx == null || expectedCallId == null || expectedCallId.isEmpty()) return;
-        getAudioRouteHandler().postDelayed(() -> {
-            synchronized (AUDIO_ROUTE_LOCK) {
-                if (!isCallActive() || !audioMediaActive) return;
-                if (!expectedCallId.equals(activeCallId)) return;
-                AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-                if (am == null) return;
-                String target = normalizeAudioRoute(desiredAudioRoute);
-                String actual = detectActualRoute(am, lastConfirmedRoute);
-                if (!target.equals(actual) || am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
-                    RouteResult rr = applyCommunicationRoute(ctx, am, target);
-                    lastConfirmedRoute = rr.appliedMode;
-                    emitAudioRouteEvent(rr);
-                }
-            }
-        }, 180L);
+
+        final long[] delaysMs = new long[] { 200L, 650L, 1250L };
+        for (final long delay : delaysMs) {
+            getAudioRouteHandler().postAtTime(
+                () -> {
+                    synchronized (AUDIO_ROUTE_LOCK) {
+                        if (!isCallActive() || !audioMediaActive) return;
+                        if (!expectedCallId.equals(activeCallId)) return;
+                        AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                        if (am == null) return;
+                        String target = normalizeAudioRoute(desiredAudioRoute);
+                        if (routeNeedsReassertion(am, target)) {
+                            breadcrumb("route_reassert_" + target);
+                            RouteResult rr = applyCommunicationRoute(ctx, am, target);
+                            lastConfirmedRoute = rr.appliedMode;
+                            emitAudioRouteEvent(rr);
+                        }
+                    }
+                },
+                AUDIO_ROUTE_TOKEN,
+                SystemClock.uptimeMillis() + delay
+            );
+        }
     }
 
     private static void engageAudioFocusAndModeSync(Context ctx, boolean isVideo) {
@@ -2069,23 +2191,28 @@ final class SurCallEngine {
             try {
                 AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 if (am == null) return;
-                if (!audioMediaActive) {
-                    audioMediaActive = true;
-                    String initialTarget = normalizeAudioRoute(desiredAudioRoute);
-                    if ("earpiece".equals(initialTarget) && !isVideo && isBluetoothAudioAvailableOrActive(ctx, am)) {
-                        initialTarget = "bluetooth";
+                audioMediaActive = true;
+                try {
+                    am.setMicrophoneMute(false);
+                } catch (Throwable ignored) {
+                }
+
+                // Strict ordering: Focus + MODE_IN_COMMUNICATION first, THEN enumerate & bind device
+                requestCallAudioFocus(am);
+                ensureInCommunicationModeSync(am);
+
+                String target = normalizeAudioRoute(desiredAudioRoute);
+                if (!audioInitialRoutePicked) {
+                    audioInitialRoutePicked = true;
+                    if ("earpiece".equals(target) && !isVideo && isBluetoothAudioAvailableOrActive(ctx, am)) {
+                        target = "bluetooth";
                         desiredAudioRoute = "bluetooth";
                     }
-                    try {
-                        am.setMicrophoneMute(false);
-                    } catch (Throwable ignored) {
-                    }
-                    requestCallAudioFocus(am);
-                    ensureInCommunicationModeSync(am);
-                    RouteResult rr = applyCommunicationRoute(ctx, am, initialTarget);
-                    lastConfirmedRoute = rr.appliedMode;
-                    emitAudioRouteEvent(rr);
                 }
+
+                RouteResult rr = applyCommunicationRoute(ctx, am, target);
+                lastConfirmedRoute = rr.appliedMode;
+                emitAudioRouteEvent(rr);
             } catch (Throwable t) {
                 Log.w(TAG, "engageAudioFocusAndModeSync failed", t);
             }
@@ -2096,6 +2223,7 @@ final class SurCallEngine {
     private static void disengageAudioFocusAndModeSync(Context ctx) {
         synchronized (AUDIO_ROUTE_LOCK) {
             audioMediaActive = false;
+            audioInitialRoutePicked = false;
             lastConfirmedRoute = "earpiece";
             desiredAudioRoute = "earpiece";
             if (ctx == null) return;
@@ -2144,6 +2272,9 @@ final class SurCallEngine {
         final boolean speakerphoneOn;
         final boolean setCommOk;
         final boolean usedFallback;
+        final boolean hasBuiltinEarpiece;
+        final String availDevices;
+        final String routeDiag;
 
         RouteResult(
             boolean ok,
@@ -2155,7 +2286,10 @@ final class SurCallEngine {
             String audioMode,
             boolean speakerphoneOn,
             boolean setCommOk,
-            boolean usedFallback
+            boolean usedFallback,
+            boolean hasBuiltinEarpiece,
+            String availDevices,
+            String routeDiag
         ) {
             this.ok = ok;
             this.appliedMode = appliedMode;
@@ -2167,6 +2301,9 @@ final class SurCallEngine {
             this.speakerphoneOn = speakerphoneOn;
             this.setCommOk = setCommOk;
             this.usedFallback = usedFallback;
+            this.hasBuiltinEarpiece = hasBuiltinEarpiece;
+            this.availDevices = availDevices != null ? availDevices : "";
+            this.routeDiag = routeDiag != null ? routeDiag : "";
         }
     }
 
@@ -2178,17 +2315,21 @@ final class SurCallEngine {
         final String normalized = normalizeAudioRoute(rawMode);
         if (ctx == null) {
             if (callback != null) {
-                callback.onComplete(new RouteResult(false, lastConfirmedRoute, true, "context_null", normalized, lastActualDevice, "", false, false, false));
+                callback.onComplete(
+                    new RouteResult(false, lastConfirmedRoute, true, "context_null", normalized, lastActualDevice, "", false, false, false, false, "", lastRouteDiagnosticSummary)
+                );
             }
             return;
         }
         final Context safeCtx = ctx.getApplicationContext();
 
-        if (!isCallActive() || !audioMediaActive) {
+        if (!isCallActive()) {
             desiredAudioRoute = normalized;
             lastRequestedRoute = normalized;
             if (callback != null) {
-                callback.onComplete(new RouteResult(true, normalized, false, "", normalized, "pending_media_start", "", false, false, false));
+                callback.onComplete(
+                    new RouteResult(false, "none", true, "call_not_active", normalized, lastActualDevice, "", false, false, false, false, "", lastRouteDiagnosticSummary)
+                );
             }
             return;
         }
@@ -2196,7 +2337,9 @@ final class SurCallEngine {
         final long nowMs = SystemClock.elapsedRealtime();
         if (nowMs - lastRouteSwitchAtMs < ROUTE_DEBOUNCE_MS) {
             if (callback != null) {
-                callback.onComplete(new RouteResult(true, lastConfirmedRoute, false, "", normalized, lastActualDevice, "", false, false, false));
+                callback.onComplete(
+                    new RouteResult(true, lastConfirmedRoute, false, "", normalized, lastActualDevice, "", false, false, false, false, "", lastRouteDiagnosticSummary)
+                );
             }
             return;
         }
@@ -2213,13 +2356,15 @@ final class SurCallEngine {
                 synchronized (AUDIO_ROUTE_LOCK) {
                     AudioManager am = (AudioManager) safeCtx.getSystemService(Context.AUDIO_SERVICE);
                     if (am == null || !isCallActive()) {
-                        rr = new RouteResult(false, lastConfirmedRoute, true, "call_not_active", normalized, lastActualDevice, "", false, false, false);
+                        rr = new RouteResult(false, lastConfirmedRoute, true, "call_not_active", normalized, lastActualDevice, "", false, false, false, false, "", lastRouteDiagnosticSummary);
                     } else {
+                        audioMediaActive = true;
                         breadcrumb(turningSpeakerOn ? "speaker_on_start" : "speaker_off_start");
                         rr = applyCommunicationRoute(safeCtx, am, normalized);
                         lastConfirmedRoute = rr.appliedMode;
-                        desiredAudioRoute = rr.appliedMode;
+                        // Keep desiredAudioRoute = normalized when route fails (e.g. actual=none) so post-connect assertion keeps trying
                         if (rr.ok) {
+                            desiredAudioRoute = rr.appliedMode;
                             breadcrumb(turningSpeakerOn ? "speaker_on_done" : "speaker_off_done");
                         }
                         emitAudioRouteEvent(rr);
@@ -2227,7 +2372,7 @@ final class SurCallEngine {
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "setAudioOutputModeAsync failed", t);
-                rr = new RouteResult(false, lastConfirmedRoute, true, "route_exception", normalized, lastActualDevice, "", false, false, false);
+                rr = new RouteResult(false, "none", true, "route_exception", normalized, lastActualDevice, "", false, false, false, false, "", lastRouteDiagnosticSummary);
             }
             if (callback != null) {
                 callback.onComplete(rr);
@@ -2301,28 +2446,37 @@ final class SurCallEngine {
         boolean rolledBack,
         String error,
         boolean setCommOk,
-        boolean usedFallback
+        boolean usedFallback,
+        boolean hasBuiltinEarpiece,
+        String availDevices
     ) {
         String actualDevice = describeActualDevice(am);
         String audioMode = am != null ? audioModeLabel(am.getMode()) : "NONE";
         boolean spkOn = am != null && am.isSpeakerphoneOn();
+        String safeApplied = (appliedMode != null && !appliedMode.isEmpty()) ? appliedMode : "none";
         lastRequestedRoute = targetMode;
         lastActualDevice = actualDevice;
-        lastRouteDiagnosticSummary =
+
+        String diag =
             "req=" + targetMode
-                + " -> actual=" + appliedMode
-                + " [" + actualDevice
-                + ", setComm=" + setCommOk
-                + ", fallback=" + usedFallback
-                + (error != null && !error.isEmpty() ? ", err=" + error : "")
-                + "]";
+                + " -> actual=" + safeApplied
+                + " | dev=" + actualDevice
+                + " | spk=" + spkOn
+                + " | mode=" + audioMode
+                + " | setComm=" + setCommOk
+                + " | fallback=" + usedFallback
+                + " | hasEarpiece=" + hasBuiltinEarpiece
+                + " | avail=[" + (availDevices != null && !availDevices.isEmpty() ? availDevices : "none") + "]"
+                + (error != null && !error.isEmpty() ? " | err=" + error : "");
+
+        lastRouteDiagnosticSummary = diag;
         if (ctx != null) {
-            SurCrashStore.setAudioRouteDiagnostics(ctx, lastRouteDiagnosticSummary);
+            SurCrashStore.setAudioRouteDiagnostics(ctx, diag);
         }
-        Log.i(TAG, "AudioRoute: " + lastRouteDiagnosticSummary);
+        Log.i(TAG, "AudioRoute: " + diag);
         return new RouteResult(
             ok,
-            appliedMode,
+            safeApplied,
             rolledBack,
             error,
             targetMode,
@@ -2330,31 +2484,46 @@ final class SurCallEngine {
             audioMode,
             spkOn,
             setCommOk,
-            usedFallback
+            usedFallback,
+            hasBuiltinEarpiece,
+            availDevices,
+            diag
         );
     }
 
     @SuppressWarnings("deprecation")
     private static RouteResult applyCommunicationRoute(Context ctx, AudioManager am, String mode) {
         final String targetMode = normalizeAudioRoute(mode);
-        final String safePrevFallback = normalizeAudioRoute(lastConfirmedRoute);
         if (ctx == null || am == null) {
-            return new RouteResult(false, safePrevFallback, true, "audio_manager_unavailable", targetMode, "none", "", false, false, false);
+            return new RouteResult(false, "none", true, "audio_manager_unavailable", targetMode, "none", "NONE", false, false, false, false, "none", "");
         }
         try {
+            // 1. Acquire AudioFocus and verify MODE_IN_COMMUNICATION BEFORE touching communication device
+            requestCallAudioFocus(am);
             boolean inComm = ensureInCommunicationModeSync(am);
             if (!inComm) {
                 Log.w(TAG, "AudioManager mode remained " + audioModeLabel(am.getMode()) + " before routing " + targetMode);
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // 2. Inspect getAvailableCommunicationDevices() FIRST
                 List<AudioDeviceInfo> devices = null;
                 try {
                     devices = am.getAvailableCommunicationDevices();
                 } catch (Throwable ignored) {
                 }
+                final String availDevices = describeAvailableDevices(devices);
+                final boolean hasBuiltinEarpiece = hasDeviceType(devices, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE);
 
                 if ("speaker".equals(targetMode)) {
+                    try {
+                        if (am.isBluetoothScoOn()) {
+                            am.stopBluetoothSco();
+                            am.setBluetoothScoOn(false);
+                        }
+                    } catch (Throwable ignored) {
+                    }
+
                     AudioDeviceInfo speakerDev = null;
                     if (devices != null) {
                         for (AudioDeviceInfo dev : devices) {
@@ -2374,20 +2543,46 @@ final class SurCallEngine {
                         }
                         settleSleep(50L);
                     }
-                    String verifiedRoute = detectActualRoute(am, "speaker");
-                    if (!setCommOk || !"speaker".equals(verifiedRoute) || !am.isSpeakerphoneOn()) {
+
+                    AudioDeviceInfo actualDev = am.getCommunicationDevice();
+                    String verifiedRoute = detectActualRoute(am);
+                    boolean spkOn = am.isSpeakerphoneOn();
+
+                    if (!setCommOk || actualDev == null || !"speaker".equals(verifiedRoute) || !spkOn) {
                         usedFallback = true;
                         try {
                             am.setSpeakerphoneOn(true);
-                            if (speakerDev != null) {
-                                am.setCommunicationDevice(speakerDev);
-                            }
                         } catch (Throwable ignored) {
                         }
-                        settleSleep(50L);
-                        verifiedRoute = detectActualRoute(am, "speaker");
+                        settleSleep(55L);
+                        actualDev = am.getCommunicationDevice();
+                        if (actualDev == null && speakerDev != null) {
+                            try {
+                                boolean retryComm = am.setCommunicationDevice(speakerDev);
+                                if (retryComm) setCommOk = true;
+                            } catch (Throwable ignored) {
+                            }
+                            settleSleep(50L);
+                            actualDev = am.getCommunicationDevice();
+                        }
+                        spkOn = am.isSpeakerphoneOn();
+                        if (!spkOn) {
+                            try {
+                                am.setSpeakerphoneOn(true);
+                                settleSleep(40L);
+                            } catch (Throwable ignored) {
+                            }
+                            spkOn = am.isSpeakerphoneOn();
+                        }
+                        verifiedRoute = detectActualRoute(am);
                     }
-                    boolean ok = "speaker".equals(verifiedRoute);
+
+                    boolean ok = (actualDev != null) && "speaker".equals(verifiedRoute) && spkOn;
+                    String err = ok
+                        ? ""
+                        : (actualDev == null
+                            ? "actual_device_none"
+                            : (speakerDev == null ? "speaker_device_unavailable" : "speaker_route_mismatch"));
                     lastConfirmedRoute = verifiedRoute;
                     return recordAndBuildRouteResult(
                         ctx,
@@ -2396,27 +2591,29 @@ final class SurCallEngine {
                         targetMode,
                         verifiedRoute,
                         !ok,
-                        ok ? "" : (speakerDev == null ? "speaker_device_unavailable" : "speaker_route_mismatch"),
+                        err,
                         setCommOk,
-                        usedFallback
+                        usedFallback,
+                        hasBuiltinEarpiece,
+                        availDevices
                     );
                 }
 
                 if ("bluetooth".equals(targetMode)) {
                     if (!hasBluetoothConnectPermission(ctx)) {
-                        String curRoute = detectActualRoute(am, safePrevFallback);
+                        String curRoute = detectActualRoute(am);
                         lastConfirmedRoute = curRoute;
                         return recordAndBuildRouteResult(
-                            ctx, am, false, targetMode, curRoute, true, "bluetooth_permission_missing", false, false
+                            ctx, am, false, targetMode, curRoute, true, "bluetooth_permission_missing", false, false, hasBuiltinEarpiece, availDevices
                         );
                     }
                     boolean setCommOk = false;
                     boolean usedFallback = false;
-                    boolean foundBt = false;
+                    AudioDeviceInfo btDev = null;
                     if (devices != null) {
                         for (AudioDeviceInfo dev : devices) {
                             if (isBluetoothDeviceType(dev.getType())) {
-                                foundBt = true;
+                                btDev = dev;
                                 try {
                                     if (am.setCommunicationDevice(dev)) {
                                         setCommOk = true;
@@ -2428,8 +2625,9 @@ final class SurCallEngine {
                         }
                     }
                     settleSleep(50L);
-                    String verifiedRoute = detectActualRoute(am, safePrevFallback);
-                    if (!"bluetooth".equals(verifiedRoute) && foundBt) {
+                    AudioDeviceInfo actualDev = am.getCommunicationDevice();
+                    String verifiedRoute = detectActualRoute(am);
+                    if (!"bluetooth".equals(verifiedRoute) && btDev != null) {
                         usedFallback = true;
                         try {
                             if (am.isSpeakerphoneOn()) {
@@ -2437,12 +2635,23 @@ final class SurCallEngine {
                             }
                             am.startBluetoothSco();
                             am.setBluetoothScoOn(true);
+                            settleSleep(55L);
+                            if (am.getCommunicationDevice() == null) {
+                                boolean retryComm = am.setCommunicationDevice(btDev);
+                                if (retryComm) setCommOk = true;
+                            }
                         } catch (Throwable ignored) {
                         }
-                        settleSleep(60L);
-                        verifiedRoute = detectActualRoute(am, safePrevFallback);
+                        settleSleep(55L);
+                        actualDev = am.getCommunicationDevice();
+                        verifiedRoute = detectActualRoute(am);
                     }
-                    boolean ok = "bluetooth".equals(verifiedRoute);
+                    boolean ok = (actualDev != null) && "bluetooth".equals(verifiedRoute);
+                    String err = ok
+                        ? ""
+                        : (actualDev == null
+                            ? "actual_device_none"
+                            : (btDev != null ? "bluetooth_set_failed" : "bluetooth_device_unavailable"));
                     lastConfirmedRoute = verifiedRoute;
                     return recordAndBuildRouteResult(
                         ctx,
@@ -2451,13 +2660,15 @@ final class SurCallEngine {
                         targetMode,
                         verifiedRoute,
                         !ok,
-                        ok ? "" : (foundBt ? "bluetooth_set_failed" : "bluetooth_device_unavailable"),
+                        err,
                         setCommOk,
-                        usedFallback
+                        usedFallback,
+                        hasBuiltinEarpiece,
+                        availDevices
                     );
                 }
 
-                // Target: earpiece / wired headset
+                // Target: earpiece (wired/USB headset takes priority, otherwise REAL TYPE_BUILTIN_EARPIECE from list)
                 AudioDeviceInfo earpieceDev = null;
                 if (devices != null) {
                     for (AudioDeviceInfo dev : devices) {
@@ -2496,39 +2707,55 @@ final class SurCallEngine {
                         setCommOk = false;
                     }
                     settleSleep(50L);
-                } else {
-                    try {
-                        am.clearCommunicationDevice();
-                    } catch (Throwable ignored) {
-                    }
-                    settleSleep(50L);
                 }
 
-                String verifiedRoute = detectActualRoute(am, "earpiece");
-                AudioDeviceInfo actualDevAfter = am.getCommunicationDevice();
-                boolean stillOnSpeakerOrBt =
-                    am.isSpeakerphoneOn()
+                AudioDeviceInfo actualDev = am.getCommunicationDevice();
+                String verifiedRoute = detectActualRoute(am);
+                boolean spkOn = am.isSpeakerphoneOn();
+                boolean needsFallback =
+                    !setCommOk
+                        || actualDev == null
                         || !"earpiece".equals(verifiedRoute)
-                        || (actualDevAfter != null
-                            && (actualDevAfter.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                                || isBluetoothDeviceType(actualDevAfter.getType())));
+                        || spkOn
+                        || actualDev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                        || isBluetoothDeviceType(actualDev.getType());
 
-                if (!setCommOk || stillOnSpeakerOrBt) {
+                if (needsFallback) {
                     usedFallback = true;
                     try {
                         am.setSpeakerphoneOn(false);
-                        if (earpieceDev != null) {
-                            am.setCommunicationDevice(earpieceDev);
-                        } else {
-                            am.clearCommunicationDevice();
-                        }
                     } catch (Throwable ignored) {
                     }
                     settleSleep(55L);
-                    verifiedRoute = detectActualRoute(am, "earpiece");
+                    actualDev = am.getCommunicationDevice();
+                    if ((actualDev == null || actualDev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) && earpieceDev != null) {
+                        try {
+                            boolean retryComm = am.setCommunicationDevice(earpieceDev);
+                            if (retryComm) setCommOk = true;
+                        } catch (Throwable ignored) {
+                        }
+                        settleSleep(55L);
+                        actualDev = am.getCommunicationDevice();
+                    }
+                    spkOn = am.isSpeakerphoneOn();
+                    if (spkOn) {
+                        try {
+                            am.setSpeakerphoneOn(false);
+                            settleSleep(45L);
+                        } catch (Throwable ignored) {
+                        }
+                        spkOn = am.isSpeakerphoneOn();
+                    }
+                    verifiedRoute = detectActualRoute(am);
                 }
 
-                boolean ok = "earpiece".equals(verifiedRoute) && !am.isSpeakerphoneOn();
+                // Requirement 6: actual=none is ALWAYS treated as failure in code too
+                boolean ok = (actualDev != null) && "earpiece".equals(verifiedRoute) && !spkOn;
+                String err = ok
+                    ? ""
+                    : (actualDev == null
+                        ? "actual_device_none"
+                        : (earpieceDev == null ? "earpiece_device_unavailable" : "earpiece_route_mismatch"));
                 lastConfirmedRoute = verifiedRoute;
                 return recordAndBuildRouteResult(
                     ctx,
@@ -2537,9 +2764,11 @@ final class SurCallEngine {
                     targetMode,
                     verifiedRoute,
                     !ok,
-                    ok ? "" : "earpiece_route_mismatch",
+                    err,
                     setCommOk,
-                    usedFallback
+                    usedFallback,
+                    hasBuiltinEarpiece,
+                    availDevices
                 );
             }
 
@@ -2555,22 +2784,22 @@ final class SurCallEngine {
                     }
                     am.setSpeakerphoneOn(true);
                     settleSleep(45L);
-                    String actual = detectActualRoute(am, prevLegacy);
-                    boolean ok = "speaker".equals(actual);
+                    String actual = detectActualRoute(am);
+                    boolean ok = "speaker".equals(actual) && am.isSpeakerphoneOn();
                     lastConfirmedRoute = actual;
                     return recordAndBuildRouteResult(
-                        ctx, am, ok, targetMode, actual, !ok, ok ? "" : "legacy_speaker_failed", true, true
+                        ctx, am, ok, targetMode, actual, !ok, ok ? "" : "legacy_speaker_failed", true, true, true, "legacy"
                     );
                 } else if ("bluetooth".equals(targetMode)) {
                     if (prevSpeaker) am.setSpeakerphoneOn(false);
                     am.startBluetoothSco();
                     am.setBluetoothScoOn(true);
                     settleSleep(50L);
-                    String actual = detectActualRoute(am, prevLegacy);
+                    String actual = detectActualRoute(am);
                     boolean ok = "bluetooth".equals(actual);
                     lastConfirmedRoute = actual;
                     return recordAndBuildRouteResult(
-                        ctx, am, ok, targetMode, actual, !ok, ok ? "" : "legacy_bt_failed", true, true
+                        ctx, am, ok, targetMode, actual, !ok, ok ? "" : "legacy_bt_failed", true, true, true, "legacy"
                     );
                 } else {
                     if (prevBt) {
@@ -2579,22 +2808,22 @@ final class SurCallEngine {
                     }
                     am.setSpeakerphoneOn(false);
                     settleSleep(45L);
-                    String actual = detectActualRoute(am, prevLegacy);
-                    boolean ok = "earpiece".equals(actual);
+                    String actual = detectActualRoute(am);
+                    boolean ok = "earpiece".equals(actual) && !am.isSpeakerphoneOn();
                     lastConfirmedRoute = actual;
                     return recordAndBuildRouteResult(
-                        ctx, am, ok, targetMode, actual, !ok, ok ? "" : "legacy_earpiece_failed", true, true
+                        ctx, am, ok, targetMode, actual, !ok, ok ? "" : "legacy_earpiece_failed", true, true, true, "legacy"
                     );
                 }
             } catch (Throwable t) {
                 lastConfirmedRoute = prevLegacy;
                 return recordAndBuildRouteResult(
-                    ctx, am, false, targetMode, prevLegacy, true, "legacy_route_exception", false, true
+                    ctx, am, false, targetMode, prevLegacy, true, "legacy_route_exception", false, true, true, "legacy"
                 );
             }
         } catch (Throwable t) {
             return recordAndBuildRouteResult(
-                ctx, am, false, targetMode, safePrevFallback, true, "route_exception", false, false
+                ctx, am, false, targetMode, "none", true, "route_exception", false, false, false, "none"
             );
         }
     }

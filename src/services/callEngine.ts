@@ -136,7 +136,7 @@ interface NativeSurBackPlugin {
     mode: AudioOutputMode;
   }) => Promise<{
     ok?: boolean;
-    mode?: AudioOutputMode;
+    mode?: AudioOutputMode | "none";
     rolledBack?: boolean;
     error?: string;
     requestedRoute?: AudioOutputMode;
@@ -145,11 +145,14 @@ interface NativeSurBackPlugin {
     speakerphoneOn?: boolean;
     setCommOk?: boolean;
     usedFallback?: boolean;
+    hasBuiltinEarpiece?: boolean;
+    availDevices?: string;
+    routeDiag?: string;
   } | void>;
   getCallEngineState?: () => Promise<{
     state?: string;
     callId?: string;
-    route?: AudioOutputMode;
+    route?: AudioOutputMode | "none";
     requestedRoute?: AudioOutputMode;
     actualDevice?: string;
     routeDiag?: string;
@@ -177,7 +180,8 @@ interface NativeEngineEventDetail {
   rtcState?: WebRtcConnectionState;
   hasLocalVideo?: boolean;
   hasRemoteVideo?: boolean;
-  mode?: AudioOutputMode;
+  ok?: boolean;
+  mode?: AudioOutputMode | "none";
   rolledBack?: boolean;
   requestedRoute?: AudioOutputMode;
   actualDevice?: string;
@@ -185,6 +189,9 @@ interface NativeEngineEventDetail {
   speakerphoneOn?: boolean;
   setCommOk?: boolean;
   usedFallback?: boolean;
+  hasBuiltinEarpiece?: boolean;
+  availDevices?: string;
+  routeDiag?: string;
   error?: string;
   isFront?: boolean;
 }
@@ -497,14 +504,24 @@ class SurCallEngineController {
     }
 
     if (type === "audioRouteChanged" && detail.mode) {
-      const requested = detail.requestedRoute || detail.mode;
+      const requested = detail.requestedRoute || (detail.mode === "none" ? this.snapshot.requestedRoute : detail.mode);
       const actualDev = detail.actualDevice || detail.mode;
-      const summary = `req=${requested} -> actual=${detail.mode} [${actualDev}${
-        detail.usedFallback ? ", fallback=true" : ""
-      }]`;
+      const summary =
+        detail.routeDiag ||
+        `req=${requested} -> actual=${detail.mode} | dev=${actualDev} | spk=${Boolean(
+          detail.speakerphoneOn
+        )} | mode=${detail.audioMode || "?"} | fallback=${Boolean(detail.usedFallback)}${
+          detail.availDevices ? ` | avail=[${detail.availDevices}]` : ""
+        }`;
       saveAudioRouteDiagnostic(summary);
+      const safeUiOutput: AudioOutputMode =
+        detail.mode === "none" || detail.ok === false
+          ? detail.speakerphoneOn
+            ? "speaker"
+            : this.snapshot.audioOutput
+          : detail.mode;
       this.patchSnapshot({
-        audioOutput: detail.mode,
+        audioOutput: safeUiOutput,
         requestedRoute: requested,
         actualDevice: actualDev,
         routeDiag: summary,
@@ -1376,27 +1393,38 @@ class SurCallEngineController {
           };
         }
       }
-      this.patchSnapshot({ audioOutput: mode, requestedRoute: mode });
+      this.patchSnapshot({ requestedRoute: mode });
       const res = await plugin.setAudioOutputMode({ mode }).catch(() => null);
       if (res && typeof res === "object") {
-        const applied = (res.mode || prevMode) as AudioOutputMode;
+        const rawApplied = (res.mode || prevMode) as AudioOutputMode | "none";
         const requested = (res.requestedRoute || mode) as AudioOutputMode;
-        const actualDev = res.actualDevice || applied;
-        const summary = `req=${requested} -> actual=${applied} [${actualDev}${
-          res.usedFallback ? ", fallback=true" : ""
-        }]`;
+        const actualDev = res.actualDevice || rawApplied;
+        const summary =
+          res.routeDiag ||
+          `req=${requested} -> actual=${rawApplied} | dev=${actualDev} | spk=${Boolean(
+            res.speakerphoneOn
+          )} | mode=${res.audioMode || "?"} | fallback=${Boolean(res.usedFallback)}${
+            res.availDevices ? ` | avail=[${res.availDevices}]` : ""
+          }`;
         saveAudioRouteDiagnostic(summary);
+        const failed = res.ok === false || res.rolledBack || rawApplied === "none";
+        const safeUiOutput: AudioOutputMode =
+          rawApplied === "none" || res.ok === false || res.rolledBack
+            ? res.speakerphoneOn
+              ? "speaker"
+              : prevMode
+            : rawApplied;
         this.patchSnapshot({
-          audioOutput: applied,
+          audioOutput: safeUiOutput,
           requestedRoute: requested,
           actualDevice: actualDev,
           routeDiag: summary,
         });
-        if (res.ok === false || res.rolledBack) {
+        if (failed) {
           return {
             ok: false,
-            mode: applied,
-            error: res.error || "rollback",
+            mode: safeUiOutput,
+            error: res.error || (rawApplied === "none" ? "actual_device_none" : "rollback"),
             requestedRoute: requested,
             actualDevice: actualDev,
             usedFallback: res.usedFallback,
@@ -1404,13 +1432,13 @@ class SurCallEngineController {
         }
         return {
           ok: true,
-          mode: applied,
+          mode: safeUiOutput,
           requestedRoute: requested,
           actualDevice: actualDev,
           usedFallback: res.usedFallback,
         };
       }
-      return { ok: true, mode, requestedRoute: mode };
+      return { ok: false, mode: prevMode, error: "route_no_response", requestedRoute: mode };
     }
 
     const webSummary = `req=${mode} -> actual=${mode} [web_sink]`;

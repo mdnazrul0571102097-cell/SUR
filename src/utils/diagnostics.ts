@@ -1,4 +1,4 @@
-export const SUR_BUILD_NUMBER = "2026.12.23-r5";
+export const SUR_BUILD_NUMBER = "2026.12.23-r6";
 export const SUR_BUILD_DATE = "2026-12-23";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
@@ -200,7 +200,7 @@ export function recordNativeBreadcrumb(step: string): void {
 
 export function saveAudioRouteDiagnostic(summary: string): void {
   try {
-    const clean = clip(summary, 240);
+    const clean = clip(summary, 360);
     if (!clean) return;
     localStorage.setItem(LAST_AUDIO_ROUTE_KEY, clean);
   } catch {

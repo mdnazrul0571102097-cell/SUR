@@ -501,6 +501,9 @@ public class SurBackPlugin extends Plugin {
             res.put("speakerphoneOn", rr.speakerphoneOn);
             res.put("setCommOk", rr.setCommOk);
             res.put("usedFallback", rr.usedFallback);
+            res.put("hasBuiltinEarpiece", rr.hasBuiltinEarpiece);
+            res.put("availDevices", rr.availDevices);
+            res.put("routeDiag", rr.routeDiag);
             if (!rr.error.isEmpty()) {
                 res.put("error", rr.error);
             }

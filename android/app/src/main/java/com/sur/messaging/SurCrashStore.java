@@ -88,7 +88,7 @@ final class SurCrashStore {
         if (ctx == null || diagLine == null) return;
         String clean = diagLine.trim();
         if (clean.isEmpty()) return;
-        if (clean.length() > 220) clean = clean.substring(0, 220);
+        if (clean.length() > 360) clean = clean.substring(0, 360);
         try {
             prefs(ctx).edit()
                 .putString(KEY_AUDIO_ROUTE_DIAG, clean)
