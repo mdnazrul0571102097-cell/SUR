@@ -1,9 +1,9 @@
-import { $ as RINGTONE_IDS, $t as Check, At as Trash2, B as hashAppLockSecret, Bt as Mic, Ct as formatCountryPhoneError, D as calculateRealCacheBytes, Et as Video, F as getCustomWallpaperMeta, Ft as Phone, Gt as Image$1, H as isValidPattern, I as getCustomWallpaperUrl, Jt as Eye, Kt as Globe, L as getCustomWallpaperUrlSync, N as CUSTOM_WALLPAPER_EVENT, Nt as Plus, O as clearSurCache, P as clearAllPeerCustomWallpapers, Q as MESSAGE_TONE_IDS, Qt as ChevronDown, R as saveCustomWallpaper, St as COUNTRY_CODES, Tt as X, U as normalizePatternSequence, Ut as Lock, V as isValidAppLockPin, Vt as MessageSquare, W as saveLocalAppLock, Wt as KeyRound, Yt as EyeOff, Zt as Copy, _ as useBackHandler, a as dbService, an as require_react, b as authService, bt as TRANSLATIONS, ct as getCustomToneMeta, dt as getCurrentDeviceInfo, en as Camera, ft as getDeviceSessionId, h as Avatar, i as BLOCKED_USERS_CHANGED_EVENT, in as createLucideIcon, jt as ShieldCheck, kt as UserCheck, lt as preloadCustomTones, m as PatternLockGrid, mt as isSessionOnline, nt as playMessageSound, pt as initDeviceSessionIdentity, qt as FileText, r as isQuietHoursActive, rn as ArrowLeft, rt as playRingtonePreview, st as triggerVibration, tn as Bell, ut as saveCustomTone, v as CountryPickerModal, vt as LANGUAGE_LABELS, wt as validatePhoneForCountry, xt as getLocaleForLanguage, y as require_jsx_runtime, yt as SUPPORTED_LANGUAGES, z as clearLocalAppLock } from "./index-NZbfx2go.js";
-import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-BY8W2xoF.js";
-import { n as Music, t as VolumeX } from "./volume-x-CmWOqzfU.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-1NpwUBVi.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-BlUpWc-d.js";
-import { t as Volume2 } from "./volume-2-DRMFBlT0.js";
+import { $ as MESSAGE_TONE_IDS, $t as ChevronDown, At as UserCheck, B as isValidPattern, Ct as COUNTRY_CODES, Dt as Video, E as clearSurCache, Et as X, F as getCustomWallpaperUrlSync, Gt as KeyRound, H as saveLocalAppLock, Ht as MessageSquare, I as saveCustomWallpaper, It as Phone, Jt as FileText, Kt as Image$1, L as clearLocalAppLock, M as clearAllPeerCustomWallpapers, Mt as ShieldCheck, N as getCustomWallpaperMeta, P as getCustomWallpaperUrl, Pt as Plus, Qt as Copy, R as hashAppLockSecret, St as getLocaleForLanguage, T as calculateRealCacheBytes, Tt as validatePhoneForCountry, V as normalizePatternSequence, Vt as Mic, Wt as Lock, Xt as EyeOff, Yt as Eye, _ as require_jsx_runtime, an as createLucideIcon, bt as SUPPORTED_LANGUAGES, ct as triggerVibration, dt as saveCustomTone, en as Check, et as RINGTONE_IDS, f as PatternLockGrid, ft as getCurrentDeviceInfo, g as CountryPickerModal, h as useBackHandler, ht as isSessionOnline, in as ArrowLeft, it as playRingtonePreview, j as CUSTOM_WALLPAPER_EVENT, jt as Trash2, lt as getCustomToneMeta, mt as initDeviceSessionIdentity, n as BLOCKED_USERS_CHANGED_EVENT, nn as Bell, on as require_react, p as Avatar, pt as getDeviceSessionId, q as getLastAudioRouteDiagnostic, qt as Globe, r as dbService, rt as playMessageSound, t as isQuietHoursActive, tn as Camera, ut as preloadCustomTones, v as authService, wt as formatCountryPhoneError, xt as TRANSLATIONS, yt as LANGUAGE_LABELS, z as isValidAppLockPin } from "./index-gD5P-u3S.js";
+import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-fcsPi-tW.js";
+import { n as Music, t as VolumeX } from "./volume-x-DSFtOu93.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-KzMlXNj7.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-D8OU4GSa.js";
+import { t as Volume2 } from "./volume-2-DA9uRuUT.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -300,6 +300,8 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 	const [realCacheBytes, setRealCacheBytes] = (0, import_react.useState)(null);
 	const [clearingCache, setClearingCache] = (0, import_react.useState)(false);
 	const [clearCacheArmed, setClearCacheArmed] = (0, import_react.useState)(false);
+	const [routeDiagOpen, setRouteDiagOpen] = (0, import_react.useState)(false);
+	const [routeDiagText, setRouteDiagText] = (0, import_react.useState)("");
 	const clearCacheArmTimerRef = (0, import_react.useRef)(null);
 	const [ringtonePickerOpen, setRingtonePickerOpen] = (0, import_react.useState)(false);
 	const [messageTonePickerOpen, setMessageTonePickerOpen] = (0, import_react.useState)(false);
@@ -1984,14 +1986,33 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 									})]
 								})]
 							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-								className: "pt-1 pb-2 text-center text-[11px] text-slate-400 tabular-nums select-none",
-								children: [
-									"Build ",
-									"2026.12.23-r4",
-									" · ",
-									"2026-12-23"
-								]
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "pt-1 pb-2 text-center select-none",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: async () => {
+										const next = !routeDiagOpen;
+										setRouteDiagOpen(next);
+										if (!next) return;
+										let info = getLastAudioRouteDiagnostic();
+										try {
+											const res = await window.Capacitor?.Plugins?.SurBack?.getCallEngineState?.();
+											if (res?.routeDiag) info = res.routeDiag;
+											else if (res?.requestedRoute || res?.actualDevice) info = `req=${res.requestedRoute || res.route || "earpiece"} -> actual=${res.actualDevice || res.route || "none"}`;
+										} catch {}
+										setRouteDiagText(info || "No call audio route recorded yet");
+									},
+									className: "text-[11px] text-slate-400 tabular-nums",
+									children: [
+										"Build ",
+										"2026.12.23-r5",
+										" · ",
+										"2026-12-23"
+									]
+								}), routeDiagOpen && routeDiagText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "mt-1 text-[10px] text-slate-400 break-words px-3",
+									children: routeDiagText
+								})]
 							})
 						]
 					}),

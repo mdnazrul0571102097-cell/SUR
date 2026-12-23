@@ -840,12 +840,15 @@ export function VoiceCallModal({
       if (!mountedRef.current) return;
 
       if (!res.ok) {
+        const routeInfo = res.actualDevice
+          ? ` (req=${res.requestedRoute || mode}, actual=${res.actualDevice})`
+          : "";
         setLocalErrorNotice(
           res.error === "bluetooth_permission_missing"
             ? "Bluetooth permission required — kept previous audio output"
             : res.error === "bluetooth_device_unavailable"
               ? "No Bluetooth audio device connected — kept previous audio output"
-              : `Audio switch failed (${res.error || "rollback"}) — kept ${res.mode}`
+              : `Audio route mismatch (${res.error || "rollback"})${routeInfo}`
         );
       } else {
         setLocalErrorNotice("");

@@ -1,8 +1,9 @@
-export const SUR_BUILD_NUMBER = "2026.12.23-r4";
+export const SUR_BUILD_NUMBER = "2026.12.23-r5";
 export const SUR_BUILD_DATE = "2026-12-23";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
 const LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
+const LAST_AUDIO_ROUTE_KEY = "sur_last_audio_route_v1";
 
 export interface CrashReport {
   source: string;
@@ -194,6 +195,24 @@ export function recordNativeBreadcrumb(step: string): void {
     void plugin?.recordCrashBreadcrumb?.({ step: clean });
   } catch {
     // No-op on web or restricted WebView
+  }
+}
+
+export function saveAudioRouteDiagnostic(summary: string): void {
+  try {
+    const clean = clip(summary, 240);
+    if (!clean) return;
+    localStorage.setItem(LAST_AUDIO_ROUTE_KEY, clean);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getLastAudioRouteDiagnostic(): string {
+  try {
+    return localStorage.getItem(LAST_AUDIO_ROUTE_KEY) || "";
+  } catch {
+    return "";
   }
 }
 

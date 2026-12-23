@@ -82,6 +82,11 @@
 
 html.sur-native-video-active,
 html.sur-native-video-active body,
-html.sur-native-video-active #root {
+html.sur-native-video-active #root,
+html.sur-native-video-active .sur-app-shell {
   background-color: transparent !important;
+}
+
+html.sur-native-video-active .sur-app-chrome {
+  display: none !important;
 }

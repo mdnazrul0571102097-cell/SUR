@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-BaZgkCV4.js","assets/volume-x-CmWOqzfU.js","assets/share-2-1NpwUBVi.js","assets/mediaCompress-GkwgVk4D.js","assets/volume-2-DRMFBlT0.js","assets/ChatRoom-ifvpCcCi.js","assets/wallpaperPresets-BY8W2xoF.js","assets/shield-alert-6UXtINng.js","assets/sparkles-BfnWf6C7.js","assets/VoiceCallModal-DwFi_qjF.js","assets/smartphone-BlUpWc-d.js","assets/ProfileModal-9SOrVX8p.js","assets/AppLockScreen-Dsz_TqDG.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-zGuAO73W.js","assets/volume-x-DSFtOu93.js","assets/share-2-KzMlXNj7.js","assets/mediaCompress-stg_OOdp.js","assets/volume-2-DA9uRuUT.js","assets/ChatRoom-BZ3GKApf.js","assets/wallpaperPresets-fcsPi-tW.js","assets/shield-alert-Cs72PsDO.js","assets/sparkles-BrjRRqrT.js","assets/VoiceCallModal-BzjOp2X9.js","assets/smartphone-D8OU4GSa.js","assets/ProfileModal-BGCqxAzM.js","assets/AppLockScreen-CCsDdzlR.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -61814,6 +61814,130 @@ function sendHighPriorityPushBestEffort(payload) {
 		}, 1500);
 	});
 }
+// src/utils/diagnostics.ts
+var SUR_BUILD_NUMBER = "2026.12.23-r5";
+var SUR_BUILD_DATE = "2026-12-23";
+var JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
+var LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
+var LAST_AUDIO_ROUTE_KEY = "sur_last_audio_route_v1";
+function getNativeCrashPlugin() {
+	try {
+		return window.Capacitor?.Plugins?.SurBack ?? null;
+	} catch {
+		return null;
+	}
+}
+function clip(text, maxLen) {
+	const str = String(text ?? "").trim();
+	if (str.length <= maxLen) return str;
+	return `${str.slice(0, maxLen)}…`;
+}
+function saveJsCrashReport(source, summary, details) {
+	try {
+		const report = {
+			source: clip(source || "js_error", 64),
+			summary: clip(summary || "Unexpected error", 240),
+			details: clip(details || "", 2e3),
+			timestamp: Date.now(),
+			build: SUR_BUILD_NUMBER
+		};
+		localStorage.setItem(JS_CRASH_STORAGE_KEY, JSON.stringify(report));
+	} catch {}
+}
+var handlersInstalled = false;
+function installGlobalCrashHandlers() {
+	if (handlersInstalled || typeof window === "undefined") return;
+	handlersInstalled = true;
+	window.addEventListener("error", (event) => {
+		try {
+			saveJsCrashReport("window_error", event.message || (event.error instanceof Error ? event.error.message : "Script error"), [event.filename ? `${event.filename}:${event.lineno || 0}:${event.colno || 0}` : "", event.error instanceof Error && event.error.stack ? event.error.stack : ""].filter(Boolean).join("\n"));
+		} catch {}
+	});
+	window.addEventListener("unhandledrejection", (event) => {
+		try {
+			const reason = event.reason;
+			const msg = reason instanceof Error ? reason.message || reason.name : typeof reason === "string" ? reason : "Unhandled promise rejection";
+			const stack = reason instanceof Error && reason.stack ? reason.stack : "";
+			if (/AbortError|The play\(\) request was interrupted/i.test(msg)) return;
+			saveJsCrashReport("unhandled_rejection", msg, stack);
+		} catch {}
+	});
+}
+function readJsCrashReport() {
+	try {
+		const raw = localStorage.getItem(JS_CRASH_STORAGE_KEY);
+		if (!raw) return null;
+		const parsed = JSON.parse(raw);
+		if (!parsed?.summary) return null;
+		return {
+			source: clip(parsed.source || "js_error", 64),
+			summary: clip(parsed.summary, 240),
+			details: clip(parsed.details || "", 2e3),
+			timestamp: typeof parsed.timestamp === "number" ? parsed.timestamp : 0,
+			build: clip(parsed.build || "2026.12.23-r5", 48)
+		};
+	} catch {
+		return null;
+	}
+}
+async function getPendingCrashReport() {
+	let nativeReport = null;
+	try {
+		const plugin = getNativeCrashPlugin();
+		if (plugin?.getLastCrashReport) {
+			const res = await plugin.getLastCrashReport();
+			if (res?.hasCrash && res.summary) nativeReport = {
+				source: clip(res.source || "native", 64),
+				summary: clip(res.summary, 240),
+				details: clip(res.details || "", 2e3),
+				timestamp: typeof res.timestamp === "number" ? res.timestamp : Date.now(),
+				build: SUR_BUILD_NUMBER
+			};
+		}
+	} catch {}
+	const jsReport = readJsCrashReport();
+	if (nativeReport && jsReport) return nativeReport.timestamp >= jsReport.timestamp ? nativeReport : jsReport;
+	return nativeReport || jsReport || null;
+}
+async function dismissCrashReport() {
+	try {
+		localStorage.removeItem(JS_CRASH_STORAGE_KEY);
+	} catch {}
+	try {
+		const plugin = getNativeCrashPlugin();
+		if (plugin?.clearLastCrashReport) await plugin.clearLastCrashReport();
+	} catch {}
+}
+function recordLastCallEndReason(reason) {
+	try {
+		const clean = clip(reason, 220);
+		if (!clean) return;
+		localStorage.setItem(LAST_CALL_END_KEY, clean);
+	} catch {}
+}
+function consumeLastCallEndReason() {
+	try {
+		const val = localStorage.getItem(LAST_CALL_END_KEY) || "";
+		localStorage.removeItem(LAST_CALL_END_KEY);
+		return val;
+	} catch {
+		return "";
+	}
+}
+function saveAudioRouteDiagnostic(summary) {
+	try {
+		const clean = clip(summary, 240);
+		if (!clean) return;
+		localStorage.setItem(LAST_AUDIO_ROUTE_KEY, clean);
+	} catch {}
+}
+function getLastAudioRouteDiagnostic() {
+	try {
+		return localStorage.getItem(LAST_AUDIO_ROUTE_KEY) || "";
+	} catch {
+		return "";
+	}
+}
 // src/services/callEngine.ts
 var DEMO_AUTO_ANSWER_IDS = /* @__PURE__ */ new Set([
 	"user_tariq_bd",
@@ -61929,6 +62053,9 @@ var SurCallEngineController = class {
 			hasLiveVideo: false,
 			hasRemoteVideo: false,
 			audioOutput: "earpiece",
+			requestedRoute: "earpiece",
+			actualDevice: "",
+			routeDiag: "",
 			rtcState: "idle",
 			remoteEndStatus: null,
 			errorNotice: "",
@@ -62023,12 +62150,25 @@ var SurCallEngineController = class {
 			this.patchSnapshot({ rtcState: detail.rtcState });
 			return;
 		}
+		if (type === "localVideoState") {
+			this.patchSnapshot({ hasLiveVideo: Boolean(detail.hasLocalVideo) });
+			return;
+		}
 		if (type === "remoteVideoState") {
 			this.patchSnapshot({ hasRemoteVideo: Boolean(detail.hasRemoteVideo) });
 			return;
 		}
 		if (type === "audioRouteChanged" && detail.mode) {
-			this.patchSnapshot({ audioOutput: detail.mode });
+			const requested = detail.requestedRoute || detail.mode;
+			const actualDev = detail.actualDevice || detail.mode;
+			const summary = `req=${requested} -> actual=${detail.mode} [${actualDev}${detail.usedFallback ? ", fallback=true" : ""}]`;
+			saveAudioRouteDiagnostic(summary);
+			this.patchSnapshot({
+				audioOutput: detail.mode,
+				requestedRoute: requested,
+				actualDevice: actualDev,
+				routeDiag: summary
+			});
 			return;
 		}
 		if (type === "cameraSwitched") {
@@ -62148,9 +62288,12 @@ var SurCallEngineController = class {
 			muted: false,
 			cameraOff: false,
 			facingMode: "user",
-			hasLiveVideo: isVideo,
+			hasLiveVideo: native ? false : isVideo,
 			hasRemoteVideo: false,
 			audioOutput: isVideo ? "speaker" : "earpiece",
+			requestedRoute: isVideo ? "speaker" : "earpiece",
+			actualDevice: "",
+			routeDiag: "",
 			rtcState: isDemoOrGroup ? "idle" : "connecting",
 			remoteEndStatus: null,
 			errorNotice: "",
@@ -62379,9 +62522,12 @@ var SurCallEngineController = class {
 			muted: false,
 			cameraOff: false,
 			facingMode: "user",
-			hasLiveVideo: isVideo,
+			hasLiveVideo: native ? false : isVideo,
 			hasRemoteVideo: false,
 			audioOutput: isVideo ? "speaker" : "earpiece",
+			requestedRoute: isVideo ? "speaker" : "earpiece",
+			actualDevice: "",
+			routeDiag: "",
 			rtcState: "idle",
 			remoteEndStatus: null,
 			errorNotice: "",
@@ -62651,7 +62797,9 @@ var SurCallEngineController = class {
 		const now = Date.now();
 		if (now - this.lastRouteSwitchAtMs < 280) return {
 			ok: true,
-			mode: this.snapshot.audioOutput
+			mode: this.snapshot.audioOutput,
+			requestedRoute: this.snapshot.requestedRoute,
+			actualDevice: this.snapshot.actualDevice
 		};
 		this.lastRouteSwitchAtMs = now;
 		const prevMode = this.snapshot.audioOutput;
@@ -62661,36 +62809,63 @@ var SurCallEngineController = class {
 				if (!(await plugin.requestBluetoothPermission())?.granted) return {
 					ok: false,
 					mode: prevMode,
-					error: "bluetooth_permission_missing"
+					error: "bluetooth_permission_missing",
+					requestedRoute: mode,
+					actualDevice: this.snapshot.actualDevice
 				};
 			}
-			this.patchSnapshot({ audioOutput: mode });
+			this.patchSnapshot({
+				audioOutput: mode,
+				requestedRoute: mode
+			});
 			const res = await plugin.setAudioOutputMode({ mode }).catch(() => null);
 			if (res && typeof res === "object") {
 				const applied = res.mode || prevMode;
-				if (res.ok === false || res.rolledBack) {
-					this.patchSnapshot({ audioOutput: applied });
-					return {
-						ok: false,
-						mode: applied,
-						error: res.error || "rollback"
-					};
-				}
-				this.patchSnapshot({ audioOutput: applied });
+				const requested = res.requestedRoute || mode;
+				const actualDev = res.actualDevice || applied;
+				const summary = `req=${requested} -> actual=${applied} [${actualDev}${res.usedFallback ? ", fallback=true" : ""}]`;
+				saveAudioRouteDiagnostic(summary);
+				this.patchSnapshot({
+					audioOutput: applied,
+					requestedRoute: requested,
+					actualDevice: actualDev,
+					routeDiag: summary
+				});
+				if (res.ok === false || res.rolledBack) return {
+					ok: false,
+					mode: applied,
+					error: res.error || "rollback",
+					requestedRoute: requested,
+					actualDevice: actualDev,
+					usedFallback: res.usedFallback
+				};
 				return {
 					ok: true,
-					mode: applied
+					mode: applied,
+					requestedRoute: requested,
+					actualDevice: actualDev,
+					usedFallback: res.usedFallback
 				};
 			}
 			return {
 				ok: true,
-				mode
+				mode,
+				requestedRoute: mode
 			};
 		}
-		this.patchSnapshot({ audioOutput: mode });
+		const webSummary = `req=${mode} -> actual=${mode} [web_sink]`;
+		saveAudioRouteDiagnostic(webSummary);
+		this.patchSnapshot({
+			audioOutput: mode,
+			requestedRoute: mode,
+			actualDevice: "web_sink",
+			routeDiag: webSummary
+		});
 		return {
 			ok: true,
-			mode
+			mode,
+			requestedRoute: mode,
+			actualDevice: "web_sink"
 		};
 	}
 	syncVideoLayout(layout) {
@@ -87227,115 +87402,6 @@ function isQuietHoursActive(prefs, now = /* @__PURE__ */ new Date()) {
 	if (startMin < endMin) return currentMin >= startMin && currentMin < endMin;
 	return currentMin >= startMin || currentMin < endMin;
 }
-// src/utils/diagnostics.ts
-var SUR_BUILD_NUMBER = "2026.12.23-r4";
-var SUR_BUILD_DATE = "2026-12-23";
-var JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
-var LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
-function getNativeCrashPlugin() {
-	try {
-		return window.Capacitor?.Plugins?.SurBack ?? null;
-	} catch {
-		return null;
-	}
-}
-function clip(text, maxLen) {
-	const str = String(text ?? "").trim();
-	if (str.length <= maxLen) return str;
-	return `${str.slice(0, maxLen)}…`;
-}
-function saveJsCrashReport(source, summary, details) {
-	try {
-		const report = {
-			source: clip(source || "js_error", 64),
-			summary: clip(summary || "Unexpected error", 240),
-			details: clip(details || "", 2e3),
-			timestamp: Date.now(),
-			build: SUR_BUILD_NUMBER
-		};
-		localStorage.setItem(JS_CRASH_STORAGE_KEY, JSON.stringify(report));
-	} catch {}
-}
-var handlersInstalled = false;
-function installGlobalCrashHandlers() {
-	if (handlersInstalled || typeof window === "undefined") return;
-	handlersInstalled = true;
-	window.addEventListener("error", (event) => {
-		try {
-			saveJsCrashReport("window_error", event.message || (event.error instanceof Error ? event.error.message : "Script error"), [event.filename ? `${event.filename}:${event.lineno || 0}:${event.colno || 0}` : "", event.error instanceof Error && event.error.stack ? event.error.stack : ""].filter(Boolean).join("\n"));
-		} catch {}
-	});
-	window.addEventListener("unhandledrejection", (event) => {
-		try {
-			const reason = event.reason;
-			const msg = reason instanceof Error ? reason.message || reason.name : typeof reason === "string" ? reason : "Unhandled promise rejection";
-			const stack = reason instanceof Error && reason.stack ? reason.stack : "";
-			if (/AbortError|The play\(\) request was interrupted/i.test(msg)) return;
-			saveJsCrashReport("unhandled_rejection", msg, stack);
-		} catch {}
-	});
-}
-function readJsCrashReport() {
-	try {
-		const raw = localStorage.getItem(JS_CRASH_STORAGE_KEY);
-		if (!raw) return null;
-		const parsed = JSON.parse(raw);
-		if (!parsed?.summary) return null;
-		return {
-			source: clip(parsed.source || "js_error", 64),
-			summary: clip(parsed.summary, 240),
-			details: clip(parsed.details || "", 2e3),
-			timestamp: typeof parsed.timestamp === "number" ? parsed.timestamp : 0,
-			build: clip(parsed.build || "2026.12.23-r4", 48)
-		};
-	} catch {
-		return null;
-	}
-}
-async function getPendingCrashReport() {
-	let nativeReport = null;
-	try {
-		const plugin = getNativeCrashPlugin();
-		if (plugin?.getLastCrashReport) {
-			const res = await plugin.getLastCrashReport();
-			if (res?.hasCrash && res.summary) nativeReport = {
-				source: clip(res.source || "native", 64),
-				summary: clip(res.summary, 240),
-				details: clip(res.details || "", 2e3),
-				timestamp: typeof res.timestamp === "number" ? res.timestamp : Date.now(),
-				build: SUR_BUILD_NUMBER
-			};
-		}
-	} catch {}
-	const jsReport = readJsCrashReport();
-	if (nativeReport && jsReport) return nativeReport.timestamp >= jsReport.timestamp ? nativeReport : jsReport;
-	return nativeReport || jsReport || null;
-}
-async function dismissCrashReport() {
-	try {
-		localStorage.removeItem(JS_CRASH_STORAGE_KEY);
-	} catch {}
-	try {
-		const plugin = getNativeCrashPlugin();
-		if (plugin?.clearLastCrashReport) await plugin.clearLastCrashReport();
-	} catch {}
-}
-function recordLastCallEndReason(reason) {
-	try {
-		const clean = clip(reason, 220);
-		if (!clean) return;
-		localStorage.setItem(LAST_CALL_END_KEY, clean);
-	} catch {}
-}
-function consumeLastCallEndReason() {
-	try {
-		const val = localStorage.getItem(LAST_CALL_END_KEY) || "";
-		localStorage.removeItem(LAST_CALL_END_KEY);
-		return val;
-	} catch {
-		return "";
-	}
-}
 // src/assets/images/sur_splash_logo.png
 var sur_splash_logo_default = "/assets/sur_splash_logo-BW0GXA5l.png";
 // \0vite/preload-helper.js
@@ -87446,12 +87512,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-BaZgkCV4.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-jXBbp-2d.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-ifvpCcCi.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-DwFi_qjF.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-9SOrVX8p.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-Dsz_TqDG.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-zGuAO73W.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-QD_ms7Kr.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-BZ3GKApf.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-BzjOp2X9.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-BGCqxAzM.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CCsDdzlR.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -89260,10 +89326,10 @@ function App() {
 	] });
 	const t = TRANSLATIONS[language];
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "h-full w-full bg-slate-100 flex overflow-hidden",
+		className: "sur-app-shell h-full w-full bg-slate-100 flex overflow-hidden",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
-				className: `${activeContact ? "hidden md:flex" : "flex"} w-full md:w-[375px] lg:w-[405px] shrink-0 flex-col bg-white md:border-e border-slate-200/80 h-full relative`,
+				className: `sur-app-chrome ${activeContact ? "hidden md:flex" : "flex"} w-full md:w-[375px] lg:w-[405px] shrink-0 flex-col bg-white md:border-e border-slate-200/80 h-full relative`,
 				children: [activeTab === "chats" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("header", {
 					className: "relative z-10 bg-[#167BE0] shadow-[0_1px_4px_rgba(15,23,42,0.10)] pt-safe shrink-0",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -89352,14 +89418,17 @@ function App() {
 					]
 				})]
 			}),
-			!activeContact && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BottomNav, {
-				activeTab,
-				unreadTotal,
-				language,
-				onChangeTab: setActiveTab
+			!activeContact && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "sur-app-chrome md:hidden",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BottomNav, {
+					activeTab,
+					unreadTotal,
+					language,
+					onChangeTab: setActiveTab
+				})
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("main", {
-				className: `${activeContact ? "flex" : "hidden md:flex"} flex-1 flex-col min-w-0 h-full bg-[#F5F7FB]`,
+				className: `sur-app-chrome ${activeContact ? "flex" : "hidden md:flex"} flex-1 flex-col min-w-0 h-full bg-[#F5F7FB]`,
 				children: activeContact ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Suspense, {
 					fallback: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "flex-1 bg-[#F5F7FB]" }),
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatRoom, {
@@ -89990,4 +90059,4 @@ var ErrorBoundary = class extends import_react.Component {
 // src/main.tsx
 installGlobalCrashHandlers();
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { RINGTONE_IDS as $, Check as $t, markMediaDownloadedOnDevice as A, Trash2 as At, hashAppLockSecret as B, Mic as Bt, getGroupPhoto as C, formatCountryPhoneError as Ct, calculateRealCacheBytes as D, Users as Dt, OUTBOUND_TRANSLATE_STORAGE_KEY as E, Video as Et, getCustomWallpaperMeta as F, Phone as Ft, verifyAppLockSecret as G, Image$1 as Gt, isValidPattern as H, MapPin as Ht, getCustomWallpaperUrl as I, PhoneOutgoing as It, dismissIncomingCallOverlayNotification as J, Eye as Jt, surCallEngine as K, Globe as Kt, getCustomWallpaperUrlSync as L, PhoneOff as Lt, shouldAutoDownloadMedia as M, Search as Mt, CUSTOM_WALLPAPER_EVENT as N, Plus as Nt, clearSurCache as O, UserPlus as Ot, clearAllPeerCustomWallpapers as P, Pin as Pt, MESSAGE_TONE_IDS as Q, ChevronDown as Qt, saveCustomWallpaper as R, PhoneMissed as Rt, compressGroupPhotoFile as S, COUNTRY_CODES as St, floral_blossom_bg_1796906072221_default as T, X$1 as Tt, normalizePatternSequence as U, Lock as Ut, isValidAppLockPin as V, MessageSquare as Vt, saveLocalAppLock as W, KeyRound as Wt, getAdaptiveVoiceBitrate as X, Delete as Xt, acquireCleanVoiceRecordingStream as Y, EyeOff as Yt, subscribeNetworkQuality as Z, Copy as Zt, useBackHandler as _, isTargetOnlineVisible as _t, dbService as a, require_react as an, startOutgoingDialTone as at, authService as b, TRANSLATIONS as bt, getRememberedVoiceTranscript as c, getCustomToneMeta as ct, startLiveSpeechCapture as d, getCurrentDeviceInfo as dt, Camera as en, playCallBusyTone as et, stopLocalSpeechPlayback as f, getDeviceSessionId as ft, setNativeSecureScreen as g, getVisibleAvatar as gt, Avatar as h, canViewLastSeen as ht, BLOCKED_USERS_CHANGED_EVENT as i, createLucideIcon as in, startCallRingback as it, sessionMediaCache as j, ShieldCheck as jt, hasDownloadedMediaOnDevice as k, UserCheck as kt, rememberVoiceTranscript as l, preloadCustomTones as lt, PatternLockGrid as m, isSessionOnline as mt, SUR_BUILD_NUMBER as n, BellOff as nn, playMessageSound as nt, isRecipientBlockedError as o, stopAllAppSounds as ot, supportsNativeAudioSourceTranscription as p, initDeviceSessionIdentity as pt, isStandaloneNative as q, FileText as qt, isQuietHoursActive as r, ArrowLeft as rn, playRingtonePreview as rt, estimateSpeechDurationSec as s, triggerVibration as st, SUR_BUILD_DATE as t, Bell as tn, playCallDeclinedTone as tt, speakTranslatedVoiceLocally as u, saveCustomTone as ut, CountryPickerModal as v, LANGUAGE_LABELS as vt, floral_botanical_bg_1796906071837_default as w, validatePhoneForCountry as wt, GROUP_PHOTO_CHANGED_EVENT as x, getLocaleForLanguage as xt, require_jsx_runtime as y, SUPPORTED_LANGUAGES as yt, clearLocalAppLock as z, PhoneIncoming as zt };
+export { MESSAGE_TONE_IDS as $, ChevronDown as $t, shouldAutoDownloadMedia as A, UserCheck as At, isValidPattern as B, PhoneIncoming as Bt, floral_blossom_bg_1796906072221_default as C, COUNTRY_CODES as Ct, hasDownloadedMediaOnDevice as D, Video as Dt, clearSurCache as E, X$1 as Et, getCustomWallpaperUrlSync as F, Pin as Ft, SUR_BUILD_DATE as G, KeyRound as Gt, saveLocalAppLock as H, MessageSquare as Ht, saveCustomWallpaper as I, Phone as It, isStandaloneNative as J, FileText as Jt, SUR_BUILD_NUMBER as K, Image$1 as Kt, clearLocalAppLock as L, PhoneOutgoing as Lt, clearAllPeerCustomWallpapers as M, ShieldCheck as Mt, getCustomWallpaperMeta as N, Search as Nt, markMediaDownloadedOnDevice as O, Users as Ot, getCustomWallpaperUrl as P, Plus as Pt, subscribeNetworkQuality as Q, Copy as Qt, hashAppLockSecret as R, PhoneOff as Rt, floral_botanical_bg_1796906071837_default as S, getLocaleForLanguage as St, calculateRealCacheBytes as T, validatePhoneForCountry as Tt, verifyAppLockSecret as U, MapPin as Ut, normalizePatternSequence as V, Mic as Vt, surCallEngine as W, Lock as Wt, acquireCleanVoiceRecordingStream as X, EyeOff as Xt, dismissIncomingCallOverlayNotification as Y, Eye as Yt, getAdaptiveVoiceBitrate as Z, Delete as Zt, require_jsx_runtime as _, getVisibleAvatar as _t, estimateSpeechDurationSec as a, createLucideIcon as an, startCallRingback as at, compressGroupPhotoFile as b, SUPPORTED_LANGUAGES as bt, speakTranslatedVoiceLocally as c, triggerVibration as ct, supportsNativeAudioSourceTranscription as d, saveCustomTone as dt, Check as en, RINGTONE_IDS as et, PatternLockGrid as f, getCurrentDeviceInfo as ft, CountryPickerModal as g, canViewLastSeen as gt, useBackHandler as h, isSessionOnline as ht, isRecipientBlockedError as i, ArrowLeft as in, playRingtonePreview as it, CUSTOM_WALLPAPER_EVENT as j, Trash2 as jt, sessionMediaCache as k, UserPlus as kt, startLiveSpeechCapture as l, getCustomToneMeta as lt, setNativeSecureScreen as m, initDeviceSessionIdentity as mt, BLOCKED_USERS_CHANGED_EVENT as n, Bell as nn, playCallDeclinedTone as nt, getRememberedVoiceTranscript as o, require_react as on, startOutgoingDialTone as ot, Avatar as p, getDeviceSessionId as pt, getLastAudioRouteDiagnostic as q, Globe as qt, dbService as r, BellOff as rn, playMessageSound as rt, rememberVoiceTranscript as s, stopAllAppSounds as st, isQuietHoursActive as t, Camera as tn, playCallBusyTone as tt, stopLocalSpeechPlayback as u, preloadCustomTones as ut, authService as v, isTargetOnlineVisible as vt, OUTBOUND_TRANSLATE_STORAGE_KEY as w, formatCountryPhoneError as wt, getGroupPhoto as x, TRANSLATIONS as xt, GROUP_PHOTO_CHANGED_EVENT as y, LANGUAGE_LABELS as yt, isValidAppLockPin as z, PhoneMissed as zt };

@@ -2691,10 +2691,10 @@ export default function App() {
   const t = TRANSLATIONS[language];
 
   return (
-    <div className="h-full w-full bg-slate-100 flex overflow-hidden">
+    <div className="sur-app-shell h-full w-full bg-slate-100 flex overflow-hidden">
       {/* Left Navigation Column */}
       <aside
-        className={`${
+        className={`sur-app-chrome ${
           activeContact ? "hidden md:flex" : "flex"
         } w-full md:w-[375px] lg:w-[405px] shrink-0 flex-col bg-white md:border-e border-slate-200/80 h-full relative`}
       >
@@ -2798,17 +2798,19 @@ export default function App() {
 
       {/* Mobile Fixed Bottom 3-Tab Bar (Chats | Status | Search) */}
       {!activeContact && (
-        <BottomNav
-          activeTab={activeTab}
-          unreadTotal={unreadTotal}
-          language={language}
-          onChangeTab={setActiveTab}
-        />
+        <div className="sur-app-chrome md:hidden">
+          <BottomNav
+            activeTab={activeTab}
+            unreadTotal={unreadTotal}
+            language={language}
+            onChangeTab={setActiveTab}
+          />
+        </div>
       )}
 
       {/* Right Main Pane: Active ChatRoom or Desktop Empty State */}
       <main
-        className={`${
+        className={`sur-app-chrome ${
           activeContact ? "flex" : "hidden md:flex"
         } flex-1 flex-col min-w-0 h-full bg-[#F5F7FB]`}
       >

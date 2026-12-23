@@ -1,7 +1,7 @@
-import { Bt as Mic, Et as Video, Ft as Phone, J as dismissIncomingCallOverlayNotification, K as surCallEngine, Lt as PhoneOff, Tt as X, Z as subscribeNetworkQuality, _ as useBackHandler, an as require_react, at as startOutgoingDialTone, bt as TRANSLATIONS, et as playCallBusyTone, h as Avatar, in as createLucideIcon, it as startCallRingback, ot as stopAllAppSounds, tt as playCallDeclinedTone, y as require_jsx_runtime } from "./index-NZbfx2go.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-BlUpWc-d.js";
-import { t as Sparkles } from "./sparkles-BfnWf6C7.js";
-import { t as Volume2 } from "./volume-2-DRMFBlT0.js";
+import { Dt as Video, Et as X, It as Phone, Q as subscribeNetworkQuality, Rt as PhoneOff, Vt as Mic, W as surCallEngine, Y as dismissIncomingCallOverlayNotification, _ as require_jsx_runtime, an as createLucideIcon, at as startCallRingback, h as useBackHandler, nt as playCallDeclinedTone, on as require_react, ot as startOutgoingDialTone, p as Avatar, st as stopAllAppSounds, tt as playCallBusyTone, xt as TRANSLATIONS } from "./index-gD5P-u3S.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-D8OU4GSa.js";
+import { t as Sparkles } from "./sparkles-BrjRRqrT.js";
+import { t as Volume2 } from "./volume-2-DA9uRuUT.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -731,8 +731,10 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 		setAudioSheetOpen(false);
 		const res = await surCallEngine.setAudioOutput(mode);
 		if (!mountedRef.current) return;
-		if (!res.ok) setLocalErrorNotice(res.error === "bluetooth_permission_missing" ? "Bluetooth permission required — kept previous audio output" : res.error === "bluetooth_device_unavailable" ? "No Bluetooth audio device connected — kept previous audio output" : `Audio switch failed (${res.error || "rollback"}) — kept ${res.mode}`);
-		else setLocalErrorNotice("");
+		if (!res.ok) {
+			const routeInfo = res.actualDevice ? ` (req=${res.requestedRoute || mode}, actual=${res.actualDevice})` : "";
+			setLocalErrorNotice(res.error === "bluetooth_permission_missing" ? "Bluetooth permission required — kept previous audio output" : res.error === "bluetooth_device_unavailable" ? "No Bluetooth audio device connected — kept previous audio output" : `Audio route mismatch (${res.error || "rollback"})${routeInfo}`);
+		} else setLocalErrorNotice("");
 		if (!engineSnap.isNative) window.setTimeout(() => {
 			const el = audioSinkElRef.current;
 			if (mountedRef.current && phaseRef.current !== "incoming" && el && el.srcObject && el.paused) el.play().catch(() => {});

@@ -30,6 +30,7 @@ final class SurCrashStore {
     private static final String KEY_LAST_EXIT_TS = "last_seen_exit_ts";
     private static final String KEY_BREADCRUMB = "last_breadcrumb";
     private static final String KEY_BREADCRUMB_TS = "last_breadcrumb_ts";
+    private static final String KEY_AUDIO_ROUTE_DIAG = "last_audio_route_diag";
 
     private static volatile boolean handlerInstalled = false;
 
@@ -83,6 +84,29 @@ final class SurCrashStore {
         return ts > 0L ? (step + " @" + ts) : step;
     }
 
+    static void setAudioRouteDiagnostics(Context ctx, String diagLine) {
+        if (ctx == null || diagLine == null) return;
+        String clean = diagLine.trim();
+        if (clean.isEmpty()) return;
+        if (clean.length() > 220) clean = clean.substring(0, 220);
+        try {
+            prefs(ctx).edit()
+                .putString(KEY_AUDIO_ROUTE_DIAG, clean)
+                .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static String readAudioRouteDiagnostics(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            String val = prefs(ctx).getString(KEY_AUDIO_ROUTE_DIAG, "");
+            return val != null ? val.trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private static void saveJavaCrashSync(Context appCtx, Thread thread, Throwable throwable) {
         StringWriter sw = new StringWriter();
         PrintWriter pw = new PrintWriter(sw);
@@ -104,8 +128,10 @@ final class SurCrashStore {
             summary = summary.substring(0, 220);
         }
         SharedPreferences sp = prefs(appCtx);
+        String routeDiag = sp.getString(KEY_AUDIO_ROUTE_DIAG, "");
         String details = "Thread: " + threadName + "\n"
             + "Last step: " + readBreadcrumbLabel(sp) + "\n"
+            + (routeDiag != null && !routeDiag.isEmpty() ? "Audio route: " + routeDiag + "\n" : "")
             + "Model: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")\n"
             + stack;
 
@@ -242,10 +268,12 @@ final class SurCrashStore {
                 if (summary.length() > 220) summary = summary.substring(0, 220);
 
                 String traceClues = extractNativeTraceClues(info);
+                String routeDiag = sp.getString(KEY_AUDIO_ROUTE_DIAG, "");
                 String details = "Process: " + info.getProcessName()
                     + "\nReason code: " + reason + " (" + label + ")"
                     + "\nStatus: " + info.getStatus() + signalHint
                     + "\nLast step: " + readBreadcrumbLabel(sp)
+                    + (routeDiag != null && !routeDiag.isEmpty() ? "\nAudio route: " + routeDiag : "")
                     + "\nPSS KB: " + info.getPss()
                     + "\nRSS KB: " + info.getRss()
                     + "\nModel: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")"

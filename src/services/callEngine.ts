@@ -41,6 +41,7 @@ import {
   sendHighPriorityPushBestEffort,
 } from "../utils/pushSender";
 import { stopAllAppSounds } from "../utils/sound";
+import { saveAudioRouteDiagnostic } from "../utils/diagnostics";
 import type { User } from "../types/chat";
 
 export type CallEngineState =
@@ -68,6 +69,9 @@ export interface CallEngineSnapshot {
   hasLiveVideo: boolean;
   hasRemoteVideo: boolean;
   audioOutput: AudioOutputMode;
+  requestedRoute: AudioOutputMode;
+  actualDevice: string;
+  routeDiag: string;
   rtcState: WebRtcConnectionState;
   remoteEndStatus: CallSignalStatus | null;
   errorNotice: string;
@@ -135,6 +139,20 @@ interface NativeSurBackPlugin {
     mode?: AudioOutputMode;
     rolledBack?: boolean;
     error?: string;
+    requestedRoute?: AudioOutputMode;
+    actualDevice?: string;
+    audioMode?: string;
+    speakerphoneOn?: boolean;
+    setCommOk?: boolean;
+    usedFallback?: boolean;
+  } | void>;
+  getCallEngineState?: () => Promise<{
+    state?: string;
+    callId?: string;
+    route?: AudioOutputMode;
+    requestedRoute?: AudioOutputMode;
+    actualDevice?: string;
+    routeDiag?: string;
   } | void>;
   requestCallPermissions?: (opts: { video: boolean }) => Promise<{
     granted?: boolean;
@@ -157,9 +175,17 @@ interface NativeEngineEventDetail {
   sdpMid?: string;
   sdpMLineIndex?: number;
   rtcState?: WebRtcConnectionState;
+  hasLocalVideo?: boolean;
   hasRemoteVideo?: boolean;
   mode?: AudioOutputMode;
   rolledBack?: boolean;
+  requestedRoute?: AudioOutputMode;
+  actualDevice?: string;
+  audioMode?: string;
+  speakerphoneOn?: boolean;
+  setCommOk?: boolean;
+  usedFallback?: boolean;
+  error?: string;
   isFront?: boolean;
 }
 
@@ -324,6 +350,9 @@ class SurCallEngineController {
       hasLiveVideo: false,
       hasRemoteVideo: false,
       audioOutput: "earpiece",
+      requestedRoute: "earpiece",
+      actualDevice: "",
+      routeDiag: "",
       rtcState: "idle",
       remoteEndStatus: null,
       errorNotice: "",
@@ -457,13 +486,29 @@ class SurCallEngineController {
       return;
     }
 
+    if (type === "localVideoState") {
+      this.patchSnapshot({ hasLiveVideo: Boolean(detail.hasLocalVideo) });
+      return;
+    }
+
     if (type === "remoteVideoState") {
       this.patchSnapshot({ hasRemoteVideo: Boolean(detail.hasRemoteVideo) });
       return;
     }
 
     if (type === "audioRouteChanged" && detail.mode) {
-      this.patchSnapshot({ audioOutput: detail.mode });
+      const requested = detail.requestedRoute || detail.mode;
+      const actualDev = detail.actualDevice || detail.mode;
+      const summary = `req=${requested} -> actual=${detail.mode} [${actualDev}${
+        detail.usedFallback ? ", fallback=true" : ""
+      }]`;
+      saveAudioRouteDiagnostic(summary);
+      this.patchSnapshot({
+        audioOutput: detail.mode,
+        requestedRoute: requested,
+        actualDevice: actualDev,
+        routeDiag: summary,
+      });
       return;
     }
 
@@ -648,9 +693,12 @@ class SurCallEngineController {
       muted: false,
       cameraOff: false,
       facingMode: "user",
-      hasLiveVideo: isVideo,
+      hasLiveVideo: native ? false : isVideo,
       hasRemoteVideo: false,
       audioOutput: isVideo ? "speaker" : "earpiece",
+      requestedRoute: isVideo ? "speaker" : "earpiece",
+      actualDevice: "",
+      routeDiag: "",
       rtcState: isDemoOrGroup ? "idle" : "connecting",
       remoteEndStatus: null,
       errorNotice: "",
@@ -941,9 +989,12 @@ class SurCallEngineController {
       muted: false,
       cameraOff: false,
       facingMode: "user",
-      hasLiveVideo: isVideo,
+      hasLiveVideo: native ? false : isVideo,
       hasRemoteVideo: false,
       audioOutput: isVideo ? "speaker" : "earpiece",
+      requestedRoute: isVideo ? "speaker" : "earpiece",
+      actualDevice: "",
+      routeDiag: "",
       rtcState: "idle",
       remoteEndStatus: null,
       errorNotice: "",
@@ -1291,12 +1342,22 @@ class SurCallEngineController {
     }
   }
 
-  async setAudioOutput(
-    mode: AudioOutputMode
-  ): Promise<{ ok: boolean; mode: AudioOutputMode; error?: string }> {
+  async setAudioOutput(mode: AudioOutputMode): Promise<{
+    ok: boolean;
+    mode: AudioOutputMode;
+    error?: string;
+    requestedRoute?: AudioOutputMode;
+    actualDevice?: string;
+    usedFallback?: boolean;
+  }> {
     const now = Date.now();
     if (now - this.lastRouteSwitchAtMs < 280) {
-      return { ok: true, mode: this.snapshot.audioOutput };
+      return {
+        ok: true,
+        mode: this.snapshot.audioOutput,
+        requestedRoute: this.snapshot.requestedRoute,
+        actualDevice: this.snapshot.actualDevice,
+      };
     }
     this.lastRouteSwitchAtMs = now;
     const prevMode = this.snapshot.audioOutput;
@@ -1310,25 +1371,62 @@ class SurCallEngineController {
             ok: false,
             mode: prevMode,
             error: "bluetooth_permission_missing",
+            requestedRoute: mode,
+            actualDevice: this.snapshot.actualDevice,
           };
         }
       }
-      this.patchSnapshot({ audioOutput: mode });
+      this.patchSnapshot({ audioOutput: mode, requestedRoute: mode });
       const res = await plugin.setAudioOutputMode({ mode }).catch(() => null);
       if (res && typeof res === "object") {
         const applied = (res.mode || prevMode) as AudioOutputMode;
+        const requested = (res.requestedRoute || mode) as AudioOutputMode;
+        const actualDev = res.actualDevice || applied;
+        const summary = `req=${requested} -> actual=${applied} [${actualDev}${
+          res.usedFallback ? ", fallback=true" : ""
+        }]`;
+        saveAudioRouteDiagnostic(summary);
+        this.patchSnapshot({
+          audioOutput: applied,
+          requestedRoute: requested,
+          actualDevice: actualDev,
+          routeDiag: summary,
+        });
         if (res.ok === false || res.rolledBack) {
-          this.patchSnapshot({ audioOutput: applied });
-          return { ok: false, mode: applied, error: res.error || "rollback" };
+          return {
+            ok: false,
+            mode: applied,
+            error: res.error || "rollback",
+            requestedRoute: requested,
+            actualDevice: actualDev,
+            usedFallback: res.usedFallback,
+          };
         }
-        this.patchSnapshot({ audioOutput: applied });
-        return { ok: true, mode: applied };
+        return {
+          ok: true,
+          mode: applied,
+          requestedRoute: requested,
+          actualDevice: actualDev,
+          usedFallback: res.usedFallback,
+        };
       }
-      return { ok: true, mode };
+      return { ok: true, mode, requestedRoute: mode };
     }
 
-    this.patchSnapshot({ audioOutput: mode });
-    return { ok: true, mode };
+    const webSummary = `req=${mode} -> actual=${mode} [web_sink]`;
+    saveAudioRouteDiagnostic(webSummary);
+    this.patchSnapshot({
+      audioOutput: mode,
+      requestedRoute: mode,
+      actualDevice: "web_sink",
+      routeDiag: webSummary,
+    });
+    return {
+      ok: true,
+      mode,
+      requestedRoute: mode,
+      actualDevice: "web_sink",
+    };
   }
 
   syncVideoLayout(layout: VideoOverlayLayoutParams): void {

@@ -94,7 +94,11 @@ import {
 } from "../utils/wallpaperPresets";
 import { calculateRealCacheBytes, clearSurCache } from "../utils/storageCache";
 import { isQuietHoursActive } from "../utils/quietHours";
-import { SUR_BUILD_DATE, SUR_BUILD_NUMBER } from "../utils/diagnostics";
+import {
+  SUR_BUILD_DATE,
+  SUR_BUILD_NUMBER,
+  getLastAudioRouteDiagnostic,
+} from "../utils/diagnostics";
 import {
   clearLocalAppLock,
   hashAppLockSecret,
@@ -249,6 +253,8 @@ export function ProfileModal({
   const [realCacheBytes, setRealCacheBytes] = useState<number | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [clearCacheArmed, setClearCacheArmed] = useState(false);
+  const [routeDiagOpen, setRouteDiagOpen] = useState(false);
+  const [routeDiagText, setRouteDiagText] = useState("");
   const clearCacheArmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [ringtonePickerOpen, setRingtonePickerOpen] = useState(false);
   const [messageTonePickerOpen, setMessageTonePickerOpen] = useState(false);
@@ -2297,9 +2303,52 @@ export function ProfileModal({
               </div>
             </section>
 
-            <p className="pt-1 pb-2 text-center text-[11px] text-slate-400 tabular-nums select-none">
-              Build {SUR_BUILD_NUMBER} · {SUR_BUILD_DATE}
-            </p>
+            <div className="pt-1 pb-2 text-center select-none">
+              <button
+                type="button"
+                onClick={async () => {
+                  const next = !routeDiagOpen;
+                  setRouteDiagOpen(next);
+                  if (!next) return;
+                  let info = getLastAudioRouteDiagnostic();
+                  try {
+                    const cap = (
+                      window as unknown as {
+                        Capacitor?: {
+                          Plugins?: {
+                            SurBack?: {
+                              getCallEngineState?: () => Promise<{
+                                route?: string;
+                                requestedRoute?: string;
+                                actualDevice?: string;
+                                routeDiag?: string;
+                              }>;
+                            };
+                          };
+                        };
+                      }
+                    ).Capacitor;
+                    const res = await cap?.Plugins?.SurBack?.getCallEngineState?.();
+                    if (res?.routeDiag) {
+                      info = res.routeDiag;
+                    } else if (res?.requestedRoute || res?.actualDevice) {
+                      info = `req=${res.requestedRoute || res.route || "earpiece"} -> actual=${res.actualDevice || res.route || "none"}`;
+                    }
+                  } catch {
+                    // Fallback to stored local diagnostic
+                  }
+                  setRouteDiagText(info || "No call audio route recorded yet");
+                }}
+                className="text-[11px] text-slate-400 tabular-nums"
+              >
+                Build {SUR_BUILD_NUMBER} · {SUR_BUILD_DATE}
+              </button>
+              {routeDiagOpen && routeDiagText && (
+                <p className="mt-1 text-[10px] text-slate-400 break-words px-3">
+                  {routeDiagText}
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Call Ringtone Picker Bottom Sheet / Modal (5 Built-in + Phone Audio) */}

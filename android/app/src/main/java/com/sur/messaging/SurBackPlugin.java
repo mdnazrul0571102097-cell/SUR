@@ -495,6 +495,12 @@ public class SurBackPlugin extends Plugin {
             res.put("ok", rr.ok);
             res.put("mode", rr.appliedMode);
             res.put("rolledBack", rr.rolledBack);
+            res.put("requestedRoute", rr.requestedRoute);
+            res.put("actualDevice", rr.actualDevice);
+            res.put("audioMode", rr.audioMode);
+            res.put("speakerphoneOn", rr.speakerphoneOn);
+            res.put("setCommOk", rr.setCommOk);
+            res.put("usedFallback", rr.usedFallback);
             if (!rr.error.isEmpty()) {
                 res.put("error", rr.error);
             }
@@ -644,6 +650,9 @@ public class SurBackPlugin extends Plugin {
         res.put("state", SurCallEngine.getStateString());
         res.put("callId", SurCallEngine.getActiveCallId());
         res.put("route", SurCallEngine.getCurrentRoute());
+        res.put("requestedRoute", SurCallEngine.getLastRequestedRoute());
+        res.put("actualDevice", SurCallEngine.getLastActualDevice());
+        res.put("routeDiag", SurCallEngine.getLastRouteDiagnosticSummary());
         call.resolve(res);
     }
 
