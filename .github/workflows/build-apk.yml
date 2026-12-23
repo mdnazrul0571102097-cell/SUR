@@ -65,10 +65,31 @@ jobs:
           fi
           npx cap sync android
 
+      - name: Restore google-services.json from secret if missing
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -s "android/app/google-services.json" ]; then
+            echo "android/app/google-services.json already present in repository."
+            exit 0
+          fi
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "::error::android/app/google-services.json is missing and GitHub Secret GOOGLE_SERVICES_JSON is not set."
+            echo "Fix: Repo Settings -> Secrets and variables -> Actions -> New repository secret named GOOGLE_SERVICES_JSON (paste google-services.json contents or base64)."
+            exit 1
+          fi
+          mkdir -p android/app
+          if echo "$GOOGLE_SERVICES_JSON" | grep -q '"project_info"'; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+          else
+            printf '%s' "$GOOGLE_SERVICES_JSON" | tr -d '[:space:]' | base64 -d > android/app/google-services.json
+          fi
+          echo "Restored android/app/google-services.json from GOOGLE_SERVICES_JSON secret."
+
       - name: Verify Android google-services.json
         run: |
-          if [ ! -f "android/app/google-services.json" ]; then
-            echo "::error::android/app/google-services.json is missing."
+          if [ ! -s "android/app/google-services.json" ]; then
+            echo "::error::android/app/google-services.json is missing or empty."
             exit 1
           fi
           grep -q '"package_name"[[:space:]]*:[[:space:]]*"com.sahojtechnology.sur"' android/app/google-services.json || {

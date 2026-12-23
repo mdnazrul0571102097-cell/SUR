@@ -3137,7 +3137,7 @@ export default function App() {
           <VoiceCallModal
             key={
               callState.callId ||
-              `${callState.peer.id}_${callState.direction ?? "outgoing"}_${callState.callType}`
+              `${callState.peer.id}_${callState.direction ?? "outgoing"}`
             }
             currentUser={session.user}
             peer={callState.peer}

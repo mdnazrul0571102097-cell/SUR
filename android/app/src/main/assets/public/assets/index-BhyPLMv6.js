@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-CK1CCgYp.js","assets/volume-x-CHQvHk_h.js","assets/share-2-CtzRiEzm.js","assets/mediaCompress-CgZ1N5Fg.js","assets/volume-2--vIYz5Ez.js","assets/ChatRoom-CWtwUjag.js","assets/wallpaperPresets-Rh00LVTt.js","assets/shield-alert-CamfcxlL.js","assets/sparkles-9kpltuh5.js","assets/VoiceCallModal-Deq8JfJ3.js","assets/smartphone-lhTRfMsU.js","assets/ProfileModal-ClB7YJyL.js","assets/AppLockScreen-CTijusii.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-C23PRJs3.js","assets/volume-x-NzqJMMuB.js","assets/share-2-BRXDuUfK.js","assets/mediaCompress-Bnc_IWSj.js","assets/volume-2-CZnveFik.js","assets/ChatRoom-6FJrNpZt.js","assets/wallpaperPresets-BORuP5dO.js","assets/shield-alert-CrGgnBsA.js","assets/sparkles-CC4Cm1Dh.js","assets/VoiceCallModal-fkXONald.js","assets/smartphone-C7aDlSJv.js","assets/ProfileModal-D1fzKUeS.js","assets/AppLockScreen-Gr32nIZp.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -60557,10 +60557,60 @@ function playRingtonePreview(ringtoneId, onEnded) {
 	const fallbackSteps = RINGTONE_PATTERNS[ringtoneId] || RINGTONE_PATTERNS.sur_chime;
 	return playAudioUrl(audioUrl, .85, onEnded, () => playSynthSteps(fallbackSteps, onEnded));
 }
+var cachedDialToneWavUrl = null;
+function getOutgoingDialToneWavUrl() {
+	if (cachedDialToneWavUrl) return cachedDialToneWavUrl;
+	if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
+	try {
+		const sampleRate = 16e3;
+		const toneSamples = Math.floor(sampleRate * 1.4);
+		const totalSamples = Math.floor(sampleRate * 3.8);
+		const fadeSamples = Math.max(1, Math.floor(sampleRate * .025));
+		const dataByteLength = totalSamples * 2;
+		const buffer = /* @__PURE__ */ new ArrayBuffer(121644);
+		const view = new DataView(buffer);
+		const writeAscii = (offset, str) => {
+			for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+		};
+		writeAscii(0, "RIFF");
+		view.setUint32(4, 121636, true);
+		writeAscii(8, "WAVE");
+		writeAscii(12, "fmt ");
+		view.setUint32(16, 16, true);
+		view.setUint16(20, 1, true);
+		view.setUint16(22, 1, true);
+		view.setUint32(24, sampleRate, true);
+		view.setUint32(28, sampleRate * 2, true);
+		view.setUint16(32, 2, true);
+		view.setUint16(34, 16, true);
+		writeAscii(36, "data");
+		view.setUint32(40, dataByteLength, true);
+		const twoPiF1 = 2 * Math.PI * 440 / sampleRate;
+		const twoPiF2 = 2 * Math.PI * 480 / sampleRate;
+		for (let i = 0; i < toneSamples; i++) {
+			let env = 1;
+			if (i < fadeSamples) env = .5 * (1 - Math.cos(Math.PI * i / fadeSamples));
+			else if (i >= 22e3) {
+				const rem = 22399 - i;
+				env = .5 * (1 - Math.cos(Math.PI * rem / fadeSamples));
+			}
+			const sample = (Math.sin(twoPiF1 * i) * .5 + Math.sin(twoPiF2 * i) * .5) * .32 * env;
+			const clamped = Math.max(-1, Math.min(1, sample));
+			view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+		}
+		const blob = new Blob([buffer], { type: "audio/wav" });
+		cachedDialToneWavUrl = URL.createObjectURL(blob);
+		return cachedDialToneWavUrl;
+	} catch {
+		return null;
+	}
+}
 /**
 * Plays a soft, classic outgoing telephone dial/ringback tone ("tuuut... tuuut...")
 * ONLY on the caller's device while waiting for the receiver to answer (never plays the musical ringtone
 * and never vibrates the caller's phone).
+* Uses an in-memory looping PCM WAV <audio> element (with Web Audio fallback) so it routes
+* cleanly through Chromium's single audio mixer without spawning a competing native AudioTrack.
 */
 function startOutgoingDialTone(callSoundEnabled) {
 	if (!callSoundEnabled) return () => {};
@@ -60568,6 +60618,7 @@ function startOutgoingDialTone(callSoundEnabled) {
 	let pauseTimer = null;
 	let active = true;
 	let webFallbackStarted = false;
+	let dialAudio = null;
 	const dialPulse = [{
 		freq: 440,
 		startSec: 0,
@@ -60596,22 +60647,38 @@ function startOutgoingDialTone(callSoundEnabled) {
 		webFallbackStarted = true;
 		playCycle();
 	};
-	const nativePlugin = getNativeRingtonePlugin();
-	let usedNativeRingback = false;
-	if (nativePlugin?.startOutgoingRingback) {
-		usedNativeRingback = true;
-		Promise.resolve(nativePlugin.startOutgoingRingback()).catch(() => {
-			usedNativeRingback = false;
+	const wavUrl = getOutgoingDialToneWavUrl();
+	if (wavUrl && typeof Audio !== "undefined") try {
+		const audio = new Audio(wavUrl);
+		audio.loop = true;
+		audio.volume = .35;
+		audio.preload = "auto";
+		dialAudio = audio;
+		audio.onerror = () => {
+			if (!active) return;
+			audio.onerror = null;
+			startWebFallback();
+		};
+		audio.play().catch(() => {
+			if (!active) return;
 			startWebFallback();
 		});
-	} else startWebFallback();
+	} catch {
+		startWebFallback();
+	}
+	else startWebFallback();
 	return registerSoundStopper(() => {
 		active = false;
 		if (pauseTimer) clearTimeout(pauseTimer);
+		if (dialAudio) {
+			dialAudio.onerror = null;
+			try {
+				dialAudio.pause();
+				dialAudio.currentTime = 0;
+			} catch {}
+			dialAudio = null;
+		}
 		stopCurrent();
-		if (usedNativeRingback) try {
-			Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
-		} catch {}
 	});
 }
 function playLoopingAudioUrl(src, volume, onFallback) {
@@ -86499,7 +86566,7 @@ async function getNativeFcmTokenDetailed() {
 	}
 }
 // src/utils/diagnostics.ts
-var SUR_BUILD_NUMBER = "2026.12.23-r2";
+var SUR_BUILD_NUMBER = "2026.12.23-r3";
 var SUR_BUILD_DATE = "2026-12-23";
 var JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
 var LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
@@ -86557,7 +86624,7 @@ function readJsCrashReport() {
 			summary: clip(parsed.summary, 240),
 			details: clip(parsed.details || "", 2e3),
 			timestamp: typeof parsed.timestamp === "number" ? parsed.timestamp : 0,
-			build: clip(parsed.build || "2026.12.23-r2", 48)
+			build: clip(parsed.build || "2026.12.23-r3", 48)
 		};
 	} catch {
 		return null;
@@ -86606,6 +86673,13 @@ function consumeLastCallEndReason() {
 	} catch {
 		return "";
 	}
+}
+function recordNativeBreadcrumb(step) {
+	try {
+		const clean = clip(step, 80);
+		if (!clean) return;
+		getNativeCrashPlugin()?.recordCrashBreadcrumb?.({ step: clean });
+	} catch {}
 }
 // src/assets/images/sur_splash_logo.png
 var sur_splash_logo_default = "/assets/sur_splash_logo-BW0GXA5l.png";
@@ -86717,12 +86791,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-CK1CCgYp.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-DcJ2QJq8.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-CWtwUjag.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-Deq8JfJ3.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-ClB7YJyL.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-CTijusii.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-C23PRJs3.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-BVpg5pCk.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-6FJrNpZt.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-fkXONald.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-D1fzKUeS.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-Gr32nIZp.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -88951,7 +89025,7 @@ function App() {
 							} catch {}
 						}
 					}
-				}, callState.callId || `${callState.peer.id}_${callState.direction ?? "outgoing"}_${callState.callType}`)
+				}, callState.callId || `${callState.peer.id}_${callState.direction ?? "outgoing"}`)
 			}),
 			callWaiting && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "fixed top-3 left-3 right-3 z-[140] mx-auto max-w-md rounded-2xl bg-slate-900/95 text-white border border-white/15 shadow-2xl backdrop-blur-md px-3.5 py-2.5 flex items-center gap-3",
@@ -89312,4 +89386,4 @@ var ErrorBoundary = class extends import_react.Component {
 // src/main.tsx
 installGlobalCrashHandlers();
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { saveLocalAppLock as $, Delete as $t, compressGroupPhotoFile as A, Users as At, sessionMediaCache as B, PhoneOff as Bt, Avatar as C, TRANSLATIONS as Ct, require_jsx_runtime as D, validatePhoneForCountry as Dt, CountryPickerModal as E, formatCountryPhoneError as Et, OUTBOUND_TRANSLATE_STORAGE_KEY as F, Search as Ft, getCustomWallpaperUrl as G, MapPin as Gt, CUSTOM_WALLPAPER_EVENT as H, PhoneIncoming as Ht, calculateRealCacheBytes as I, Plus as It, clearLocalAppLock as J, Image$1 as Jt, getCustomWallpaperUrlSync as K, Lock as Kt, clearSurCache as L, Pin as Lt, floral_botanical_bg_1796906071837_default as M, UserCheck as Mt, floral_blossom_bg_1796906072221_default as N, Trash2 as Nt, authService as O, X$1 as Ot, isStandaloneNative as P, ShieldCheck as Pt, normalizePatternSequence as Q, EyeOff as Qt, hasDownloadedMediaOnDevice as R, Phone as Rt, PatternLockGrid as S, SUPPORTED_LANGUAGES as St, useBackHandler as T, COUNTRY_CODES as Tt, clearAllPeerCustomWallpapers as U, Mic as Ut, shouldAutoDownloadMedia as V, PhoneMissed as Vt, getCustomWallpaperMeta as W, MessageSquare as Wt, isValidAppLockPin as X, FileText as Xt, hashAppLockSecret as Y, Globe as Yt, isValidPattern as Z, Eye as Zt, rememberVoiceTranscript as _, isSessionOnline as _t, SurWebRtcCallSession as a, BellOff as an, playMessageSound as at, stopLocalSpeechPlayback as b, isTargetOnlineVisible as bt, buildCallAudioConstraints as c, require_react as cn, startOutgoingDialTone as ct, subscribeNetworkQuality as d, getCustomToneMeta as dt, Copy as en, verifyAppLockSecret as et, BLOCKED_USERS_CHANGED_EVENT as f, preloadCustomTones as ft, getRememberedVoiceTranscript as g, initDeviceSessionIdentity as gt, estimateSpeechDurationSec as h, getDeviceSessionId as ht, isQuietHoursActive as i, Bell as in, playCallDeclinedTone as it, getGroupPhoto as j, UserPlus as jt, GROUP_PHOTO_CHANGED_EVENT as k, Video as kt, enforceCallAudioTrackProcessing as l, stopAllAppSounds as lt, isRecipientBlockedError as m, getCurrentDeviceInfo as mt, SUR_BUILD_NUMBER as n, Check as nn, RINGTONE_IDS as nt, acquireCleanVoiceRecordingStream as o, ArrowLeft as on, playRingtonePreview as ot, dbService as p, saveCustomTone as pt, saveCustomWallpaper as q, KeyRound as qt, dismissIncomingCallOverlayNotification as r, Camera as rn, playCallBusyTone as rt, buildAdaptiveVideoConstraints as s, createLucideIcon as sn, startCallRingback as st, SUR_BUILD_DATE as t, ChevronDown as tn, MESSAGE_TONE_IDS as tt, getAdaptiveVoiceBitrate as u, triggerVibration as ut, speakTranslatedVoiceLocally as v, canViewLastSeen as vt, setNativeSecureScreen as w, getLocaleForLanguage as wt, supportsNativeAudioSourceTranscription as x, LANGUAGE_LABELS as xt, startLiveSpeechCapture as y, getVisibleAvatar as yt, markMediaDownloadedOnDevice as z, PhoneOutgoing as zt };
+export { normalizePatternSequence as $, EyeOff as $t, GROUP_PHOTO_CHANGED_EVENT as A, Video as At, markMediaDownloadedOnDevice as B, PhoneOutgoing as Bt, PatternLockGrid as C, SUPPORTED_LANGUAGES as Ct, CountryPickerModal as D, formatCountryPhoneError as Dt, useBackHandler as E, COUNTRY_CODES as Et, isStandaloneNative as F, ShieldCheck as Ft, getCustomWallpaperMeta as G, MessageSquare as Gt, shouldAutoDownloadMedia as H, PhoneMissed as Ht, OUTBOUND_TRANSLATE_STORAGE_KEY as I, Search as It, saveCustomWallpaper as J, KeyRound as Jt, getCustomWallpaperUrl as K, MapPin as Kt, calculateRealCacheBytes as L, Plus as Lt, getGroupPhoto as M, UserPlus as Mt, floral_botanical_bg_1796906071837_default as N, UserCheck as Nt, require_jsx_runtime as O, validatePhoneForCountry as Ot, floral_blossom_bg_1796906072221_default as P, Trash2 as Pt, isValidPattern as Q, Eye as Qt, clearSurCache as R, Pin as Rt, supportsNativeAudioSourceTranscription as S, LANGUAGE_LABELS as St, setNativeSecureScreen as T, getLocaleForLanguage as Tt, CUSTOM_WALLPAPER_EVENT as U, PhoneIncoming as Ut, sessionMediaCache as V, PhoneOff as Vt, clearAllPeerCustomWallpapers as W, Mic as Wt, hashAppLockSecret as X, Globe as Xt, clearLocalAppLock as Y, Image$1 as Yt, isValidAppLockPin as Z, FileText as Zt, getRememberedVoiceTranscript as _, initDeviceSessionIdentity as _t, isQuietHoursActive as a, Bell as an, playCallDeclinedTone as at, startLiveSpeechCapture as b, getVisibleAvatar as bt, buildAdaptiveVideoConstraints as c, createLucideIcon as cn, startCallRingback as ct, getAdaptiveVoiceBitrate as d, triggerVibration as dt, Delete as en, saveLocalAppLock as et, subscribeNetworkQuality as f, getCustomToneMeta as ft, estimateSpeechDurationSec as g, getDeviceSessionId as gt, isRecipientBlockedError as h, getCurrentDeviceInfo as ht, dismissIncomingCallOverlayNotification as i, Camera as in, playCallBusyTone as it, compressGroupPhotoFile as j, Users as jt, authService as k, X$1 as kt, buildCallAudioConstraints as l, require_react as ln, startOutgoingDialTone as lt, dbService as m, saveCustomTone as mt, SUR_BUILD_NUMBER as n, ChevronDown as nn, MESSAGE_TONE_IDS as nt, SurWebRtcCallSession as o, BellOff as on, playMessageSound as ot, BLOCKED_USERS_CHANGED_EVENT as p, preloadCustomTones as pt, getCustomWallpaperUrlSync as q, Lock as qt, recordNativeBreadcrumb as r, Check as rn, RINGTONE_IDS as rt, acquireCleanVoiceRecordingStream as s, ArrowLeft as sn, playRingtonePreview as st, SUR_BUILD_DATE as t, Copy as tn, verifyAppLockSecret as tt, enforceCallAudioTrackProcessing as u, stopAllAppSounds as ut, rememberVoiceTranscript as v, isSessionOnline as vt, Avatar as w, TRANSLATIONS as wt, stopLocalSpeechPlayback as x, isTargetOnlineVisible as xt, speakTranslatedVoiceLocally as y, canViewLastSeen as yt, hasDownloadedMediaOnDevice as z, Phone as zt };

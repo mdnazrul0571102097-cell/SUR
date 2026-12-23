@@ -37,6 +37,7 @@ import {
   subscribeNetworkQuality,
 } from "../utils/audioClarity";
 import { dismissIncomingCallOverlayNotification } from "../utils/notifications";
+import { recordNativeBreadcrumb } from "../utils/diagnostics";
 import { firebaseAuth } from "../services/firebaseClient";
 import {
   SurWebRtcCallSession,
@@ -114,9 +115,18 @@ const FILTER_STYLES: Record<
   },
 };
 
+interface NativeAudioRouteResponse {
+  ok?: boolean;
+  mode?: AudioOutputMode;
+  rolledBack?: boolean;
+  error?: string;
+  debounced?: boolean;
+  deferred?: boolean;
+}
+
 function getSurBackNativePlugin(): {
   setCallActive?: (opts: { active: boolean; isVideo?: boolean }) => Promise<{ ok?: boolean; route?: AudioOutputMode } | void> | void;
-  setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<{ ok?: boolean; mode?: AudioOutputMode } | void> | void;
+  setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<NativeAudioRouteResponse | void> | void;
   requestCallPermissions?: (opts: { video: boolean }) => Promise<{
     granted?: boolean;
     audioGranted?: boolean;
@@ -131,7 +141,7 @@ function getSurBackNativePlugin(): {
           Plugins?: {
             SurBack?: {
               setCallActive?: (opts: { active: boolean; isVideo?: boolean }) => Promise<{ ok?: boolean; route?: AudioOutputMode } | void> | void;
-              setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<{ ok?: boolean; mode?: AudioOutputMode } | void> | void;
+              setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<NativeAudioRouteResponse | void> | void;
               requestCallPermissions?: (opts: { video: boolean }) => Promise<{
                 granted?: boolean;
                 audioGranted?: boolean;
@@ -164,12 +174,24 @@ async function notifyNativeCallActive(
   return null;
 }
 
-async function notifyNativeAudioOutput(mode: AudioOutputMode): Promise<void> {
+async function notifyNativeAudioOutput(
+  mode: AudioOutputMode
+): Promise<{ ok: boolean; mode: AudioOutputMode; rolledBack?: boolean; error?: string }> {
   try {
-    await getSurBackNativePlugin()?.setAudioOutputMode?.({ mode });
+    const res = await getSurBackNativePlugin()?.setAudioOutputMode?.({ mode });
+    if (res && typeof res === "object") {
+      const appliedMode = (res.mode || mode) as AudioOutputMode;
+      return {
+        ok: res.ok !== false,
+        mode: appliedMode,
+        rolledBack: Boolean(res.rolledBack),
+        error: res.error,
+      };
+    }
   } catch {
-    // Ignore outside Android Capacitor
+    return { ok: false, mode: "earpiece", rolledBack: true, error: "bridge_error" };
   }
+  return { ok: true, mode };
 }
 
 async function ensureNativeCallPermissions(
@@ -323,6 +345,9 @@ export function VoiceCallModal({
   const [callEndReason, setCallEndReason] = useState("");
 
   const isVideo = callType === "video";
+  const isVideoRef = useRef<boolean>(isVideo);
+  isVideoRef.current = isVideo;
+  const videoUpgradeDoneRef = useRef<boolean>(false);
   const isDemoOrGroupPeer = Boolean(
     peer &&
       (DEMO_AUTO_ANSWER_IDS.has(peer.id) ||
@@ -465,7 +490,11 @@ export function VoiceCallModal({
     if (typeof document !== "undefined" && document.pictureInPictureElement) {
       document.exitPictureInPicture().catch(() => {});
     }
-    notifyNativeCallActive(false);
+    if (nativeCallActiveSentRef.current) {
+      nativeCallActiveSentRef.current = false;
+      recordNativeBreadcrumb("call_end");
+      void notifyNativeCallActive(false);
+    }
   }, [attachLocalStreamToVideos, attachRemoteStreamToElements]);
 
   const refreshAudioOutputs = useCallback(async () => {
@@ -763,6 +792,7 @@ export function VoiceCallModal({
     lastNativeRouteSyncRef.current = null;
     nativeCallActiveSentRef.current = false;
     terminalCleanupTriggeredRef.current = false;
+    videoUpgradeDoneRef.current = false;
     if (!peer) {
       void rtcSessionRef.current?.close();
       rtcSessionRef.current = null;
@@ -773,8 +803,10 @@ export function VoiceCallModal({
     let cancelled = false;
     const initialPhase: CallPhase =
       direction === "incoming" ? "incoming" : "outgoing";
+    const initialCallType: "audio" | "video" = isVideoRef.current ? "video" : "audio";
     const initialAudioMode: AudioOutputMode =
-      callType === "video" ? "speaker" : "earpiece";
+      initialCallType === "video" ? "speaker" : "earpiece";
+    recordNativeBreadcrumb("call_tap");
 
     setPhase(initialPhase);
     setMuted(false);
@@ -844,7 +876,7 @@ export function VoiceCallModal({
       const incomingRtcSession = new SurWebRtcCallSession({
         callId,
         role: "callee",
-        callType,
+        callType: initialCallType,
         lowDataMode,
         callbacks: {
           onRemoteStream: handleIncomingRemoteStream,
@@ -877,7 +909,7 @@ export function VoiceCallModal({
     const initializeCall = async () => {
       // Request runtime permissions once BEFORE acquiring media or touching Android audio mode
       if (initialPhase !== "incoming") {
-        const prePerms = await ensureNativeCallPermissions(callType === "video");
+        const prePerms = await ensureNativeCallPermissions(initialCallType === "video");
         if (cancelled || !mountedRef.current) return;
         if (!prePerms.audioGranted) {
           setPermissionNotice(t.callModal.permissionDenied);
@@ -898,22 +930,28 @@ export function VoiceCallModal({
       // Incoming Audio Call (or autoAccept launch from notification) acquires mic+cam directly inside handleAcceptCall.
       const shouldAcquireNow =
         !(initialPhase === "incoming" && autoAcceptRef.current) &&
-        (callType === "video" || initialPhase !== "incoming");
+        (initialCallType === "video" || initialPhase !== "incoming");
       let acquiredStream: MediaStream | null = null;
       if (shouldAcquireNow && (initialPhase !== "incoming" || phaseRef.current === "incoming")) {
+        recordNativeBreadcrumb("gum_start");
         acquiredStream = await acquireMedia({
-          wantVideo: callType === "video",
+          wantVideo: initialCallType === "video",
           facing: "user",
           wantAudio: initialPhase !== "incoming",
         });
+        if (acquiredStream) {
+          recordNativeBreadcrumb("gum_ok");
+        }
       }
 
       if (cancelled || !mountedRef.current) return;
       if (initialPhase !== "incoming" && acquiredStream) {
         // Engage MODE_IN_COMMUNICATION AFTER WebView has safely opened the mic/camera stream
         // to avoid OEM Android 12-16 AudioRecord/HAL native crashes when placing calls.
-        const nativeRoute = await notifyNativeCallActive(true, callType === "video");
+        recordNativeBreadcrumb("set_call_active_start");
+        const nativeRoute = await notifyNativeCallActive(true, initialCallType === "video");
         nativeCallActiveSentRef.current = true;
+        recordNativeBreadcrumb("set_call_active_ok");
         if (cancelled || !mountedRef.current) return;
         const effectiveRoute = nativeRoute || audioOutputRef.current;
         if (nativeRoute && nativeRoute !== audioOutputRef.current) {
@@ -928,7 +966,10 @@ export function VoiceCallModal({
       if (cancelled || !mountedRef.current) return;
       if (initialPhase === "outgoing" && !acquiredStream) {
         setPermissionNotice((prev) => prev || t.callModal.permissionDenied);
-        await notifyNativeCallActive(false);
+        if (nativeCallActiveSentRef.current) {
+          nativeCallActiveSentRef.current = false;
+          await notifyNativeCallActive(false);
+        }
         window.setTimeout(() => {
           if (!cancelled && mountedRef.current && !terminalCleanupTriggeredRef.current) {
             terminalCleanupTriggeredRef.current = true;
@@ -945,7 +986,7 @@ export function VoiceCallModal({
         const offerStream = acquiredStream || new MediaStream();
         const rtcSession = new SurWebRtcCallSession({
           role: "caller",
-          callType,
+          callType: initialCallType,
           lowDataMode,
           callbacks: {
             onRemoteStream: handleIncomingRemoteStream,
@@ -973,7 +1014,7 @@ export function VoiceCallModal({
               }
               if (status === "rejected") {
                 setRemoteEndNotice(
-                  callType === "video"
+                  isVideoRef.current
                     ? t.chatRoom.declinedVideoCall
                     : t.chatRoom.declinedAudioCall
                 );
@@ -1006,6 +1047,7 @@ export function VoiceCallModal({
         onCallIdReadyRef.current?.(rtcSession.callId);
 
         try {
+          recordNativeBreadcrumb("webrtc_offer_start");
           await rtcSession.startOutgoingCall({
             caller: currentUserRef.current,
             calleeId: peer.id,
@@ -1051,9 +1093,52 @@ export function VoiceCallModal({
       }
       stopAllMediaResources();
     };
-    // Intentionally keyed on peer.id, callType, direction, callId so a new call resets cleanly
+    // Intentionally keyed on peer.id, direction, callId so callType updates (audio -> video)
+    // NEVER unmount or hang up an active/incoming call.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [peer?.id, callType, direction, callId]);
+  }, [peer?.id, direction, callId]);
+
+  // Smoothly acquire video tracks if an incoming/active call upgrades from audio -> video
+  // without restarting or dropping the WebRTC session.
+  useEffect(() => {
+    if (!peer || !isVideo || videoUpgradeDoneRef.current) return;
+    if (cameraOffRef.current) return;
+    const stream = localStreamRef.current;
+    const hasVideoTrack = Boolean(stream && stream.getVideoTracks().length > 0);
+    if (hasVideoTrack) {
+      videoUpgradeDoneRef.current = true;
+      return;
+    }
+    if (phase === "incoming" && autoAcceptRef.current) return;
+    if (acceptingRef.current) return;
+    videoUpgradeDoneRef.current = true;
+    void (async () => {
+      recordNativeBreadcrumb("gum_start");
+      const upgraded = await acquireMedia({
+        wantVideo: true,
+        facing: facingMode,
+        wantAudio: phaseRef.current !== "incoming",
+      });
+      if (upgraded) {
+        recordNativeBreadcrumb("gum_ok");
+      }
+      if (
+        mountedRef.current &&
+        phaseRef.current !== "incoming" &&
+        nativeCallActiveSentRef.current &&
+        audioOutputRef.current === "earpiece"
+      ) {
+        const routeRes = await notifyNativeAudioOutput("speaker");
+        if (mountedRef.current && routeRes.ok && !routeRes.rolledBack) {
+          lastNativeRouteSyncRef.current = {
+            route: routeRes.mode,
+            callActive: true,
+          };
+          setAudioOutput(routeRes.mode);
+        }
+      }
+    })();
+  }, [peer, isVideo, phase, facingMode, acquireMedia]);
 
   // Cleanly return to chat screen when a call reaches terminal failure instead of freezing or crashing
   useEffect(() => {
@@ -1115,21 +1200,12 @@ export function VoiceCallModal({
     });
   }, [cameraOff]);
 
-  // Sync Android native audio routing ONLY when the user explicitly changes output mode
-  // after setCallActive(true) has initialized the call audio session.
+  // Keep <audio> element volume balanced whenever audioOutput changes.
+  // Native Android routing is invoked directly (and awaited with rollback) in handleSelectAudioOutput.
   useEffect(() => {
     if (!peer || phase === "incoming") return;
     if (audioSinkElRef.current) {
       audioSinkElRef.current.volume = audioOutput === "earpiece" ? 0.94 : 0.98;
-    }
-    if (!nativeCallActiveSentRef.current) return;
-    const prev = lastNativeRouteSyncRef.current;
-    if (!prev || prev.route !== audioOutput) {
-      lastNativeRouteSyncRef.current = {
-        route: audioOutput,
-        callActive: true,
-      };
-      void notifyNativeAudioOutput(audioOutput);
     }
   }, [peer, phase, audioOutput]);
 
@@ -1345,6 +1421,7 @@ export function VoiceCallModal({
       const needsVideoNow = isVideo && !cameraOffRef.current;
       const hasVideoNow = Boolean(stream && stream.getVideoTracks().length > 0);
       if (!hasAudio || (needsVideoNow && !hasVideoNow)) {
+        recordNativeBreadcrumb("gum_start");
         stream = await acquireMedia({
           wantVideo: needsVideoNow,
           facing: facingMode,
@@ -1360,13 +1437,18 @@ export function VoiceCallModal({
             });
           }
         }
+        if (stream) {
+          recordNativeBreadcrumb("gum_ok");
+        }
       } else if (stream) {
         enforceCallAudioTrackProcessing(stream);
       }
 
       if (!mountedRef.current) return;
+      recordNativeBreadcrumb("set_call_active_start");
       const nativeRoute = await notifyNativeCallActive(true, isVideo);
       nativeCallActiveSentRef.current = true;
+      recordNativeBreadcrumb("set_call_active_ok");
       if (!mountedRef.current) return;
       const effectiveRoute = nativeRoute || audioOutputRef.current;
       if (nativeRoute && nativeRoute !== audioOutputRef.current) {
@@ -1417,6 +1499,7 @@ export function VoiceCallModal({
       }
       if (rtcSessionRef.current) {
         try {
+          recordNativeBreadcrumb("webrtc_accept_start");
           await rtcSessionRef.current.acceptIncomingCall(
             stream || new MediaStream()
           );
@@ -1425,6 +1508,7 @@ export function VoiceCallModal({
           if (mountedRef.current && rtcSessionRef.current) {
             await new Promise((r) => window.setTimeout(r, 350));
             try {
+              recordNativeBreadcrumb("webrtc_accept_start");
               await rtcSessionRef.current.acceptIncomingCall(
                 stream || new MediaStream()
               );
@@ -1540,17 +1624,63 @@ export function VoiceCallModal({
   }, [acquireMedia, cameraOff, facingMode, isVideo, phase]);
 
   const handleSelectAudioOutput = useCallback(
-    (mode: AudioOutputMode, deviceId?: string) => {
+    async (mode: AudioOutputMode, deviceId?: string) => {
       const now = Date.now();
-      if (now - lastAudioOutputTapAtRef.current < 260) {
+      if (now - lastAudioOutputTapAtRef.current < 280) {
         return;
       }
       lastAudioOutputTapAtRef.current = now;
-      if (mode === "bluetooth" && isNativeAndroidRef.current) {
-        void requestNativeBluetoothPermission();
-      }
-      setAudioOutput(mode);
-      if (!isNativeAndroidRef.current) {
+      const previousMode = audioOutputRef.current;
+
+      if (isNativeAndroidRef.current) {
+        if (mode === "bluetooth") {
+          const btGranted = await requestNativeBluetoothPermission();
+          if (!btGranted) {
+            if (mountedRef.current) {
+              setPermissionNotice("Bluetooth permission required — kept previous audio output");
+            }
+            setAudioSheetOpen(false);
+            return;
+          }
+        }
+        setAudioOutput(mode);
+        if (deviceId) {
+          setSelectedSinkId(deviceId);
+        } else if (mode !== "bluetooth") {
+          setSelectedSinkId("");
+        }
+        setAudioSheetOpen(false);
+
+        if (nativeCallActiveSentRef.current) {
+          const result = await notifyNativeAudioOutput(mode);
+          if (!mountedRef.current) return;
+          if (!result.ok || result.rolledBack) {
+            const restoredMode = result.mode || previousMode;
+            lastNativeRouteSyncRef.current = {
+              route: restoredMode,
+              callActive: true,
+            };
+            setAudioOutput(restoredMode);
+            setPermissionNotice(
+              result.error === "bluetooth_permission_missing"
+                ? "Bluetooth permission required — kept previous audio output"
+                : result.error === "bluetooth_device_unavailable"
+                  ? "No Bluetooth audio device connected — kept previous audio output"
+                  : `Audio switch failed (${result.error || "rollback"}) — kept ${restoredMode}`
+            );
+          } else {
+            lastNativeRouteSyncRef.current = {
+              route: result.mode,
+              callActive: true,
+            };
+            if (result.mode !== mode) {
+              setAudioOutput(result.mode);
+            }
+            setPermissionNotice("");
+          }
+        }
+      } else {
+        setAudioOutput(mode);
         if (deviceId) {
           setSelectedSinkId(deviceId);
           void applySinkId(deviceId);
@@ -1558,12 +1688,9 @@ export function VoiceCallModal({
           setSelectedSinkId("");
           void applySinkId("");
         }
-      } else if (deviceId) {
-        setSelectedSinkId(deviceId);
-      } else if (mode !== "bluetooth") {
-        setSelectedSinkId("");
+        setAudioSheetOpen(false);
       }
-      setAudioSheetOpen(false);
+
       window.setTimeout(() => {
         const el = audioSinkElRef.current;
         if (

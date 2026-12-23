@@ -641,10 +641,73 @@ export function playRingtonePreview(
   );
 }
 
+let cachedDialToneWavUrl: string | null = null;
+
+function getOutgoingDialToneWavUrl(): string | null {
+  if (cachedDialToneWavUrl) return cachedDialToneWavUrl;
+  if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+    return null;
+  }
+  try {
+    const sampleRate = 16000;
+    const toneSec = 1.4;
+    const silenceSec = 2.4;
+    const toneSamples = Math.floor(sampleRate * toneSec);
+    const totalSamples = Math.floor(sampleRate * (toneSec + silenceSec));
+    const fadeSamples = Math.max(1, Math.floor(sampleRate * 0.025));
+    const dataByteLength = totalSamples * 2;
+    const buffer = new ArrayBuffer(44 + dataByteLength);
+    const view = new DataView(buffer);
+
+    const writeAscii = (offset: number, str: string) => {
+      for (let i = 0; i < str.length; i++) {
+        view.setUint8(offset + i, str.charCodeAt(i));
+      }
+    };
+
+    writeAscii(0, "RIFF");
+    view.setUint32(4, 36 + dataByteLength, true);
+    writeAscii(8, "WAVE");
+    writeAscii(12, "fmt ");
+    view.setUint32(16, 16, true); // PCM chunk size
+    view.setUint16(20, 1, true); // PCM format
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true); // Byte rate
+    view.setUint16(32, 2, true); // Block align
+    view.setUint16(34, 16, true); // Bits per sample
+    writeAscii(36, "data");
+    view.setUint32(40, dataByteLength, true);
+
+    const twoPiF1 = (2 * Math.PI * 440) / sampleRate;
+    const twoPiF2 = (2 * Math.PI * 480) / sampleRate;
+    for (let i = 0; i < toneSamples; i++) {
+      let env = 1;
+      if (i < fadeSamples) {
+        env = 0.5 * (1 - Math.cos((Math.PI * i) / fadeSamples));
+      } else if (i >= toneSamples - fadeSamples) {
+        const rem = toneSamples - 1 - i;
+        env = 0.5 * (1 - Math.cos((Math.PI * rem) / fadeSamples));
+      }
+      const sample = (Math.sin(twoPiF1 * i) * 0.5 + Math.sin(twoPiF2 * i) * 0.5) * 0.32 * env;
+      const clamped = Math.max(-1, Math.min(1, sample));
+      view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+    }
+
+    const blob = new Blob([buffer], { type: "audio/wav" });
+    cachedDialToneWavUrl = URL.createObjectURL(blob);
+    return cachedDialToneWavUrl;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Plays a soft, classic outgoing telephone dial/ringback tone ("tuuut... tuuut...")
  * ONLY on the caller's device while waiting for the receiver to answer (never plays the musical ringtone
  * and never vibrates the caller's phone).
+ * Uses an in-memory looping PCM WAV <audio> element (with Web Audio fallback) so it routes
+ * cleanly through Chromium's single audio mixer without spawning a competing native AudioTrack.
  */
 export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
   if (!callSoundEnabled) return () => {};
@@ -652,6 +715,7 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
   let pauseTimer: ReturnType<typeof setTimeout> | null = null;
   let active = true;
   let webFallbackStarted = false;
+  let dialAudio: HTMLAudioElement | null = null;
 
   const dialPulse: ToneStep[] = [
     { freq: 440, startSec: 0.0, durationSec: 1.4, type: "sine", gain: 0.28 },
@@ -675,14 +739,26 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
     playCycle();
   };
 
-  const nativePlugin = getNativeRingtonePlugin();
-  let usedNativeRingback = false;
-  if (nativePlugin?.startOutgoingRingback) {
-    usedNativeRingback = true;
-    void Promise.resolve(nativePlugin.startOutgoingRingback()).catch(() => {
-      usedNativeRingback = false;
+  const wavUrl = getOutgoingDialToneWavUrl();
+  if (wavUrl && typeof Audio !== "undefined") {
+    try {
+      const audio = new Audio(wavUrl);
+      audio.loop = true;
+      audio.volume = 0.35;
+      audio.preload = "auto";
+      dialAudio = audio;
+      audio.onerror = () => {
+        if (!active) return;
+        audio.onerror = null;
+        startWebFallback();
+      };
+      audio.play().catch(() => {
+        if (!active) return;
+        startWebFallback();
+      });
+    } catch {
       startWebFallback();
-    });
+    }
   } else {
     startWebFallback();
   }
@@ -690,14 +766,17 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
   return registerSoundStopper(() => {
     active = false;
     if (pauseTimer) clearTimeout(pauseTimer);
-    stopCurrent();
-    if (usedNativeRingback) {
+    if (dialAudio) {
+      dialAudio.onerror = null;
       try {
-        Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
+        dialAudio.pause();
+        dialAudio.currentTime = 0;
       } catch {
         // Ignore cleanup errors
       }
+      dialAudio = null;
     }
+    stopCurrent();
   });
 }
 

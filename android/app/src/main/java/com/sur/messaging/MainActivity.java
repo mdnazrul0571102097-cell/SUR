@@ -78,6 +78,9 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         SurBackPlugin.setAppForegroundState(true);
+        if (SurBackPlugin.isCallActive() || SurBackPlugin.hasPendingAcceptCallAction()) {
+            applyCallLockScreenMode(true);
+        }
         SurBackPlugin.ensureCallServiceOnResume(this);
     }
 

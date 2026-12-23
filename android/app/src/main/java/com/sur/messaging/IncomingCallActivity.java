@@ -365,7 +365,8 @@ public class IncomingCallActivity extends AppCompatActivity {
     private void onAnswerTapped() {
         answerLaunched = true;
         SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
-        SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
+        SurCallNotificationHelper.stopNativeRingtoneAndVibration();
+        SurCrashStore.setBreadcrumb(this, "incoming_answer_tap");
 
         Intent launch = new Intent(this, MainActivity.class);
         launch.addFlags(
@@ -385,9 +386,15 @@ public class IncomingCallActivity extends AppCompatActivity {
         // calling requestDismissKeyguard() so answering never forces PIN/pattern unlock first.
         try {
             startActivity(launch);
-            finish();
+            SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    finish();
+                }
+            }, 180L);
         } catch (Throwable t) {
             answerLaunched = false;
+            SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
             android.util.Log.w("SUR_CALL", "Failed to launch MainActivity on Answer", t);
         }
     }

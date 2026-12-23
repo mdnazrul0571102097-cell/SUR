@@ -14,9 +14,7 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
-import android.media.AudioFormat;
 import android.media.AudioManager;
-import android.media.AudioTrack;
 import android.media.MediaScannerConnection;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -81,12 +79,29 @@ public class SurBackPlugin extends Plugin {
     private static volatile boolean appForeground = false;
     private static volatile boolean permissionRequestInFlight = false;
     private static volatile String desiredAudioRoute = "earpiece";
+    private static volatile String lastConfirmedRoute = "earpiece";
+    private static volatile long lastRouteSwitchAtMs = 0L;
+    private static final long ROUTE_DEBOUNCE_MS = 280L;
     private static final Object AUDIO_ROUTE_HANDLER_LOCK = new Object();
     private static android.os.HandlerThread audioRouteThread = null;
     private static Handler audioRouteHandler = null;
     private static final Object AUDIO_ROUTE_TOKEN = new Object();
     private static volatile JSObject pendingCallAction = null;
     private static volatile SurBackPlugin activePluginInstance = null;
+
+    private static final class RouteResult {
+        final boolean ok;
+        final String appliedMode;
+        final boolean rolledBack;
+        final String error;
+
+        RouteResult(boolean ok, String appliedMode, boolean rolledBack, String error) {
+            this.ok = ok;
+            this.appliedMode = appliedMode;
+            this.rolledBack = rolledBack;
+            this.error = error != null ? error : "";
+        }
+    }
 
     private static Handler getAudioRouteHandler() {
         synchronized (AUDIO_ROUTE_HANDLER_LOCK) {
@@ -100,10 +115,6 @@ public class SurBackPlugin extends Plugin {
             return audioRouteHandler;
         }
     }
-    private final Object ringbackLock = new Object();
-    private volatile boolean outgoingRingbackActive = false;
-    private Thread ringbackThread = null;
-    private volatile AudioTrack ringbackAudioTrack = null;
     private AudioFocusRequest callAudioFocusRequest = null;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {};
 
@@ -161,6 +172,11 @@ public class SurBackPlugin extends Plugin {
 
     static void storePendingCallAction(JSObject actionObj) {
         pendingCallAction = actionObj;
+    }
+
+    static boolean hasPendingAcceptCallAction() {
+        JSObject pending = pendingCallAction;
+        return pending != null && "accept".equals(pending.getString("action", ""));
     }
 
     static void dispatchDeclineToWebView(String callId) {
@@ -393,27 +409,55 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
+    private static String routeNameForDeviceType(int type) {
+        if (type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+            return "speaker";
+        }
+        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            || type == AudioDeviceInfo.TYPE_HEARING_AID) {
+            return "bluetooth";
+        }
+        return "earpiece";
+    }
+
+    private static boolean isBluetoothDeviceType(int type) {
+        return type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            || type == AudioDeviceInfo.TYPE_HEARING_AID;
+    }
+
     @SuppressWarnings("deprecation")
     private boolean isBluetoothAudioAvailableOrActive(Context ctx, AudioManager am) {
         if (ctx == null || am == null) return false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (!hasBluetoothConnectPermission(ctx)) return false;
-                AudioDeviceInfo current = am.getCommunicationDevice();
-                if (current != null) {
-                    int t = current.getType();
-                    if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || t == AudioDeviceInfo.TYPE_BLE_HEADSET
-                        || t == AudioDeviceInfo.TYPE_HEARING_AID) {
-                        return true;
+                // Avoid calling getCommunicationDevice() / getAvailableCommunicationDevices()
+                // while still in MODE_NORMAL on Android 13 OEM HALs (e.g. TECNO/MediaTek).
+                if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                    AudioDeviceInfo[] outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS);
+                    if (outputs != null) {
+                        for (AudioDeviceInfo dev : outputs) {
+                            int t = dev.getType();
+                            if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                                || t == AudioDeviceInfo.TYPE_BLE_HEADSET
+                                || t == AudioDeviceInfo.TYPE_HEARING_AID) {
+                                return true;
+                            }
+                        }
                     }
+                    return false;
+                }
+                AudioDeviceInfo current = am.getCommunicationDevice();
+                if (current != null && isBluetoothDeviceType(current.getType())) {
+                    return true;
                 }
                 List<AudioDeviceInfo> devices = am.getAvailableCommunicationDevices();
                 if (devices != null) {
                     for (AudioDeviceInfo dev : devices) {
-                        int t = dev.getType();
-                        if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                            || t == AudioDeviceInfo.TYPE_BLE_HEADSET) {
+                        if (isBluetoothDeviceType(dev.getType())) {
                             return true;
                         }
                     }
@@ -428,22 +472,6 @@ public class SurBackPlugin extends Plugin {
 
     private final Object audioRouteLock = new Object();
 
-    private void scheduleAudioRouteVerifyOnce(Context ctx, String mode) {
-        if (ctx == null) return;
-        final Context appCtx = ctx.getApplicationContext();
-        final String targetMode = normalizeAudioRoute(mode);
-        Handler h = getAudioRouteHandler();
-        h.removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
-        h.postAtTime(
-            () -> {
-                if (!callActive || !targetMode.equals(desiredAudioRoute)) return;
-                applyRouteSafelyOnWorker(appCtx, targetMode, false);
-            },
-            AUDIO_ROUTE_TOKEN,
-            android.os.SystemClock.uptimeMillis() + 450L
-        );
-    }
-
     private static String normalizeAudioRoute(String rawMode) {
         if (rawMode == null) return "earpiece";
         String cleaned = rawMode.trim().toLowerCase(java.util.Locale.US);
@@ -453,79 +481,105 @@ public class SurBackPlugin extends Plugin {
         return "earpiece";
     }
 
-    private void applyRouteSafelyOnWorker(Context ctx, String mode, boolean ensureMode) {
-        if (ctx == null) return;
-        final Context appCtx = ctx.getApplicationContext();
-        final String targetMode = normalizeAudioRoute(mode);
-        getAudioRouteHandler().post(() -> {
-            synchronized (audioRouteLock) {
-                if (!callActive && !ensureMode) return;
-                try {
-                    AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
-                    if (am == null) return;
-                    if (ensureMode && am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
-                        am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                    }
-                    applyCommunicationRoute(appCtx, am, targetMode);
-                } catch (Throwable t) {
-                    android.util.Log.w("SUR_AUDIO", "applyRouteSafelyOnWorker failed", t);
+    private String restorePreviousApi31Route(AudioManager am, AudioDeviceInfo previousDevice, String fallbackRoute) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || am == null) {
+            return fallbackRoute;
+        }
+        try {
+            AudioDeviceInfo now = am.getCommunicationDevice();
+            int prevId = previousDevice != null ? previousDevice.getId() : -1;
+            int nowId = now != null ? now.getId() : -1;
+            if (prevId != nowId) {
+                if (previousDevice != null) {
+                    am.setCommunicationDevice(previousDevice);
+                } else {
+                    am.clearCommunicationDevice();
                 }
             }
-        });
+            AudioDeviceInfo verified = am.getCommunicationDevice();
+            return verified != null ? routeNameForDeviceType(verified.getType()) : fallbackRoute;
+        } catch (Throwable t) {
+            android.util.Log.w("SUR_AUDIO", "restorePreviousApi31Route failed", t);
+            return fallbackRoute;
+        }
     }
 
     @SuppressWarnings("deprecation")
-    private void applyCommunicationRoute(Context ctx, AudioManager am, String mode) {
-        if (ctx == null || am == null) return;
+    private RouteResult applyCommunicationRoute(Context ctx, AudioManager am, String mode) {
+        final String targetMode = normalizeAudioRoute(mode);
+        final String safePrevFallback = normalizeAudioRoute(lastConfirmedRoute);
+        if (ctx == null || am == null) {
+            return new RouteResult(false, safePrevFallback, true, "audio_manager_unavailable");
+        }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 // On Android 12-16 (API 31+), exclusively use setCommunicationDevice/clearCommunicationDevice.
                 // Never mix deprecated stopBluetoothSco()/setBluetoothScoOn(false) or setSpeakerphoneOn()
                 // alongside setCommunicationDevice() during active VoIP calls.
+                if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                    return new RouteResult(false, safePrevFallback, true, "not_in_communication_mode");
+                }
                 AudioDeviceInfo current = am.getCommunicationDevice();
                 int currentType = current != null ? current.getType() : AudioDeviceInfo.TYPE_UNKNOWN;
+                String prevRoute = current != null ? routeNameForDeviceType(currentType) : safePrevFallback;
+
                 List<AudioDeviceInfo> devices = null;
                 try {
                     devices = am.getAvailableCommunicationDevices();
                 } catch (Throwable t) {
                     android.util.Log.w("SUR_AUDIO", "getAvailableCommunicationDevices failed", t);
+                    return new RouteResult(false, prevRoute, true, "list_devices_failed");
                 }
 
-                if ("speaker".equals(mode)) {
+                if ("speaker".equals(targetMode)) {
                     if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
-                        return;
+                        lastConfirmedRoute = "speaker";
+                        return new RouteResult(true, "speaker", false, "");
                     }
                     if (devices != null && !devices.isEmpty()) {
                         for (AudioDeviceInfo dev : devices) {
                             if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
                                 try {
-                                    am.setCommunicationDevice(dev);
+                                    boolean switched = am.setCommunicationDevice(dev);
+                                    if (switched) {
+                                        lastConfirmedRoute = "speaker";
+                                        return new RouteResult(true, "speaker", false, "");
+                                    }
+                                    String restored = restorePreviousApi31Route(am, current, prevRoute);
+                                    lastConfirmedRoute = restored;
+                                    return new RouteResult(false, restored, true, "speaker_set_failed");
                                 } catch (Throwable t) {
                                     android.util.Log.w("SUR_AUDIO", "setCommunicationDevice(speaker) failed", t);
+                                    String restored = restorePreviousApi31Route(am, current, prevRoute);
+                                    lastConfirmedRoute = restored;
+                                    return new RouteResult(false, restored, true, "speaker_exception");
                                 }
-                                return;
                             }
                         }
                     }
-                    // On API 31+, never mix deprecated setSpeakerphoneOn() with setCommunicationDevice()
-                    // because hybrid routing destabilizes OEM VoIP audio HALs.
                     android.util.Log.w("SUR_AUDIO", "No TYPE_BUILTIN_SPEAKER device exposed on API 31+");
-                } else if ("bluetooth".equals(mode)) {
-                    if (!hasBluetoothConnectPermission(ctx)) return;
-                    if (currentType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || currentType == AudioDeviceInfo.TYPE_BLE_HEADSET
-                        || currentType == AudioDeviceInfo.TYPE_HEARING_AID) {
-                        return;
+                    lastConfirmedRoute = prevRoute;
+                    return new RouteResult(false, prevRoute, true, "speaker_device_unavailable");
+                }
+
+                if ("bluetooth".equals(targetMode)) {
+                    if (!hasBluetoothConnectPermission(ctx)) {
+                        lastConfirmedRoute = prevRoute;
+                        return new RouteResult(false, prevRoute, true, "bluetooth_permission_missing");
                     }
+                    if (isBluetoothDeviceType(currentType)) {
+                        lastConfirmedRoute = "bluetooth";
+                        return new RouteResult(true, "bluetooth", false, "");
+                    }
+                    boolean foundBtDevice = false;
                     if (devices != null) {
                         for (AudioDeviceInfo dev : devices) {
-                            int type = dev.getType();
-                            if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                                || type == AudioDeviceInfo.TYPE_BLE_HEADSET
-                                || type == AudioDeviceInfo.TYPE_HEARING_AID) {
+                            if (isBluetoothDeviceType(dev.getType())) {
+                                foundBtDevice = true;
                                 try {
                                     if (am.setCommunicationDevice(dev)) {
-                                        return;
+                                        lastConfirmedRoute = "bluetooth";
+                                        return new RouteResult(true, "bluetooth", false, "");
                                     }
                                 } catch (Throwable t) {
                                     android.util.Log.w("SUR_AUDIO", "setCommunicationDevice(bt) failed", t);
@@ -533,88 +587,134 @@ public class SurBackPlugin extends Plugin {
                             }
                         }
                     }
-                } else {
-                    if (devices != null) {
-                        for (AudioDeviceInfo dev : devices) {
-                            int type = dev.getType();
-                            if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
-                                || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                                || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
-                                if (currentType == type) {
-                                    return;
-                                }
-                                try {
-                                    if (am.setCommunicationDevice(dev)) {
-                                        return;
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                                break;
+                    String restored = restorePreviousApi31Route(am, current, prevRoute);
+                    lastConfirmedRoute = restored;
+                    return new RouteResult(
+                        false,
+                        restored,
+                        true,
+                        foundBtDevice ? "bluetooth_set_failed" : "bluetooth_device_unavailable"
+                    );
+                }
+
+                // Target: earpiece (prefer wired/USB headset if attached)
+                if (devices != null) {
+                    for (AudioDeviceInfo dev : devices) {
+                        int type = dev.getType();
+                        if (type == AudioDeviceInfo.TYPE_WIRED_HEADSET
+                            || type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                            || type == AudioDeviceInfo.TYPE_USB_HEADSET) {
+                            if (currentType == type) {
+                                lastConfirmedRoute = "earpiece";
+                                return new RouteResult(true, "earpiece", false, "");
                             }
-                        }
-                        for (AudioDeviceInfo dev : devices) {
-                            if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                                if (currentType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                                    return;
+                            try {
+                                if (am.setCommunicationDevice(dev)) {
+                                    lastConfirmedRoute = "earpiece";
+                                    return new RouteResult(true, "earpiece", false, "");
                                 }
-                                try {
-                                    if (am.setCommunicationDevice(dev)) {
-                                        return;
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                                break;
+                            } catch (Throwable ignored) {
                             }
+                            break;
                         }
                     }
-                    if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
-                        || currentType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                        || currentType == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                        try {
-                            am.clearCommunicationDevice();
-                        } catch (Throwable ignored) {
+                    for (AudioDeviceInfo dev : devices) {
+                        if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                            if (currentType == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                lastConfirmedRoute = "earpiece";
+                                return new RouteResult(true, "earpiece", false, "");
+                            }
+                            try {
+                                if (am.setCommunicationDevice(dev)) {
+                                    lastConfirmedRoute = "earpiece";
+                                    return new RouteResult(true, "earpiece", false, "");
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            break;
                         }
                     }
                 }
-                return;
+                if (currentType == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER || isBluetoothDeviceType(currentType)) {
+                    try {
+                        am.clearCommunicationDevice();
+                        AudioDeviceInfo after = am.getCommunicationDevice();
+                        if (after == null || after.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                            lastConfirmedRoute = "earpiece";
+                            return new RouteResult(true, "earpiece", false, "");
+                        }
+                        String restored = restorePreviousApi31Route(am, current, prevRoute);
+                        lastConfirmedRoute = restored;
+                        return new RouteResult(false, restored, true, "earpiece_clear_failed");
+                    } catch (Throwable t) {
+                        String restored = restorePreviousApi31Route(am, current, prevRoute);
+                        lastConfirmedRoute = restored;
+                        return new RouteResult(false, restored, true, "earpiece_exception");
+                    }
+                }
+                lastConfirmedRoute = "earpiece";
+                return new RouteResult(true, "earpiece", false, "");
             }
 
-            // Legacy Android 11 and below
-            if ("speaker".equals(mode)) {
-                try {
-                    if (am.isBluetoothScoOn()) {
+            // Legacy Android 11 and below (API <= 30)
+            boolean prevSpeaker = am.isSpeakerphoneOn();
+            boolean prevBt = am.isBluetoothScoOn();
+            String prevLegacyRoute = prevBt ? "bluetooth" : (prevSpeaker ? "speaker" : "earpiece");
+            try {
+                if ("speaker".equals(targetMode)) {
+                    if (prevBt) {
                         am.stopBluetoothSco();
                         am.setBluetoothScoOn(false);
                     }
-                } catch (Throwable ignored) {
-                }
-                if (!am.isSpeakerphoneOn()) {
-                    am.setSpeakerphoneOn(true);
-                }
-            } else if ("bluetooth".equals(mode)) {
-                if (am.isSpeakerphoneOn()) {
-                    am.setSpeakerphoneOn(false);
-                }
-                try {
-                    if (!am.isBluetoothScoOn()) {
+                    if (!prevSpeaker) {
+                        am.setSpeakerphoneOn(true);
+                    }
+                    if (am.isSpeakerphoneOn()) {
+                        lastConfirmedRoute = "speaker";
+                        return new RouteResult(true, "speaker", false, "");
+                    }
+                    am.setSpeakerphoneOn(prevSpeaker);
+                    lastConfirmedRoute = prevLegacyRoute;
+                    return new RouteResult(false, prevLegacyRoute, true, "legacy_speaker_failed");
+                } else if ("bluetooth".equals(targetMode)) {
+                    if (prevSpeaker) {
+                        am.setSpeakerphoneOn(false);
+                    }
+                    if (!prevBt) {
                         am.startBluetoothSco();
                         am.setBluetoothScoOn(true);
                     }
-                } catch (Throwable ignored) {
+                    lastConfirmedRoute = "bluetooth";
+                    return new RouteResult(true, "bluetooth", false, "");
+                } else {
+                    if (prevBt) {
+                        am.stopBluetoothSco();
+                        am.setBluetoothScoOn(false);
+                    }
+                    if (prevSpeaker) {
+                        am.setSpeakerphoneOn(false);
+                    }
+                    lastConfirmedRoute = "earpiece";
+                    return new RouteResult(true, "earpiece", false, "");
                 }
-            } else {
+            } catch (Throwable t) {
                 try {
-                    if (am.isBluetoothScoOn()) {
+                    am.setSpeakerphoneOn(prevSpeaker);
+                    if (prevBt) {
+                        am.startBluetoothSco();
+                        am.setBluetoothScoOn(true);
+                    } else if (am.isBluetoothScoOn()) {
                         am.stopBluetoothSco();
                         am.setBluetoothScoOn(false);
                     }
                 } catch (Throwable ignored) {
                 }
-                if (am.isSpeakerphoneOn()) {
-                    am.setSpeakerphoneOn(false);
-                }
+                lastConfirmedRoute = prevLegacyRoute;
+                return new RouteResult(false, prevLegacyRoute, true, "legacy_route_exception");
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            android.util.Log.w("SUR_AUDIO", "applyCommunicationRoute failed", t);
+            return new RouteResult(false, safePrevFallback, true, "route_exception");
         }
     }
 
@@ -644,153 +744,13 @@ public class SurBackPlugin extends Plugin {
     }
 
     private void stopOutgoingRingbackInternal() {
-        Thread threadToStop;
-        AudioTrack trackToStop;
-        synchronized (ringbackLock) {
-            outgoingRingbackActive = false;
-            threadToStop = ringbackThread;
-            ringbackThread = null;
-            trackToStop = ringbackAudioTrack;
-            ringbackAudioTrack = null;
-        }
-        if (threadToStop != null) {
-            try {
-                threadToStop.interrupt();
-            } catch (Throwable ignored) {
-            }
-        }
-        if (trackToStop != null) {
-            try {
-                trackToStop.pause();
-            } catch (Throwable ignored) {
-            }
-            try {
-                trackToStop.flush();
-            } catch (Throwable ignored) {
-            }
-        }
-        if (threadToStop != null && threadToStop != Thread.currentThread()) {
-            try {
-                threadToStop.join(120L);
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    private static short[] buildRingbackPcmCycle(int sampleRate) {
-        int toneSamples = (int) (sampleRate * 1.4);
-        int silenceSamples = (int) (sampleRate * 2.4);
-        int totalSamples = toneSamples + silenceSamples;
-        int fadeSamples = Math.max(1, (int) (sampleRate * 0.025));
-        short[] pcm = new short[totalSamples];
-        double twoPiF1 = 2.0 * Math.PI * 440.0 / sampleRate;
-        double twoPiF2 = 2.0 * Math.PI * 480.0 / sampleRate;
-        for (int i = 0; i < toneSamples; i++) {
-            double env = 1.0;
-            if (i < fadeSamples) {
-                env = 0.5 * (1.0 - Math.cos(Math.PI * i / fadeSamples));
-            } else if (i >= toneSamples - fadeSamples) {
-                int rem = toneSamples - 1 - i;
-                env = 0.5 * (1.0 - Math.cos(Math.PI * rem / fadeSamples));
-            }
-            double sample = (Math.sin(twoPiF1 * i) * 0.5 + Math.sin(twoPiF2 * i) * 0.5) * 0.24 * env;
-            pcm[i] = (short) (sample * Short.MAX_VALUE);
-        }
-        return pcm;
+        // Outgoing ringback now plays through the WebView single audio mixer (PCM WAV <audio>),
+        // eliminating competing native AudioTrack threads that trigger SIGABRT on MediaTek/TECNO Android 13.
     }
 
     @PluginMethod
     public void startOutgoingRingback(PluginCall call) {
         stopOutgoingRingbackInternal();
-        final Context ctx = getContext();
-        synchronized (ringbackLock) {
-            outgoingRingbackActive = true;
-            Thread worker = new Thread(() -> {
-                AudioTrack track = null;
-                try {
-                    final int sampleRate = 16000;
-                    final int minBuf = AudioTrack.getMinBufferSize(
-                        sampleRate,
-                        AudioFormat.CHANNEL_OUT_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT
-                    );
-                    if (minBuf <= 0) return;
-                    final int bufSize = Math.max(minBuf * 2, sampleRate);
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build();
-                    AudioFormat format = new AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build();
-                    track = new AudioTrack.Builder()
-                        .setAudioAttributes(attrs)
-                        .setAudioFormat(format)
-                        .setBufferSizeInBytes(bufSize)
-                        .setTransferMode(AudioTrack.MODE_STREAM)
-                        .build();
-                    if (track.getState() != AudioTrack.STATE_INITIALIZED) {
-                        track.release();
-                        return;
-                    }
-                    synchronized (ringbackLock) {
-                        if (!outgoingRingbackActive) {
-                            track.release();
-                            return;
-                        }
-                        ringbackAudioTrack = track;
-                    }
-                    // Route signalling tone quietly through the same stream as WebView call audio
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                        track.setVolume(0.85f);
-                    }
-                    track.play();
-                    short[] cycle = buildRingbackPcmCycle(sampleRate);
-                    final int chunkSize = 1600;
-                    while (outgoingRingbackActive && !Thread.currentThread().isInterrupted()) {
-                        int offset = 0;
-                        while (offset < cycle.length && outgoingRingbackActive && !Thread.currentThread().isInterrupted()) {
-                            int len = Math.min(chunkSize, cycle.length - offset);
-                            int written = track.write(cycle, offset, len);
-                            if (written < 0) {
-                                return;
-                            }
-                            offset += len;
-                        }
-                    }
-                } catch (Throwable t) {
-                    android.util.Log.w("SUR_AUDIO", "Outgoing PCM ringback failed safely", t);
-                } finally {
-                    if (track != null) {
-                        synchronized (ringbackLock) {
-                            if (ringbackAudioTrack == track) {
-                                ringbackAudioTrack = null;
-                            }
-                        }
-                        try {
-                            track.pause();
-                        } catch (Throwable ignored) {
-                        }
-                        try {
-                            track.flush();
-                        } catch (Throwable ignored) {
-                        }
-                        try {
-                            track.release();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-            }, "SurOutgoingRingback");
-            worker.setDaemon(true);
-            ringbackThread = worker;
-            worker.start();
-        }
-        if (ctx != null) {
-            android.util.Log.d("SUR_AUDIO", "Started native PCM outgoing ringback");
-        }
         call.resolve();
     }
 
@@ -895,96 +855,204 @@ public class SurBackPlugin extends Plugin {
         if (active) {
             desiredAudioRoute = isVideo ? "speaker" : "earpiece";
         }
-        String resolvedRoute = desiredAudioRoute;
         final Context ctx = getContext();
-        if (ctx != null) {
-            final Context appCtx = ctx.getApplicationContext();
-            if (active && !isVideo) {
-                try {
-                    AudioManager amCheck = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
-                    if (amCheck != null && isBluetoothAudioAvailableOrActive(appCtx, amCheck)) {
-                        desiredAudioRoute = "bluetooth";
-                        resolvedRoute = "bluetooth";
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            final String targetInitialRoute = resolvedRoute;
-            getAudioRouteHandler().post(() -> {
-                synchronized (audioRouteLock) {
-                    try {
-                        AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
-                        if (am == null) return;
-                        if (active) {
-                            try {
-                                am.setMicrophoneMute(false);
-                            } catch (Throwable ignored) {
-                            }
-                            requestCallAudioFocus(am);
-                            if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
-                                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                            }
-                            applyCommunicationRoute(appCtx, am, targetInitialRoute);
-                        } else {
-                            SurCallWatchService.stopWatching(appCtx);
-                            getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
-                            stopOutgoingRingbackInternal();
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                try {
-                                    if (am.getCommunicationDevice() != null) {
-                                        am.clearCommunicationDevice();
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                            } else {
-                                try {
-                                    if (am.isBluetoothScoOn()) {
-                                        am.stopBluetoothSco();
-                                        am.setBluetoothScoOn(false);
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                                try {
-                                    if (am.isSpeakerphoneOn()) {
-                                        am.setSpeakerphoneOn(false);
-                                    }
-                                } catch (Throwable ignored) {
-                                }
-                            }
-                            if (am.getMode() != AudioManager.MODE_NORMAL) {
-                                am.setMode(AudioManager.MODE_NORMAL);
-                            }
-                            abandonCallAudioFocus(am);
-                        }
-                    } catch (Throwable t) {
-                        android.util.Log.w("SUR_AUDIO", "setCallActive audio update failed", t);
-                    }
-                }
-            });
+        if (ctx == null) {
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("route", desiredAudioRoute);
+            call.resolve(res);
+            return;
         }
 
-        JSObject res = new JSObject();
-        res.put("ok", true);
-        res.put("route", resolvedRoute);
-        call.resolve(res);
+        final Context appCtx = ctx.getApplicationContext();
+        if (active && !isVideo) {
+            try {
+                AudioManager amCheck = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                if (amCheck != null && isBluetoothAudioAvailableOrActive(appCtx, amCheck)) {
+                    desiredAudioRoute = "bluetooth";
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        final String targetInitialRoute = desiredAudioRoute;
+        SurCrashStore.setBreadcrumb(appCtx, active ? "audio_mode_start" : "call_end");
+
+        getAudioRouteHandler().post(() -> {
+            String resolvedRoute = lastConfirmedRoute;
+            boolean ok = true;
+            try {
+                synchronized (audioRouteLock) {
+                    AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                    if (am == null) {
+                        ok = false;
+                        return;
+                    }
+                    if (active) {
+                        try {
+                            am.setMicrophoneMute(false);
+                        } catch (Throwable ignored) {
+                        }
+                        requestCallAudioFocus(am);
+                        boolean modeChanged = false;
+                        if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
+                            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                            modeChanged = true;
+                        }
+                        // Allow Android 13 / MediaTek AudioFlinger to finish entering MODE_IN_COMMUNICATION
+                        // before issuing any communication device switch.
+                        if (modeChanged) {
+                            try {
+                                Thread.sleep(120L);
+                            } catch (InterruptedException ignored) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        boolean skipInitialEarpieceSwap = false;
+                        if ("earpiece".equals(targetInitialRoute) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            try {
+                                AudioDeviceInfo cur = am.getCommunicationDevice();
+                                int curType = cur != null ? cur.getType() : AudioDeviceInfo.TYPE_UNKNOWN;
+                                if (curType != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER && !isBluetoothDeviceType(curType)) {
+                                    skipInitialEarpieceSwap = true;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (skipInitialEarpieceSwap) {
+                            lastConfirmedRoute = "earpiece";
+                            resolvedRoute = "earpiece";
+                        } else {
+                            RouteResult rr = applyCommunicationRoute(appCtx, am, targetInitialRoute);
+                            resolvedRoute = rr.appliedMode;
+                            ok = rr.ok;
+                        }
+                        SurCrashStore.setBreadcrumb(appCtx, "audio_mode_ok_" + resolvedRoute);
+                    } else {
+                        SurCallWatchService.stopWatching(appCtx);
+                        getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
+                        stopOutgoingRingbackInternal();
+                        boolean clearedDevice = false;
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            try {
+                                if (am.getCommunicationDevice() != null) {
+                                    am.clearCommunicationDevice();
+                                    clearedDevice = true;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        } else {
+                            try {
+                                if (am.isBluetoothScoOn()) {
+                                    am.stopBluetoothSco();
+                                    am.setBluetoothScoOn(false);
+                                    clearedDevice = true;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            try {
+                                if (am.isSpeakerphoneOn()) {
+                                    am.setSpeakerphoneOn(false);
+                                    clearedDevice = true;
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        if (clearedDevice) {
+                            try {
+                                Thread.sleep(80L);
+                            } catch (InterruptedException ignored) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
+                        if (am.getMode() != AudioManager.MODE_NORMAL) {
+                            am.setMode(AudioManager.MODE_NORMAL);
+                        }
+                        abandonCallAudioFocus(am);
+                        lastConfirmedRoute = "earpiece";
+                        resolvedRoute = "earpiece";
+                    }
+                }
+            } catch (Throwable t) {
+                ok = false;
+                android.util.Log.w("SUR_AUDIO", "setCallActive audio update failed", t);
+            } finally {
+                JSObject res = new JSObject();
+                res.put("ok", ok);
+                res.put("route", resolvedRoute);
+                call.resolve(res);
+            }
+        });
     }
 
     @PluginMethod
     public void setAudioOutputMode(PluginCall call) {
         final String mode = call.getString("mode", "earpiece");
         final String normalized = normalizeAudioRoute(mode);
-        desiredAudioRoute = normalized;
         final Context ctx = getContext();
-        if (ctx != null && callActive) {
-            final Context appCtx = ctx.getApplicationContext();
-            getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
-            // Never reset MODE_IN_COMMUNICATION mid-call; only swap the communication device on the audio worker thread.
-            applyRouteSafelyOnWorker(appCtx, normalized, false);
+        if (ctx == null || !callActive) {
+            desiredAudioRoute = normalized;
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("mode", normalized);
+            res.put("rolledBack", false);
+            res.put("deferred", true);
+            call.resolve(res);
+            return;
         }
-        JSObject res = new JSObject();
-        res.put("ok", true);
-        res.put("mode", normalized);
-        call.resolve(res);
+
+        final long nowMs = android.os.SystemClock.elapsedRealtime();
+        if (nowMs - lastRouteSwitchAtMs < ROUTE_DEBOUNCE_MS) {
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("mode", lastConfirmedRoute);
+            res.put("rolledBack", false);
+            res.put("debounced", true);
+            call.resolve(res);
+            return;
+        }
+        lastRouteSwitchAtMs = nowMs;
+        desiredAudioRoute = normalized;
+
+        final Context appCtx = ctx.getApplicationContext();
+        SurCrashStore.setBreadcrumb(appCtx, "route_" + normalized);
+        getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
+        getAudioRouteHandler().post(() -> {
+            RouteResult rr = new RouteResult(false, lastConfirmedRoute, true, "route_failed");
+            try {
+                synchronized (audioRouteLock) {
+                    if (!callActive) {
+                        rr = new RouteResult(true, lastConfirmedRoute, false, "");
+                        return;
+                    }
+                    AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
+                    if (am == null) {
+                        rr = new RouteResult(false, lastConfirmedRoute, true, "audio_manager_unavailable");
+                        return;
+                    }
+                    // Never reset MODE_IN_COMMUNICATION mid-call; only swap the communication device on the worker thread.
+                    rr = applyCommunicationRoute(appCtx, am, normalized);
+                    if (rr.ok) {
+                        desiredAudioRoute = rr.appliedMode;
+                        SurCrashStore.setBreadcrumb(appCtx, "route_ok_" + rr.appliedMode);
+                    } else {
+                        desiredAudioRoute = rr.appliedMode;
+                        SurCrashStore.setBreadcrumb(appCtx, "route_rollback_" + rr.error);
+                    }
+                }
+            } catch (Throwable t) {
+                android.util.Log.w("SUR_AUDIO", "setAudioOutputMode worker failed", t);
+                rr = new RouteResult(false, lastConfirmedRoute, true, "route_exception");
+            } finally {
+                JSObject res = new JSObject();
+                res.put("ok", rr.ok);
+                res.put("mode", rr.appliedMode);
+                res.put("rolledBack", rr.rolledBack);
+                if (!rr.error.isEmpty()) {
+                    res.put("error", rr.error);
+                }
+                call.resolve(res);
+            }
+        });
     }
 
     @PluginMethod
@@ -1387,6 +1455,19 @@ public class SurBackPlugin extends Plugin {
             Context ctx = getContext();
             if (ctx != null) {
                 SurCrashStore.clearReport(ctx);
+            }
+        } catch (Throwable ignored) {
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void recordCrashBreadcrumb(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                String step = call.getString("step", "");
+                SurCrashStore.setBreadcrumb(ctx, step);
             }
         } catch (Throwable ignored) {
         }

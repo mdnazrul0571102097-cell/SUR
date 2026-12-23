@@ -6,14 +6,18 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.util.Log;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 /**
- * Persists uncaught Java crashes synchronously and reads Android 11+ historical
- * process exit reasons (native SIGABRT/SIGSEGV/OOM/ANR/WebView crashes) so the
- * next app launch can display the exact reason in an in-app diagnostic box.
+ * Persists uncaught Java crashes synchronously, records the last risky call/audio
+ * breadcrumb synchronously before native calls, and reads Android 11+ historical
+ * process exit reasons + readable native tombstone clues from getTraceInputStream().
  */
 final class SurCrashStore {
     private static final String TAG = "SUR_CRASH";
@@ -24,6 +28,8 @@ final class SurCrashStore {
     private static final String KEY_DETAILS = "details";
     private static final String KEY_TIMESTAMP = "timestamp";
     private static final String KEY_LAST_EXIT_TS = "last_seen_exit_ts";
+    private static final String KEY_BREADCRUMB = "last_breadcrumb";
+    private static final String KEY_BREADCRUMB_TS = "last_breadcrumb_ts";
 
     private static volatile boolean handlerInstalled = false;
 
@@ -56,6 +62,27 @@ final class SurCrashStore {
         }
     }
 
+    static void setBreadcrumb(Context ctx, String step) {
+        if (ctx == null || step == null) return;
+        String clean = step.trim();
+        if (clean.isEmpty()) return;
+        if (clean.length() > 96) clean = clean.substring(0, 96);
+        try {
+            prefs(ctx).edit()
+                .putString(KEY_BREADCRUMB, clean)
+                .putLong(KEY_BREADCRUMB_TS, System.currentTimeMillis())
+                .commit();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readBreadcrumbLabel(SharedPreferences sp) {
+        String step = sp.getString(KEY_BREADCRUMB, "");
+        if (step == null || step.trim().isEmpty()) return "none";
+        long ts = sp.getLong(KEY_BREADCRUMB_TS, 0L);
+        return ts > 0L ? (step + " @" + ts) : step;
+    }
+
     private static void saveJavaCrashSync(Context appCtx, Thread thread, Throwable throwable) {
         StringWriter sw = new StringWriter();
         PrintWriter pw = new PrintWriter(sw);
@@ -76,17 +103,104 @@ final class SurCrashStore {
         if (summary.length() > 220) {
             summary = summary.substring(0, 220);
         }
+        SharedPreferences sp = prefs(appCtx);
         String details = "Thread: " + threadName + "\n"
+            + "Last step: " + readBreadcrumbLabel(sp) + "\n"
             + "Model: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")\n"
             + stack;
 
-        prefs(appCtx).edit()
+        sp.edit()
             .putBoolean(KEY_HAS_REPORT, true)
             .putString(KEY_SOURCE, "android_java")
             .putString(KEY_SUMMARY, summary)
             .putString(KEY_DETAILS, details)
             .putLong(KEY_TIMESTAMP, System.currentTimeMillis())
             .commit();
+    }
+
+    private static String extractNativeTraceClues(ApplicationExitInfo info) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || info == null) return "";
+        InputStream in = null;
+        try {
+            in = info.getTraceInputStream();
+            if (in == null) return "";
+            byte[] buf = new byte[65536];
+            int total = 0;
+            while (total < buf.length) {
+                int n = in.read(buf, total, buf.length - total);
+                if (n <= 0) break;
+                total += n;
+            }
+            if (total <= 0) return "";
+
+            // Extract readable ASCII runs from protobuf tombstone or text ANR trace
+            StringBuilder token = new StringBuilder();
+            Set<String> interesting = new LinkedHashSet<>();
+            for (int i = 0; i < total; i++) {
+                int b = buf[i] & 0xff;
+                if (b >= 32 && b <= 126) {
+                    token.append((char) b);
+                } else {
+                    if (token.length() >= 5) {
+                        addIfInteresting(interesting, token.toString().trim());
+                    }
+                    token.setLength(0);
+                    if (interesting.size() >= 14) break;
+                }
+            }
+            if (token.length() >= 5 && interesting.size() < 14) {
+                addIfInteresting(interesting, token.toString().trim());
+            }
+            if (interesting.isEmpty()) return "";
+            StringBuilder out = new StringBuilder();
+            for (String line : interesting) {
+                if (out.length() > 0) out.append("\n");
+                out.append("• ").append(line);
+                if (out.length() > 900) break;
+            }
+            return out.toString();
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void addIfInteresting(Set<String> out, String raw) {
+        if (raw == null || raw.isEmpty()) return;
+        String clean = raw.length() > 140 ? raw.substring(0, 140) : raw;
+        String low = clean.toLowerCase(Locale.US);
+        if (low.contains("sigabrt")
+            || low.contains("sigsegv")
+            || low.contains("abort")
+            || low.contains("fortify")
+            || low.contains("fatal")
+            || low.contains("check failed")
+            || low.contains("jni detected")
+            || low.contains("webview")
+            || low.contains("chromium")
+            || low.contains("webrtc")
+            || low.contains("audioflinger")
+            || low.contains("audioclient")
+            || low.contains("audiotrack")
+            || low.contains("audiorecord")
+            || low.contains("aaudio")
+            || low.contains("opensl")
+            || low.contains("camera")
+            || low.contains("surback")
+            || low.contains("suroutgoing")
+            || low.contains("libmedia")
+            || low.contains("libaudio")
+            || low.contains("libmali")
+            || low.contains("libart.so")
+            || low.contains(".so")) {
+            out.add(clean);
+        }
     }
 
     static void captureHistoricalExitIfNew(Context ctx) {
@@ -119,16 +233,24 @@ final class SurCrashStore {
 
                 String label = exitReasonLabel(reason);
                 String desc = info.getDescription() != null ? info.getDescription().trim() : "";
-                String summary = label + (desc.isEmpty() ? "" : ": " + desc);
+                String signalHint = (reason == ApplicationExitInfo.REASON_CRASH_NATIVE && info.getStatus() == 6)
+                    ? " (SIGABRT)"
+                    : (reason == ApplicationExitInfo.REASON_CRASH_NATIVE && info.getStatus() == 11)
+                        ? " (SIGSEGV)"
+                        : "";
+                String summary = label + signalHint + (desc.isEmpty() ? "" : ": " + desc);
                 if (summary.length() > 220) summary = summary.substring(0, 220);
 
+                String traceClues = extractNativeTraceClues(info);
                 String details = "Process: " + info.getProcessName()
                     + "\nReason code: " + reason + " (" + label + ")"
-                    + "\nStatus: " + info.getStatus()
+                    + "\nStatus: " + info.getStatus() + signalHint
+                    + "\nLast step: " + readBreadcrumbLabel(sp)
                     + "\nPSS KB: " + info.getPss()
                     + "\nRSS KB: " + info.getRss()
                     + "\nModel: " + Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")"
-                    + (desc.isEmpty() ? "" : "\nDescription: " + desc);
+                    + (desc.isEmpty() ? "" : "\nDescription: " + desc)
+                    + (traceClues.isEmpty() ? "" : "\nNative trace clues:\n" + traceClues);
 
                 sp.edit()
                     .putBoolean(KEY_HAS_REPORT, true)

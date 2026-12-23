@@ -1,4 +1,4 @@
-export const SUR_BUILD_NUMBER = "2026.12.23-r2";
+export const SUR_BUILD_NUMBER = "2026.12.23-r3";
 export const SUR_BUILD_DATE = "2026-12-23";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
@@ -21,6 +21,7 @@ interface NativeCrashPlugin {
     timestamp?: number;
   }>;
   clearLastCrashReport?: () => Promise<void>;
+  recordCrashBreadcrumb?: (opts: { step: string }) => Promise<void> | void;
 }
 
 function getNativeCrashPlugin(): NativeCrashPlugin | null {
@@ -184,3 +185,15 @@ export function consumeLastCallEndReason(): string {
     return "";
   }
 }
+
+export function recordNativeBreadcrumb(step: string): void {
+  try {
+    const clean = clip(step, 80);
+    if (!clean) return;
+    const plugin = getNativeCrashPlugin();
+    void plugin?.recordCrashBreadcrumb?.({ step: clean });
+  } catch {
+    // No-op on web or restricted WebView
+  }
+}
+
