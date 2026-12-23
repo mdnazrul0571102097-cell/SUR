@@ -13,6 +13,10 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
     @Override
     public void onNewToken(@NonNull String token) {
         super.onNewToken(token);
+        try {
+            SurFirebaseBootstrap.ensureInitialized(this);
+        } catch (Throwable ignored) {
+        }
         String clean = token != null ? token.trim() : "";
         if (clean.isEmpty()) return;
         SurCallPrefs.saveFcmToken(this, clean);
@@ -22,6 +26,10 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
     @Override
     public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
         super.onMessageReceived(remoteMessage);
+        try {
+            SurFirebaseBootstrap.ensureInitialized(this);
+        } catch (Throwable ignored) {
+        }
         Map<String, String> data = remoteMessage.getData();
         if (data == null || data.isEmpty()) return;
 

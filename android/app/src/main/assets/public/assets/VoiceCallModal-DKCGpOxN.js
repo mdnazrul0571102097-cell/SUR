@@ -1,7 +1,7 @@
-import { C as useBackHandler, Dt as X, Ht as Mic, Lt as Phone, N as firebaseAuth, Ot as Video, St as TRANSLATIONS, T as require_jsx_runtime, a as buildAdaptiveVideoConstraints, ct as stopAllAppSounds, l as subscribeNetworkQuality, nt as playCallBusyTone, o as buildCallAudioConstraints, on as createLucideIcon, ot as startCallRingback, r as SurWebRtcCallSession, rt as playCallDeclinedTone, s as enforceCallAudioTrackProcessing, sn as require_react, st as startOutgoingDialTone, t as dismissIncomingCallOverlayNotification, x as Avatar, zt as PhoneOff } from "./index-BqbwFjM-.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-C4LELXCM.js";
-import { t as Sparkles } from "./sparkles-CclJ7rF5.js";
-import { t as Volume2 } from "./volume-2-CLKuPVka.js";
+import { C as useBackHandler, Dt as X, Ht as Mic, Lt as Phone, N as firebaseAuth, Ot as Video, St as TRANSLATIONS, T as require_jsx_runtime, a as buildAdaptiveVideoConstraints, ct as stopAllAppSounds, l as subscribeNetworkQuality, nt as playCallBusyTone, o as buildCallAudioConstraints, on as createLucideIcon, ot as startCallRingback, r as SurWebRtcCallSession, rt as playCallDeclinedTone, s as enforceCallAudioTrackProcessing, sn as require_react, st as startOutgoingDialTone, t as dismissIncomingCallOverlayNotification, x as Avatar, zt as PhoneOff } from "./index-CciG6YOI.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-CXC9JHVJ.js";
+import { t as Sparkles } from "./sparkles-D9dNJ1Y0.js";
+import { t as Volume2 } from "./volume-2-ZYRiFj3U.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -820,7 +820,12 @@ function VoiceCallModal({ currentUser, peer, callId, callType = "audio", directi
 				}
 			}
 		};
-		initializeCall();
+		initializeCall().catch(() => {
+			if (!cancelled && mountedRef.current) {
+				setPermissionNotice((prev) => prev || t.callModal.cameraUnavailable);
+				setRtcState("failed");
+			}
+		});
 		const handleDeviceChange = () => {
 			refreshAudioOutputs();
 		};

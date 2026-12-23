@@ -15,6 +15,11 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        try {
+            SurFirebaseBootstrap.ensureInitialized(this);
+        } catch (Throwable ignored) {
+            // Safe guard; plugin retries and reports exact error
+        }
         registerPlugin(SurBackPlugin.class);
         registerPlugin(SurSpeechPlugin.class);
         super.onCreate(savedInstanceState);

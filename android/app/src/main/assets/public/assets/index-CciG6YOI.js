@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-Bbru7QhR.js","assets/volume-x-CpON3rRi.js","assets/share-2-C3uBU4wm.js","assets/mediaCompress-BX1lqsFu.js","assets/volume-2-CLKuPVka.js","assets/ChatRoom-VGrxrkg1.js","assets/wallpaperPresets-Dz9bwocj.js","assets/shield-alert-58vtv9lL.js","assets/sparkles-CclJ7rF5.js","assets/VoiceCallModal-BoitzYQO.js","assets/smartphone-C4LELXCM.js","assets/ProfileModal-Pg4Z2hQH.js","assets/AppLockScreen-BTeHjYOt.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-BhH_usmk.js","assets/volume-x-DqOMp1a_.js","assets/share-2-DyZI9RmF.js","assets/mediaCompress-CZDM8F5H.js","assets/volume-2-ZYRiFj3U.js","assets/ChatRoom-M--42VW1.js","assets/wallpaperPresets-Cs6nTFt5.js","assets/shield-alert-WumzsqnG.js","assets/sparkles-D9dNJ1Y0.js","assets/VoiceCallModal-DKCGpOxN.js","assets/smartphone-CXC9JHVJ.js","assets/ProfileModal-CBda90lW.js","assets/AppLockScreen-Bnf8IQuo.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -80493,13 +80493,17 @@ async function registerPushTokenOnServer(fcmToken) {
 				}),
 				...controller ? { signal: controller.signal } : {}
 			});
-			if (!resp.ok) return false;
+			if (!resp.ok) {
+				console.warn(`[SUR Push] token registration failed: HTTP ${resp.status}`);
+				return false;
+			}
 			const data = await resp.json().catch(() => null);
 			return Boolean(data?.ok === true);
 		} finally {
 			if (timer) clearTimeout(timer);
 		}
-	} catch {
+	} catch (err) {
+		console.warn("[SUR Push] token registration error:", err instanceof Error ? err.message : "unknown");
 		return false;
 	}
 }
@@ -86511,12 +86515,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-Bbru7QhR.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-Cd6t_mcV.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-VGrxrkg1.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-BoitzYQO.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-Pg4Z2hQH.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-BTeHjYOt.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-BhH_usmk.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-BPcXy-KX.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-M--42VW1.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-DKCGpOxN.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-CBda90lW.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-Bnf8IQuo.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -87574,7 +87578,17 @@ function App() {
 		let verifiedClientToken = "";
 		let lastReportedError = "";
 		let retryTimer = null;
+		let retryDelayMs = 6e3;
 		let syncInFlight = false;
+		const scheduleRetry = () => {
+			if (cancelled || retryTimer) return;
+			const delay = retryDelayMs;
+			retryDelayMs = Math.min(3e4, retryDelayMs * 2);
+			retryTimer = setTimeout(() => {
+				retryTimer = null;
+				refreshAndPersist();
+			}, delay);
+		};
 		const persistFcmToken = async (rawToken) => {
 			const clean = (rawToken || "").trim();
 			if (!clean || cancelled || syncInFlight) return;
@@ -87591,12 +87605,19 @@ function App() {
 					} : prev);
 					return Boolean(updatedUser);
 				}).catch(() => false)]);
-				if (serverOk) verifiedServerToken = clean;
+				if (serverOk) {
+					verifiedServerToken = clean;
+					lastReportedError = "";
+				}
 				if (clientOk) verifiedClientToken = clean;
-				if (!cancelled && (!serverOk || !clientOk) && !retryTimer) retryTimer = setTimeout(() => {
-					retryTimer = null;
-					refreshAndPersist();
-				}, 8e3);
+				if (serverOk && clientOk) retryDelayMs = 6e3;
+				else {
+					if (!serverOk && lastReportedError !== "server_register_failed") {
+						lastReportedError = "server_register_failed";
+						reportClientTokenErrorBestEffort("server_register_failed");
+					}
+					scheduleRetry();
+				}
 			} finally {
 				syncInFlight = false;
 			}
@@ -87616,10 +87637,7 @@ function App() {
 					lastReportedError = error;
 					reportClientTokenErrorBestEffort(error);
 				}
-				if (!cancelled && !verifiedServerToken && !verifiedClientToken && !retryTimer) retryTimer = setTimeout(() => {
-					retryTimer = null;
-					refreshAndPersist();
-				}, 6e3);
+				if (!cancelled && !verifiedServerToken && !verifiedClientToken) scheduleRetry();
 			}
 		};
 		refreshAndPersist();
@@ -87629,6 +87647,7 @@ function App() {
 		};
 		const onForegroundOrOnline = () => {
 			if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+			retryDelayMs = 6e3;
 			refreshAndPersist();
 		};
 		window.addEventListener("surFcmTokenRefresh", onFcmRefresh);

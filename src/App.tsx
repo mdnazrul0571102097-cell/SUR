@@ -1712,7 +1712,18 @@ export default function App() {
     let verifiedClientToken = "";
     let lastReportedError = "";
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelayMs = 6000;
     let syncInFlight = false;
+
+    const scheduleRetry = () => {
+      if (cancelled || retryTimer) return;
+      const delay = retryDelayMs;
+      retryDelayMs = Math.min(30_000, retryDelayMs * 2);
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void refreshAndPersist();
+      }, delay);
+    };
 
     const persistFcmToken = async (rawToken: string) => {
       const clean = (rawToken || "").trim();
@@ -1743,13 +1754,19 @@ export default function App() {
                 })
                 .catch(() => false),
         ]);
-        if (serverOk) verifiedServerToken = clean;
+        if (serverOk) {
+          verifiedServerToken = clean;
+          lastReportedError = "";
+        }
         if (clientOk) verifiedClientToken = clean;
-        if (!cancelled && (!serverOk || !clientOk) && !retryTimer) {
-          retryTimer = setTimeout(() => {
-            retryTimer = null;
-            void refreshAndPersist();
-          }, 8000);
+        if (serverOk && clientOk) {
+          retryDelayMs = 6000;
+        } else {
+          if (!serverOk && lastReportedError !== "server_register_failed") {
+            lastReportedError = "server_register_failed";
+            reportClientTokenErrorBestEffort("server_register_failed");
+          }
+          scheduleRetry();
         }
       } finally {
         syncInFlight = false;
@@ -1772,11 +1789,8 @@ export default function App() {
           lastReportedError = error;
           reportClientTokenErrorBestEffort(error);
         }
-        if (!cancelled && !verifiedServerToken && !verifiedClientToken && !retryTimer) {
-          retryTimer = setTimeout(() => {
-            retryTimer = null;
-            void refreshAndPersist();
-          }, 6000);
+        if (!cancelled && !verifiedServerToken && !verifiedClientToken) {
+          scheduleRetry();
         }
       }
     };
@@ -1794,6 +1808,7 @@ export default function App() {
       ) {
         return;
       }
+      retryDelayMs = 6000;
       void refreshAndPersist();
     };
 

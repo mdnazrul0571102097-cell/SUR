@@ -88,13 +88,20 @@ export async function registerPushTokenOnServer(
         }),
         ...(controller ? { signal: controller.signal } : {}),
       });
-      if (!resp.ok) return false;
+      if (!resp.ok) {
+        console.warn(`[SUR Push] token registration failed: HTTP ${resp.status}`);
+        return false;
+      }
       const data = (await resp.json().catch(() => null)) as PushSendResult | null;
       return Boolean(data?.ok === true);
     } finally {
       if (timer) clearTimeout(timer);
     }
-  } catch {
+  } catch (err) {
+    console.warn(
+      "[SUR Push] token registration error:",
+      err instanceof Error ? err.message : "unknown"
+    );
     return false;
   }
 }

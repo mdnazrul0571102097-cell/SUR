@@ -112,20 +112,25 @@ public class SurBackPlugin extends Plugin {
         ensureMessageNotificationChannels(ctx);
         SurCallNotificationHelper.ensureCallNotificationChannels(ctx);
         try {
-            FirebaseMessaging.getInstance().getToken()
-                .addOnCompleteListener(task -> {
-                    if (task.isSuccessful() && task.getResult() != null) {
-                        String token = task.getResult().trim();
-                        if (!token.isEmpty()) {
-                            if (ctx != null) {
-                                SurCallPrefs.saveFcmToken(ctx, token);
+            SurFirebaseBootstrap.InitResult boot = SurFirebaseBootstrap.ensureInitialized(ctx);
+            if (!boot.ok) {
+                android.util.Log.w("SUR_FCM", "Initial Firebase init failed: " + boot.error);
+            } else {
+                FirebaseMessaging.getInstance().getToken()
+                    .addOnCompleteListener(task -> {
+                        if (task.isSuccessful() && task.getResult() != null) {
+                            String token = task.getResult().trim();
+                            if (!token.isEmpty()) {
+                                if (ctx != null) {
+                                    SurCallPrefs.saveFcmToken(ctx, token);
+                                }
+                                dispatchFcmTokenToWebView(token);
                             }
-                            dispatchFcmTokenToWebView(token);
+                        } else if (task.getException() != null) {
+                            android.util.Log.w("SUR_FCM", "Initial FCM token fetch failed", task.getException());
                         }
-                    } else if (task.getException() != null) {
-                        android.util.Log.w("SUR_FCM", "Initial FCM token fetch failed", task.getException());
-                    }
-                });
+                    });
+            }
         } catch (Throwable t) {
             android.util.Log.w("SUR_FCM", "Initial FCM token lookup threw", t);
         }
@@ -1218,6 +1223,15 @@ public class SurBackPlugin extends Plugin {
     public void getFcmToken(PluginCall call) {
         final Context ctx = getContext();
         final String cached = ctx != null ? SurCallPrefs.getFcmToken(ctx) : "";
+        SurFirebaseBootstrap.InitResult boot = SurFirebaseBootstrap.ensureInitialized(ctx);
+        if (!boot.ok) {
+            JSObject res = new JSObject();
+            res.put("token", cached);
+            String initErr = boot.error.isEmpty() ? "firebase_init_failed" : boot.error;
+            res.put("error", initErr);
+            call.resolve(res);
+            return;
+        }
         try {
             FirebaseMessaging.getInstance().getToken()
                 .addOnCompleteListener(task -> {
@@ -1232,8 +1246,7 @@ public class SurBackPlugin extends Plugin {
                         if (task.getException() != null) {
                             Exception ex = task.getException();
                             android.util.Log.w("SUR_FCM", "getFcmToken failed", ex);
-                            String msg = ex.getMessage() != null ? ex.getMessage().trim() : ex.getClass().getSimpleName();
-                            res.put("error", msg.length() > 80 ? msg.substring(0, 80) : msg);
+                            res.put("error", SurFirebaseBootstrap.sanitizeError(ex, "fcm_token_failed"));
                         } else if (cached.isEmpty()) {
                             res.put("error", "empty_token");
                         }
@@ -1245,8 +1258,7 @@ public class SurBackPlugin extends Plugin {
             android.util.Log.w("SUR_FCM", "getFcmToken exception", t);
             JSObject res = new JSObject();
             res.put("token", cached);
-            String msg = t.getMessage() != null ? t.getMessage().trim() : t.getClass().getSimpleName();
-            res.put("error", msg.length() > 80 ? msg.substring(0, 80) : msg);
+            res.put("error", SurFirebaseBootstrap.sanitizeError(t, "fcm_token_exception"));
             call.resolve(res);
         }
     }

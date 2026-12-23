@@ -977,7 +977,12 @@ export function VoiceCallModal({
       }
     };
 
-    void initializeCall();
+    void initializeCall().catch(() => {
+      if (!cancelled && mountedRef.current) {
+        setPermissionNotice((prev) => prev || t.callModal.cameraUnavailable);
+        setRtcState("failed");
+      }
+    });
 
     const handleDeviceChange = () => {
       void refreshAudioOutputs();
