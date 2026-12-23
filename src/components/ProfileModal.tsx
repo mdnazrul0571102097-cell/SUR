@@ -94,6 +94,7 @@ import {
 } from "../utils/wallpaperPresets";
 import { calculateRealCacheBytes, clearSurCache } from "../utils/storageCache";
 import { isQuietHoursActive } from "../utils/quietHours";
+import { SUR_BUILD_DATE, SUR_BUILD_NUMBER } from "../utils/diagnostics";
 import {
   clearLocalAppLock,
   hashAppLockSecret,
@@ -2295,6 +2296,10 @@ export function ProfileModal({
                 </div>
               </div>
             </section>
+
+            <p className="pt-1 pb-2 text-center text-[11px] text-slate-400 tabular-nums select-none">
+              Build {SUR_BUILD_NUMBER} · {SUR_BUILD_DATE}
+            </p>
           </div>
 
           {/* Call Ringtone Picker Bottom Sheet / Modal (5 Built-in + Phone Audio) */}

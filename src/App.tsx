@@ -74,6 +74,13 @@ import {
   saveLocalAppLock,
   saveLocalHiddenLock,
 } from "./utils/appLock";
+import {
+  consumeLastCallEndReason,
+  dismissCrashReport,
+  getPendingCrashReport,
+  recordLastCallEndReason,
+  type CrashReport,
+} from "./utils/diagnostics";
 import type {
   AuthSession,
   ContactItem,
@@ -298,6 +305,9 @@ export default function App() {
   const [nativeAlertCallId, setNativeAlertCallId] = useState<string | null>(null);
   const [showDeleteToast, setShowDeleteToast] = useState(false);
   const [callBlockedToast, setCallBlockedToast] = useState("");
+  const [callEndReasonToast, setCallEndReasonToast] = useState("");
+  const [crashReport, setCrashReport] = useState<CrashReport | null>(null);
+  const [crashDetailsOpen, setCrashDetailsOpen] = useState(false);
   const [blockedUserIds, setBlockedUserIds] = useState<string[]>(() => {
     const uid = initialCachedSession?.user.id;
     return uid ? Object.keys(dbService.getCachedBlockedMap(uid)) : [];
@@ -1967,9 +1977,16 @@ export default function App() {
 
       const shouldAutoAccept = payload.action === "accept";
       if (callStateRef.current?.callId === payload.callId) {
+        const nextType =
+          payload.callType === "video" ? ("video" as const) : callStateRef.current.callType;
+        const needsTypeUpdate = nextType !== callStateRef.current.callType;
         if (shouldAutoAccept) {
-          if (!callStateRef.current.autoAccept) {
-            const updated = { ...callStateRef.current, autoAccept: true };
+          if (!callStateRef.current.autoAccept || needsTypeUpdate) {
+            const updated = {
+              ...callStateRef.current,
+              callType: nextType,
+              autoAccept: true,
+            };
             callStateRef.current = updated;
             setCallState(updated);
           } else {
@@ -1977,6 +1994,10 @@ export default function App() {
               new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } })
             );
           }
+        } else if (needsTypeUpdate) {
+          const updated = { ...callStateRef.current, callType: nextType };
+          callStateRef.current = updated;
+          setCallState(updated);
         }
         return;
       }
@@ -2032,6 +2053,23 @@ export default function App() {
       window.removeEventListener("surIncomingCallAction", handleCallActionEvent);
     };
   }, [sessionUserId, firebaseReady]);
+
+  // Surface any crash report captured by JS ErrorBoundary or Android ActivityManager exit reasons
+  useEffect(() => {
+    let active = true;
+    void getPendingCrashReport().then((report) => {
+      if (active && report) {
+        setCrashReport(report);
+      }
+    });
+    const prevEndReason = consumeLastCallEndReason();
+    if (prevEndReason) {
+      setCallEndReasonToast(prevEndReason);
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Real-time Active Devices & Remote Logout enforcement (immediately drops revoked devices to Login screen)
   useEffect(() => {
@@ -2641,6 +2679,69 @@ export default function App() {
     </div>
   ) : null;
 
+  const crashReportNode = crashReport ? (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-[200] bg-slate-900/55 backdrop-blur-[2px] flex items-center justify-center p-4"
+    >
+      <div className="w-full max-w-sm bg-white rounded-2xl border border-slate-200 shadow-2xl p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Last Crash Report
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+              {crashReport.source} · Build {crashReport.build}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setCrashReport(null);
+              setCrashDetailsOpen(false);
+              void dismissCrashReport();
+            }}
+            aria-label="Dismiss"
+            className="w-7 h-7 rounded-full hover:bg-slate-100 text-slate-400 flex items-center justify-center shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="text-xs text-red-700 bg-red-50 border border-red-200/80 rounded-xl p-2.5 break-words font-medium">
+          {crashReport.summary}
+        </div>
+        {crashReport.details && (
+          <div>
+            <button
+              type="button"
+              onClick={() => setCrashDetailsOpen((v) => !v)}
+              className="text-xs font-semibold text-[#167BE0]"
+            >
+              {crashDetailsOpen ? "Hide details" : "Show details"}
+            </button>
+            {crashDetailsOpen && (
+              <pre className="mt-1.5 max-h-40 overflow-auto text-[10px] leading-relaxed bg-slate-900 text-slate-100 rounded-xl p-2.5 whitespace-pre-wrap break-words">
+                {crashReport.details}
+              </pre>
+            )}
+          </div>
+        )}
+        <button
+          type="button"
+          onClick={() => {
+            setCrashReport(null);
+            setCrashDetailsOpen(false);
+            void dismissCrashReport();
+          }}
+          className="w-full h-9 rounded-xl bg-[#167BE0] text-white text-xs font-semibold"
+        >
+          OK
+        </button>
+      </div>
+    </div>
+  ) : null;
+
   if (!session) {
     return (
       <>
@@ -2653,6 +2754,7 @@ export default function App() {
           onChangeLanguage={setLanguage}
           onAuthenticated={handleAuthenticated}
         />
+        {crashReportNode}
         {exitToastNode}
       </>
     );
@@ -3088,13 +3190,18 @@ export default function App() {
                 handleOpenChat(callState.peer.id);
               }
             }}
-            onClose={async (endedAsMissed, endedAsDeclined, endedAsBusy) => {
+            onClose={async (endedAsMissed, endedAsDeclined, endedAsBusy, endReason) => {
               const currentCall = callState;
               dismissIncomingCallOverlayNotification(currentCall?.callId);
               setNativeAlertCallId(null);
               activeCallIdRef.current = null;
               callStateRef.current = null;
               setCallState(null);
+              if (endReason && endReason.trim()) {
+                const reasonText = endReason.trim();
+                recordLastCallEndReason(reasonText);
+                setCallEndReasonToast(reasonText);
+              }
               if (currentCall && !currentCall.peer.id.startsWith("grp_")) {
                 if (endedAsBusy) {
                   try {
@@ -3466,6 +3573,25 @@ export default function App() {
         </div>
       )}
 
+      {callEndReasonToast && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[140] max-w-[92vw] px-3.5 py-2.5 rounded-2xl bg-slate-900/95 text-white text-xs font-medium shadow-xl flex items-center gap-2.5"
+        >
+          <span className="break-words">{callEndReasonToast}</span>
+          <button
+            type="button"
+            onClick={() => setCallEndReasonToast("")}
+            aria-label="Close"
+            className="w-5 h-5 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center shrink-0"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
+      {crashReportNode}
       {exitToastNode}
     </div>
   );

@@ -63,6 +63,9 @@ final class SurCallNotificationHelper {
     private static final Object AVATAR_LOCK = new Object();
     private static Ringtone activeRingtone = null;
     private static Vibrator activeVibrator = null;
+    private static String activeRingingCallId = "";
+    private static boolean activeRingingPlaySound = false;
+    private static boolean activeRingingVibrate = false;
 
     private static volatile String resumedActivityCallId = "";
     private static volatile String cachedAvatarCallId = "";
@@ -204,13 +207,36 @@ final class SurCallNotificationHelper {
     }
 
     static void startNativeRingtoneAndVibration(Context ctx, boolean playSound, boolean vibrate) {
+        startNativeRingtoneAndVibration(ctx, playSound, vibrate, "");
+    }
+
+    static void startNativeRingtoneAndVibration(Context ctx, boolean playSound, boolean vibrate, String callId) {
         if (ctx == null) return;
+        String cleanId = callId != null ? callId.trim() : "";
         synchronized (AUDIO_LOCK) {
+            // Idempotent guard: if already smoothly ringing for the exact same call, do NOT restart!
+            boolean alreadyPlayingSound = activeRingtone != null;
+            try {
+                alreadyPlayingSound = activeRingtone != null && activeRingtone.isPlaying();
+            } catch (Throwable ignored) {
+                alreadyPlayingSound = false;
+            }
+            if (!cleanId.isEmpty()
+                && cleanId.equals(activeRingingCallId)
+                && activeRingingPlaySound == playSound
+                && activeRingingVibrate == vibrate
+                && (!playSound || alreadyPlayingSound)) {
+                return;
+            }
+
             stopNativeRingtoneAndVibrationInternal();
+            activeRingingCallId = cleanId;
+            activeRingingPlaySound = playSound;
+            activeRingingVibrate = vibrate;
             if (playSound) {
                 try {
                     AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
-                    if (am != null) {
+                    if (am != null && !SurBackPlugin.isCallActive()) {
                         am.setMode(AudioManager.MODE_NORMAL);
                     }
                     Uri ringUri = getCallRingtoneUri(ctx);
@@ -264,6 +290,9 @@ final class SurCallNotificationHelper {
     }
 
     private static void stopNativeRingtoneAndVibrationInternal() {
+        activeRingingCallId = "";
+        activeRingingPlaySound = false;
+        activeRingingVibrate = false;
         if (activeRingtone != null) {
             try {
                 if (activeRingtone.isPlaying()) {
@@ -527,7 +556,7 @@ final class SurCallNotificationHelper {
 
         SurCallPrefs.setActiveIncomingCallId(appCtx, callId);
         wakeScreenBrieflyForCall(appCtx);
-        startNativeRingtoneAndVibration(appCtx, playSound, vibrate);
+        startNativeRingtoneAndVibration(appCtx, playSound, vibrate, callId);
 
         Bitmap existingAvatar = getCachedCallerAvatar(callId, callerId);
 

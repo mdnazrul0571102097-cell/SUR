@@ -11,6 +11,10 @@ public class SurApplication extends Application {
     public void onCreate() {
         super.onCreate();
         try {
+            SurCrashStore.installCrashHandler(this);
+        } catch (Throwable ignored) {
+        }
+        try {
             SurFirebaseBootstrap.ensureInitialized(this);
         } catch (Throwable ignored) {
             // Never crash process startup; SurBackPlugin will retry and report init error.

@@ -287,7 +287,7 @@ export function installAudioAutoplayUnlock(): void {
 }
 
 function getNativeRingtonePlugin(): {
-  startIncomingRingtone?: (opts?: { sound?: boolean; vibrate?: boolean }) => Promise<void> | void;
+  startIncomingRingtone?: (opts?: { sound?: boolean; vibrate?: boolean; callId?: string }) => Promise<void> | void;
   stopIncomingRingtone?: () => Promise<void> | void;
   startOutgoingRingback?: () => Promise<void> | void;
   stopOutgoingRingback?: () => Promise<void> | void;
@@ -298,7 +298,7 @@ function getNativeRingtonePlugin(): {
         Capacitor?: {
           Plugins?: {
             SurBack?: {
-              startIncomingRingtone?: (opts?: { sound?: boolean; vibrate?: boolean }) => Promise<void> | void;
+              startIncomingRingtone?: (opts?: { sound?: boolean; vibrate?: boolean; callId?: string }) => Promise<void> | void;
               stopIncomingRingtone?: () => Promise<void> | void;
               startOutgoingRingback?: () => Promise<void> | void;
               stopOutgoingRingback?: () => Promise<void> | void;
@@ -675,19 +675,28 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
     playCycle();
   };
 
-  // Always use the pure Web Audio dial tone so Android never allocates a competing
-  // native ToneGenerator on STREAM_VOICE_CALL alongside WebView's active VoIP mic/audio stream.
-  startWebFallback();
+  const nativePlugin = getNativeRingtonePlugin();
+  let usedNativeRingback = false;
+  if (nativePlugin?.startOutgoingRingback) {
+    usedNativeRingback = true;
+    void Promise.resolve(nativePlugin.startOutgoingRingback()).catch(() => {
+      usedNativeRingback = false;
+      startWebFallback();
+    });
+  } else {
+    startWebFallback();
+  }
 
   return registerSoundStopper(() => {
     active = false;
     if (pauseTimer) clearTimeout(pauseTimer);
     stopCurrent();
-    try {
-      const nativePlugin = getNativeRingtonePlugin();
-      Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
-    } catch {
-      // Ignore cleanup errors
+    if (usedNativeRingback) {
+      try {
+        Promise.resolve(nativePlugin?.stopOutgoingRingback?.()).catch(() => {});
+      } catch {
+        // Ignore cleanup errors
+      }
     }
   });
 }
@@ -747,7 +756,8 @@ function playLoopingAudioUrl(
 export function startCallRingback(
   ringtoneId: CallRingtoneId,
   callSoundEnabled: boolean,
-  vibrationEnabled: boolean
+  vibrationEnabled: boolean,
+  callId?: string
 ): () => void {
   let stopCurrent = () => {};
   let vibrationTimer: ReturnType<typeof setInterval> | null = null;
@@ -826,16 +836,17 @@ export function startCallRingback(
     );
   };
 
-  // On Android native when WebView audio context is suspended, delegate BOTH sound & vibration
-  // to the single native Ringtone/Vibrator engine so nothing ever double-plays.
-  const ctx = getSharedAudioContext();
+  // On Android native, ALWAYS delegate BOTH sound & vibration to the single idempotent
+  // native Ringtone/Vibrator engine (keyed by callId) so Push + Firestore never double-play
+  // or stutter the ringtone. Use WebView audio only in browsers or if native fails.
   const nativePlugin = getNativeRingtonePlugin();
-  if (nativePlugin?.startIncomingRingtone && (!ctx || ctx.state === "suspended")) {
+  if (nativePlugin?.startIncomingRingtone) {
     usedNativeBackup = true;
     void Promise.resolve(
       nativePlugin.startIncomingRingtone({
         sound: callSoundEnabled,
         vibrate: vibrationEnabled,
+        callId: callId || "",
       })
     ).catch(() => {
       if (!active) return;

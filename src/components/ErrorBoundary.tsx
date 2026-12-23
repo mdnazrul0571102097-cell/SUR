@@ -1,6 +1,7 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { isRtlLanguage, TRANSLATIONS } from "../i18n/translations";
 import { APP_LANGUAGE_STORAGE_KEY } from "../utils/storageCache";
+import { saveJsCrashReport } from "../utils/diagnostics";
 import type { LanguageCode } from "../types/chat";
 
 interface Props {
@@ -39,6 +40,11 @@ export class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     console.error("SUR ErrorBoundary:", error, info.componentStack);
+    saveJsCrashReport(
+      "react_error_boundary",
+      error?.message || "UI render crash",
+      [error?.stack, info?.componentStack].filter(Boolean).join("\n")
+    );
   }
 
   render() {

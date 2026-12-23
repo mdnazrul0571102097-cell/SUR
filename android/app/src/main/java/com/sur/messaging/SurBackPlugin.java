@@ -14,7 +14,9 @@ import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
+import android.media.AudioFormat;
 import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.media.MediaScannerConnection;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
@@ -63,8 +65,10 @@ public class SurBackPlugin extends Plugin {
     private static final String MSG_CHANNEL_HIGH_LEGACY = "sur_messages_high_v1";
     private static final String MSG_CHANNEL_HIGH_LEGACY_V2 = "sur_messages_high_v2";
     private static final String MSG_CHANNEL_QUIET_LEGACY = "sur_messages_quiet_v1";
-    private static final String MSG_CHANNEL_SILENT = "sur_messages_silent_v2";
-    private static final String MSG_CHANNEL_VIBRATE_ONLY = "sur_messages_vibrate_v2";
+    private static final String MSG_CHANNEL_SILENT_LEGACY_V2 = "sur_messages_silent_v2";
+    private static final String MSG_CHANNEL_VIBRATE_LEGACY_V2 = "sur_messages_vibrate_v2";
+    private static final String MSG_CHANNEL_SILENT = "sur_messages_silent_v3";
+    private static final String MSG_CHANNEL_VIBRATE_ONLY = "sur_messages_vibrate_v3";
     private static final long[] MSG_VIBRATION_PATTERN = new long[] { 0L, 160L, 80L, 160L };
     private static final String[] BUILTIN_MSG_TONES = new String[] {
         "sur_note",
@@ -98,9 +102,8 @@ public class SurBackPlugin extends Plugin {
     }
     private final Object ringbackLock = new Object();
     private volatile boolean outgoingRingbackActive = false;
-    private java.util.concurrent.ScheduledExecutorService ringbackExecutor = null;
-    private java.util.concurrent.ScheduledFuture<?> ringbackFuture = null;
-    private android.media.ToneGenerator ringbackToneGenerator = null;
+    private Thread ringbackThread = null;
+    private volatile AudioTrack ringbackAudioTrack = null;
     private AudioFocusRequest callAudioFocusRequest = null;
     private final AudioManager.OnAudioFocusChangeListener legacyFocusListener = focusChange -> {};
 
@@ -259,7 +262,7 @@ public class SurBackPlugin extends Plugin {
             return vibrate ? MSG_CHANNEL_VIBRATE_ONLY : MSG_CHANNEL_SILENT;
         }
         String safeTone = normalizeMessageTone(toneId);
-        return "sur_msg_" + safeTone + (vibrate ? "_v1" : "_nv1");
+        return "sur_msg_" + safeTone + (vibrate ? "_v3" : "_nv3");
     }
 
     static String ensureMessageChannel(Context ctx, String toneId, boolean sound, boolean vibrate) {
@@ -339,15 +342,25 @@ public class SurBackPlugin extends Plugin {
                 (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm == null) return;
 
-            // Remove old static channels so user-selected tones map cleanly to dedicated channels
+            // Remove old cached channels so both phones recreate fresh identical HIGH-importance channels
             for (String legacy : new String[] {
                 MSG_CHANNEL_HIGH_LEGACY,
                 MSG_CHANNEL_HIGH_LEGACY_V2,
-                MSG_CHANNEL_QUIET_LEGACY
+                MSG_CHANNEL_QUIET_LEGACY,
+                MSG_CHANNEL_SILENT_LEGACY_V2,
+                MSG_CHANNEL_VIBRATE_LEGACY_V2
             }) {
                 try {
                     nm.deleteNotificationChannel(legacy);
                 } catch (Throwable ignored) {
+                }
+            }
+            for (String tone : BUILTIN_MSG_TONES) {
+                for (String suffix : new String[] { "_v1", "_nv1", "_v2", "_nv2" }) {
+                    try {
+                        nm.deleteNotificationChannel("sur_msg_" + tone + suffix);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
 
@@ -494,13 +507,9 @@ public class SurBackPlugin extends Plugin {
                             }
                         }
                     }
-                    // Rare OEM fallback only when no TYPE_BUILTIN_SPEAKER device is exposed
-                    try {
-                        if (!am.isSpeakerphoneOn()) {
-                            am.setSpeakerphoneOn(true);
-                        }
-                    } catch (Throwable ignored) {
-                    }
+                    // On API 31+, never mix deprecated setSpeakerphoneOn() with setCommunicationDevice()
+                    // because hybrid routing destabilizes OEM VoIP audio HALs.
+                    android.util.Log.w("SUR_AUDIO", "No TYPE_BUILTIN_SPEAKER device exposed on API 31+");
                 } else if ("bluetooth".equals(mode)) {
                     if (!hasBluetoothConnectPermission(ctx)) return;
                     if (currentType == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
@@ -620,7 +629,8 @@ public class SurBackPlugin extends Plugin {
             if (ctx != null) {
                 boolean playSound = Boolean.TRUE.equals(call.getBoolean("sound", true));
                 boolean vibrate = Boolean.TRUE.equals(call.getBoolean("vibrate", false));
-                SurCallNotificationHelper.startNativeRingtoneAndVibration(ctx, playSound, vibrate);
+                String callId = call.getString("callId", "");
+                SurCallNotificationHelper.startNativeRingtoneAndVibration(ctx, playSound, vibrate, callId);
             }
         } catch (Throwable ignored) {
         }
@@ -634,41 +644,153 @@ public class SurBackPlugin extends Plugin {
     }
 
     private void stopOutgoingRingbackInternal() {
+        Thread threadToStop;
+        AudioTrack trackToStop;
         synchronized (ringbackLock) {
             outgoingRingbackActive = false;
-            if (ringbackFuture != null) {
-                try {
-                    ringbackFuture.cancel(false);
-                } catch (Throwable ignored) {
-                }
-                ringbackFuture = null;
+            threadToStop = ringbackThread;
+            ringbackThread = null;
+            trackToStop = ringbackAudioTrack;
+            ringbackAudioTrack = null;
+        }
+        if (threadToStop != null) {
+            try {
+                threadToStop.interrupt();
+            } catch (Throwable ignored) {
             }
-            if (ringbackExecutor != null) {
-                try {
-                    ringbackExecutor.shutdownNow();
-                } catch (Throwable ignored) {
-                }
-                ringbackExecutor = null;
+        }
+        if (trackToStop != null) {
+            try {
+                trackToStop.pause();
+            } catch (Throwable ignored) {
             }
-            if (ringbackToneGenerator != null) {
-                try {
-                    ringbackToneGenerator.stopTone();
-                } catch (Throwable ignored) {
-                }
-                try {
-                    ringbackToneGenerator.release();
-                } catch (Throwable ignored) {
-                }
-                ringbackToneGenerator = null;
+            try {
+                trackToStop.flush();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (threadToStop != null && threadToStop != Thread.currentThread()) {
+            try {
+                threadToStop.join(120L);
+            } catch (Throwable ignored) {
             }
         }
     }
 
+    private static short[] buildRingbackPcmCycle(int sampleRate) {
+        int toneSamples = (int) (sampleRate * 1.4);
+        int silenceSamples = (int) (sampleRate * 2.4);
+        int totalSamples = toneSamples + silenceSamples;
+        int fadeSamples = Math.max(1, (int) (sampleRate * 0.025));
+        short[] pcm = new short[totalSamples];
+        double twoPiF1 = 2.0 * Math.PI * 440.0 / sampleRate;
+        double twoPiF2 = 2.0 * Math.PI * 480.0 / sampleRate;
+        for (int i = 0; i < toneSamples; i++) {
+            double env = 1.0;
+            if (i < fadeSamples) {
+                env = 0.5 * (1.0 - Math.cos(Math.PI * i / fadeSamples));
+            } else if (i >= toneSamples - fadeSamples) {
+                int rem = toneSamples - 1 - i;
+                env = 0.5 * (1.0 - Math.cos(Math.PI * rem / fadeSamples));
+            }
+            double sample = (Math.sin(twoPiF1 * i) * 0.5 + Math.sin(twoPiF2 * i) * 0.5) * 0.24 * env;
+            pcm[i] = (short) (sample * Short.MAX_VALUE);
+        }
+        return pcm;
+    }
+
     @PluginMethod
     public void startOutgoingRingback(PluginCall call) {
-        // Handled safely via Web Audio API dial tone on JS side so we never allocate a native
-        // ToneGenerator on STREAM_VOICE_CALL alongside WebView's active VoIP audio stream.
         stopOutgoingRingbackInternal();
+        final Context ctx = getContext();
+        synchronized (ringbackLock) {
+            outgoingRingbackActive = true;
+            Thread worker = new Thread(() -> {
+                AudioTrack track = null;
+                try {
+                    final int sampleRate = 16000;
+                    final int minBuf = AudioTrack.getMinBufferSize(
+                        sampleRate,
+                        AudioFormat.CHANNEL_OUT_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT
+                    );
+                    if (minBuf <= 0) return;
+                    final int bufSize = Math.max(minBuf * 2, sampleRate);
+                    AudioAttributes attrs = new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build();
+                    AudioFormat format = new AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build();
+                    track = new AudioTrack.Builder()
+                        .setAudioAttributes(attrs)
+                        .setAudioFormat(format)
+                        .setBufferSizeInBytes(bufSize)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .build();
+                    if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                        track.release();
+                        return;
+                    }
+                    synchronized (ringbackLock) {
+                        if (!outgoingRingbackActive) {
+                            track.release();
+                            return;
+                        }
+                        ringbackAudioTrack = track;
+                    }
+                    // Route signalling tone quietly through the same stream as WebView call audio
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                        track.setVolume(0.85f);
+                    }
+                    track.play();
+                    short[] cycle = buildRingbackPcmCycle(sampleRate);
+                    final int chunkSize = 1600;
+                    while (outgoingRingbackActive && !Thread.currentThread().isInterrupted()) {
+                        int offset = 0;
+                        while (offset < cycle.length && outgoingRingbackActive && !Thread.currentThread().isInterrupted()) {
+                            int len = Math.min(chunkSize, cycle.length - offset);
+                            int written = track.write(cycle, offset, len);
+                            if (written < 0) {
+                                return;
+                            }
+                            offset += len;
+                        }
+                    }
+                } catch (Throwable t) {
+                    android.util.Log.w("SUR_AUDIO", "Outgoing PCM ringback failed safely", t);
+                } finally {
+                    if (track != null) {
+                        synchronized (ringbackLock) {
+                            if (ringbackAudioTrack == track) {
+                                ringbackAudioTrack = null;
+                            }
+                        }
+                        try {
+                            track.pause();
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            track.flush();
+                        } catch (Throwable ignored) {
+                        }
+                        try {
+                            track.release();
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }, "SurOutgoingRingback");
+            worker.setDaemon(true);
+            ringbackThread = worker;
+            worker.start();
+        }
+        if (ctx != null) {
+            android.util.Log.d("SUR_AUDIO", "Started native PCM outgoing ringback");
+        }
         call.resolve();
     }
 
@@ -751,10 +873,18 @@ public class SurBackPlugin extends Plugin {
                 try {
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     if (active) {
-                        activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        if (activity instanceof MainActivity) {
+                            ((MainActivity) activity).applyCallLockScreenMode(true);
+                        } else {
+                            activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        }
                         activity.setVolumeControlStream(AudioManager.STREAM_VOICE_CALL);
                     } else {
-                        activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        if (activity instanceof MainActivity) {
+                            ((MainActivity) activity).applyCallLockScreenMode(false);
+                        } else {
+                            activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        }
                         activity.setVolumeControlStream(AudioManager.USE_DEFAULT_STREAM_TYPE);
                     }
                 } catch (Throwable ignored) {
@@ -786,7 +916,10 @@ public class SurBackPlugin extends Plugin {
                         AudioManager am = (AudioManager) appCtx.getSystemService(Context.AUDIO_SERVICE);
                         if (am == null) return;
                         if (active) {
-                            am.setMicrophoneMute(false);
+                            try {
+                                am.setMicrophoneMute(false);
+                            } catch (Throwable ignored) {
+                            }
                             requestCallAudioFocus(am);
                             if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) {
                                 am.setMode(AudioManager.MODE_IN_COMMUNICATION);
@@ -1215,6 +1348,47 @@ public class SurBackPlugin extends Plugin {
         if (ctx != null) {
             String blockedIdsCsv = call.getString("blockedIdsCsv", "");
             SurCallPrefs.saveBlockedIds(ctx, blockedIdsCsv);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getLastCrashReport(PluginCall call) {
+        JSObject res = new JSObject();
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                SurCrashStore.captureHistoricalExitIfNew(ctx);
+                String[] report = SurCrashStore.readReport(ctx);
+                if (report != null && report.length >= 4 && report[1] != null && !report[1].isEmpty()) {
+                    res.put("hasCrash", true);
+                    res.put("source", report[0] != null ? report[0] : "native");
+                    res.put("summary", report[1]);
+                    res.put("details", report[2] != null ? report[2] : "");
+                    long ts = 0L;
+                    try {
+                        ts = Long.parseLong(report[3]);
+                    } catch (Throwable ignored) {
+                    }
+                    res.put("timestamp", ts);
+                    call.resolve(res);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        res.put("hasCrash", false);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void clearLastCrashReport(PluginCall call) {
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                SurCrashStore.clearReport(ctx);
+            }
+        } catch (Throwable ignored) {
         }
         call.resolve();
     }

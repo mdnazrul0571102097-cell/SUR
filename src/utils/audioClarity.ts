@@ -127,8 +127,8 @@ export function enforceCallAudioTrackProcessing(stream: MediaStream | null): voi
         typeof track.getSettings === "function" ? track.getSettings() : undefined;
       if (
         typeof track.applyConstraints === "function" &&
-        (!settings ||
-          settings.echoCancellation === false ||
+        settings &&
+        (settings.echoCancellation === false ||
           settings.noiseSuppression === false)
       ) {
         void track
@@ -183,8 +183,8 @@ export function buildAdaptiveVideoConstraints(
   }
   return {
     facingMode: { ideal: facing },
-    width: { ideal: 960, max: 1280 },
-    height: { ideal: 720, max: 720 },
+    width: { ideal: 640, max: 1280 },
+    height: { ideal: 480, max: 720 },
     frameRate: { ideal: 24, max: 30 },
   };
 }

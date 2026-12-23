@@ -1,0 +1,186 @@
+export const SUR_BUILD_NUMBER = "2026.12.23-r2";
+export const SUR_BUILD_DATE = "2026-12-23";
+
+const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
+const LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
+
+export interface CrashReport {
+  source: string;
+  summary: string;
+  details: string;
+  timestamp: number;
+  build: string;
+}
+
+interface NativeCrashPlugin {
+  getLastCrashReport?: () => Promise<{
+    hasCrash?: boolean;
+    source?: string;
+    summary?: string;
+    details?: string;
+    timestamp?: number;
+  }>;
+  clearLastCrashReport?: () => Promise<void>;
+}
+
+function getNativeCrashPlugin(): NativeCrashPlugin | null {
+  try {
+    const cap = (
+      window as unknown as {
+        Capacitor?: {
+          Plugins?: {
+            SurBack?: NativeCrashPlugin;
+          };
+        };
+      }
+    ).Capacitor;
+    return cap?.Plugins?.SurBack ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function clip(text: unknown, maxLen: number): string {
+  const str = String(text ?? "").trim();
+  if (str.length <= maxLen) return str;
+  return `${str.slice(0, maxLen)}…`;
+}
+
+export function saveJsCrashReport(
+  source: string,
+  summary: string,
+  details?: string
+): void {
+  try {
+    const report: CrashReport = {
+      source: clip(source || "js_error", 64),
+      summary: clip(summary || "Unexpected error", 240),
+      details: clip(details || "", 2000),
+      timestamp: Date.now(),
+      build: SUR_BUILD_NUMBER,
+    };
+    localStorage.setItem(JS_CRASH_STORAGE_KEY, JSON.stringify(report));
+  } catch {
+    // Ignore storage quota or restricted WebView errors
+  }
+}
+
+let handlersInstalled = false;
+
+export function installGlobalCrashHandlers(): void {
+  if (handlersInstalled || typeof window === "undefined") return;
+  handlersInstalled = true;
+
+  window.addEventListener("error", (event) => {
+    try {
+      const msg = event.message || (event.error instanceof Error ? event.error.message : "Script error");
+      const loc = event.filename
+        ? `${event.filename}:${event.lineno || 0}:${event.colno || 0}`
+        : "";
+      const stack = event.error instanceof Error && event.error.stack ? event.error.stack : "";
+      saveJsCrashReport("window_error", msg, [loc, stack].filter(Boolean).join("\n"));
+    } catch {
+      // Never throw inside error handler
+    }
+  });
+
+  window.addEventListener("unhandledrejection", (event) => {
+    try {
+      const reason = event.reason;
+      const msg =
+        reason instanceof Error
+          ? reason.message || reason.name
+          : typeof reason === "string"
+            ? reason
+            : "Unhandled promise rejection";
+      const stack = reason instanceof Error && reason.stack ? reason.stack : "";
+      // Ignore noisy aborted media/fetch play cancellations that are not app crashes
+      if (/AbortError|The play\(\) request was interrupted/i.test(msg)) {
+        return;
+      }
+      saveJsCrashReport("unhandled_rejection", msg, stack);
+    } catch {
+      // Never throw inside rejection handler
+    }
+  });
+}
+
+function readJsCrashReport(): CrashReport | null {
+  try {
+    const raw = localStorage.getItem(JS_CRASH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CrashReport>;
+    if (!parsed?.summary) return null;
+    return {
+      source: clip(parsed.source || "js_error", 64),
+      summary: clip(parsed.summary, 240),
+      details: clip(parsed.details || "", 2000),
+      timestamp: typeof parsed.timestamp === "number" ? parsed.timestamp : 0,
+      build: clip(parsed.build || SUR_BUILD_NUMBER, 48),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function getPendingCrashReport(): Promise<CrashReport | null> {
+  let nativeReport: CrashReport | null = null;
+  try {
+    const plugin = getNativeCrashPlugin();
+    if (plugin?.getLastCrashReport) {
+      const res = await plugin.getLastCrashReport();
+      if (res?.hasCrash && res.summary) {
+        nativeReport = {
+          source: clip(res.source || "native", 64),
+          summary: clip(res.summary, 240),
+          details: clip(res.details || "", 2000),
+          timestamp: typeof res.timestamp === "number" ? res.timestamp : Date.now(),
+          build: SUR_BUILD_NUMBER,
+        };
+      }
+    }
+  } catch {
+    // Ignore native bridge error
+  }
+  const jsReport = readJsCrashReport();
+  if (nativeReport && jsReport) {
+    return nativeReport.timestamp >= jsReport.timestamp ? nativeReport : jsReport;
+  }
+  return nativeReport || jsReport || null;
+}
+
+export async function dismissCrashReport(): Promise<void> {
+  try {
+    localStorage.removeItem(JS_CRASH_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+  try {
+    const plugin = getNativeCrashPlugin();
+    if (plugin?.clearLastCrashReport) {
+      await plugin.clearLastCrashReport();
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+export function recordLastCallEndReason(reason: string): void {
+  try {
+    const clean = clip(reason, 220);
+    if (!clean) return;
+    localStorage.setItem(LAST_CALL_END_KEY, clean);
+  } catch {
+    // Ignore
+  }
+}
+
+export function consumeLastCallEndReason(): string {
+  try {
+    const val = localStorage.getItem(LAST_CALL_END_KEY) || "";
+    localStorage.removeItem(LAST_CALL_END_KEY);
+    return val;
+  } catch {
+    return "";
+  }
+}

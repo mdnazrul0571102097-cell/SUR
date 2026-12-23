@@ -1,11 +1,14 @@
 package com.sur.messaging;
 
+import android.app.KeyguardManager;
 import android.app.PictureInPictureParams;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Rational;
+import android.view.WindowManager;
 import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 import org.json.JSONObject;
@@ -19,6 +22,16 @@ public class MainActivity extends BridgeActivity {
             SurFirebaseBootstrap.ensureInitialized(this);
         } catch (Throwable ignored) {
             // Safe guard; plugin retries and reports exact error
+        }
+        try {
+            Intent startIntent = getIntent();
+            String startAction = startIntent != null
+                ? startIntent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_ACTION)
+                : null;
+            if ("accept".equals(startAction) || SurBackPlugin.isCallActive()) {
+                applyCallLockScreenMode(true);
+            }
+        } catch (Throwable ignored) {
         }
         registerPlugin(SurBackPlugin.class);
         registerPlugin(SurSpeechPlugin.class);
@@ -107,14 +120,11 @@ public class MainActivity extends BridgeActivity {
             intent.removeExtra(SurCallNotificationHelper.EXTRA_CALLER_PHONE);
             intent.removeExtra(SurCallNotificationHelper.EXTRA_CALL_TYPE);
 
+            final String cleanCallType = "video".equalsIgnoreCase(callType) ? "video" : "audio";
             SurCallNotificationHelper.dismissIncomingCall(this, cleanCallId, true);
 
-            if ("accept".equals(cleanAction) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                try {
-                    setShowWhenLocked(true);
-                    setTurnScreenOn(true);
-                } catch (Throwable ignored) {
-                }
+            if ("accept".equals(cleanAction)) {
+                applyCallLockScreenMode(true);
             }
 
             try {
@@ -124,7 +134,7 @@ public class MainActivity extends BridgeActivity {
                 pending.put("callerId", callerId != null ? callerId : "");
                 pending.put("callerName", callerName != null ? callerName : "SUR User");
                 pending.put("callerPhone", callerPhone != null ? callerPhone : "");
-                pending.put("callType", "video".equals(callType) ? "video" : "audio");
+                pending.put("callType", cleanCallType);
                 SurBackPlugin.storePendingCallAction(pending);
             } catch (Throwable ignored) {
             }
@@ -137,7 +147,7 @@ public class MainActivity extends BridgeActivity {
                         + ",callerId:" + JSONObject.quote(callerId != null ? callerId : "")
                         + ",callerName:" + JSONObject.quote(callerName != null ? callerName : "SUR User")
                         + ",callerPhone:" + JSONObject.quote(callerPhone != null ? callerPhone : "")
-                        + ",callType:" + JSONObject.quote("video".equals(callType) ? "video" : "audio")
+                        + ",callType:" + JSONObject.quote(cleanCallType)
                         + "}";
                 getBridge().getWebView().post(() ->
                     getBridge().getWebView().evaluateJavascript(
@@ -164,11 +174,42 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    void applyCallLockScreenMode(boolean enabled) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(enabled);
+                setTurnScreenOn(enabled);
+            }
+            if (enabled) {
+                getWindow().addFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                        | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                );
+            } else {
+                getWindow().clearFlags(
+                    WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                        | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                );
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
+        boolean keyguardLocked = false;
+        try {
+            KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
+            keyguardLocked = km != null && km.isKeyguardLocked();
+        } catch (Throwable ignored) {
+        }
         if (
-            !isFinishing()
+            !keyguardLocked
+            && !isFinishing()
             && !isDestroyed()
             && !SurBackPlugin.isPermissionRequestInFlight()
             && SurBackPlugin.isVideoCallActive()

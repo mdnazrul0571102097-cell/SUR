@@ -60,6 +60,26 @@ export function isBrowserOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
 }
 
+export async function waitForFirebaseAuthReady(timeoutMs = 4000): Promise<typeof firebaseAuth.currentUser> {
+  if (firebaseAuth.currentUser) return firebaseAuth.currentUser;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    await Promise.race([
+      typeof firebaseAuth.authStateReady === "function"
+        ? firebaseAuth.authStateReady()
+        : Promise.resolve(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+      }),
+    ]);
+  } catch {
+    // Ignore authStateReady errors
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return firebaseAuth.currentUser;
+}
+
 export function isTransientNetworkError(error: unknown): boolean {
   if (isBrowserOffline()) return true;
   const code =

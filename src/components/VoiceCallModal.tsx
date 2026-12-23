@@ -73,7 +73,8 @@ interface VoiceCallModalProps {
   onClose: (
     endedAsMissed?: boolean,
     endedAsDeclined?: boolean,
-    endedAsBusy?: boolean
+    endedAsBusy?: boolean,
+    endReason?: string
   ) => void;
   onDeclineWithMessage?: (text: string) => void | Promise<void>;
   onOpenPeerChat?: () => void;
@@ -316,14 +317,16 @@ export function VoiceCallModal({
   const lastAudioOutputTapAtRef = useRef<number>(0);
   const nativeCallActiveSentRef = useRef<boolean>(false);
   const terminalCleanupTriggeredRef = useRef(false);
+  const mediaAcquirePromiseRef = useRef<Promise<MediaStream | null> | null>(null);
+  const callEndReasonRef = useRef<string>("");
   const [remoteEndNotice, setRemoteEndNotice] = useState("");
+  const [callEndReason, setCallEndReason] = useState("");
 
   const isVideo = callType === "video";
   const isDemoOrGroupPeer = Boolean(
     peer &&
       (DEMO_AUTO_ANSWER_IDS.has(peer.id) ||
-        (typeof peer.id === "string" && peer.id.startsWith("grp_")) ||
-        !firebaseAuth.currentUser)
+        (typeof peer.id === "string" && peer.id.startsWith("grp_")))
   );
   const bluetoothDevices = useMemo(
     () => audioDevices.filter((d) => d.isBluetooth),
@@ -515,6 +518,17 @@ export function VoiceCallModal({
       if (!opts.wantVideo && !opts.wantAudio) {
         return null;
       }
+      if (mediaAcquirePromiseRef.current) {
+        const inFlight = await mediaAcquirePromiseRef.current;
+        if (inFlight) {
+          const hasNeededAudio = !opts.wantAudio || inFlight.getAudioTracks().length > 0;
+          const hasNeededVideo = !opts.wantVideo || inFlight.getVideoTracks().length > 0;
+          if (hasNeededAudio && hasNeededVideo) {
+            return inFlight;
+          }
+        }
+      }
+      const runAcquire = async (): Promise<MediaStream | null> => {
       if (
         typeof navigator === "undefined" ||
         !navigator.mediaDevices?.getUserMedia
@@ -579,8 +593,18 @@ export function VoiceCallModal({
           audio: audioConstraint,
         });
       } catch (firstErr) {
-        // Fallback 1: relax facingMode/resolution while keeping noise-suppressed audio
+        // Fallback 1: softer 640x480 facingMode, then generic video:true before ever falling back to audio-only
         if (effectiveWantVideo) {
+          try {
+            rawStream = await navigator.mediaDevices.getUserMedia({
+              video: {
+                facingMode: { ideal: opts.facing },
+                width: { ideal: 640 },
+                height: { ideal: 480 },
+              },
+              audio: fallbackAudioConstraint,
+            });
+          } catch {
           try {
             rawStream = await navigator.mediaDevices.getUserMedia({
               video: true,
@@ -631,6 +655,7 @@ export function VoiceCallModal({
               }
               return null;
             }
+          }
           }
         } else {
           // Audio-only call fallback: relax strict constraints before reporting permission error
@@ -697,6 +722,16 @@ export function VoiceCallModal({
         return stream;
       }
       return null;
+      };
+      const promise = runAcquire();
+      mediaAcquirePromiseRef.current = promise;
+      try {
+        return await promise;
+      } finally {
+        if (mediaAcquirePromiseRef.current === promise) {
+          mediaAcquirePromiseRef.current = null;
+        }
+      }
     },
     [
       attachLocalStreamToVideos,
@@ -756,16 +791,16 @@ export function VoiceCallModal({
     setHasRemoteVideo(false);
     setRtcState("idle");
     setPermissionNotice("");
+    setCallEndReason("");
+    callEndReasonRef.current = "";
     setVideoControlsVisible(true);
     setControlsActivityTick(0);
     setAudioOutput(initialAudioMode);
-    // For outgoing calls on Android, engage MODE_IN_COMMUNICATION BEFORE getUserMedia
-    // so Android hardware AEC & Noise Suppression bind cleanly to the call audio pipeline.
-    // For incoming calls, keep normal ring mode until the user taps Accept so ringtone plays loudly!
+    // Do NOT gate on synchronous firebaseAuth.currentUser here — on cold-start lock-screen
+    // Answer, Auth restores asynchronously (waitForFirebaseAuthReady handles it inside WebRTC).
     const isRealFirebasePeer =
       !DEMO_AUTO_ANSWER_IDS.has(peer.id) &&
-      !(typeof peer.id === "string" && peer.id.startsWith("grp_")) &&
-      Boolean(firebaseAuth.currentUser);
+      !(typeof peer.id === "string" && peer.id.startsWith("grp_"));
 
     const handleIncomingRemoteStream = (remoteStream: MediaStream) => {
       if (cancelled || !mountedRef.current) return;
@@ -824,8 +859,12 @@ export function VoiceCallModal({
           onConnectionStateChange: (state) => {
             if (mountedRef.current) setRtcState(state);
           },
-          onError: () => {
+          onError: (msg) => {
             if (mountedRef.current) {
+              const reason = msg || "Incoming call error";
+              callEndReasonRef.current = reason;
+              setCallEndReason(reason);
+              setPermissionNotice(reason);
               setRtcState("failed");
             }
           },
@@ -952,8 +991,12 @@ export function VoiceCallModal({
             onConnectionStateChange: (state) => {
               if (mountedRef.current) setRtcState(state);
             },
-            onError: () => {
+            onError: (msg) => {
               if (mountedRef.current) {
+                const reason = msg || "Outgoing call error";
+                callEndReasonRef.current = reason;
+                setCallEndReason(reason);
+                setPermissionNotice(reason);
                 setRtcState("failed");
               }
             },
@@ -968,18 +1011,24 @@ export function VoiceCallModal({
             calleeId: peer.id,
             localStream: offerStream,
           });
-        } catch {
+        } catch (err) {
           if (mountedRef.current) {
-            setPermissionNotice((prev) => prev || t.callModal.cameraUnavailable);
+            const reason = err instanceof Error ? err.message : "Could not place call";
+            callEndReasonRef.current = reason;
+            setCallEndReason(reason);
+            setPermissionNotice(reason);
             setRtcState("failed");
           }
         }
       }
     };
 
-    void initializeCall().catch(() => {
+    void initializeCall().catch((err) => {
       if (!cancelled && mountedRef.current) {
-        setPermissionNotice((prev) => prev || t.callModal.cameraUnavailable);
+        const reason = err instanceof Error ? err.message : "Call setup error";
+        callEndReasonRef.current = reason;
+        setCallEndReason(reason);
+        setPermissionNotice(reason);
         setRtcState("failed");
       }
     });
@@ -1019,10 +1068,15 @@ export function VoiceCallModal({
         rtcSessionRef.current = null;
       }
       stopAllMediaResources();
-      onCloseRef.current(phaseRef.current === "outgoing", false, false);
-    }, 2800);
+      onCloseRef.current(
+        phaseRef.current === "outgoing",
+        false,
+        false,
+        callEndReasonRef.current || callEndReason || "Call connection failed"
+      );
+    }, 3200);
     return () => window.clearTimeout(timer);
-  }, [peer, rtcState, remoteEndNotice, callId, stopAllMediaResources]);
+  }, [peer, rtcState, remoteEndNotice, callId, callEndReason, stopAllMediaResources]);
 
   // Re-attach live Local & Remote MediaStreams whenever layout swaps between full-screen, corner PiP, or minimized PiP
   useEffect(() => {
@@ -1124,9 +1178,10 @@ export function VoiceCallModal({
     }
     if (suppressIncomingRingback) return;
     if (!callSoundEnabled && !vibrationEnabled) return;
-    return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled);
+    return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled, callId);
   }, [
     peer,
+    callId,
     phase,
     rtcState,
     ringElapsed >= CALL_RING_TIMEOUT_SEC,
@@ -1323,12 +1378,49 @@ export function VoiceCallModal({
       };
 
       if (!mountedRef.current) return;
+      if (!rtcSessionRef.current && callId && peer && !isDemoOrGroupPeer) {
+        rtcSessionRef.current = new SurWebRtcCallSession({
+          callId,
+          role: "callee",
+          callType,
+          lowDataMode,
+          callbacks: {
+            onRemoteStream: (rs) => {
+              if (!mountedRef.current) return;
+              remoteStreamRef.current = rs;
+              const live = rs.getVideoTracks().some((tr) => tr.readyState === "live");
+              setHasRemoteVideo(live);
+              attachRemoteStreamToElements(rs);
+            },
+            onRemoteEnded: () => {
+              if (!mountedRef.current) return;
+              dismissIncomingCallOverlayNotification(callId);
+              void rtcSessionRef.current?.close();
+              rtcSessionRef.current = null;
+              stopAllMediaResources();
+              onCloseRef.current(false);
+            },
+            onConnectionStateChange: (state) => {
+              if (mountedRef.current) setRtcState(state);
+            },
+            onError: (msg) => {
+              if (mountedRef.current) {
+                const reason = msg || "Incoming call error";
+                callEndReasonRef.current = reason;
+                setCallEndReason(reason);
+                setPermissionNotice(reason);
+                setRtcState("failed");
+              }
+            },
+          },
+        });
+      }
       if (rtcSessionRef.current) {
         try {
           await rtcSessionRef.current.acceptIncomingCall(
             stream || new MediaStream()
           );
-        } catch {
+        } catch (firstErr) {
           // Retry once on transient cold-start Firestore/WebRTC race
           if (mountedRef.current && rtcSessionRef.current) {
             await new Promise((r) => window.setTimeout(r, 350));
@@ -1336,18 +1428,42 @@ export function VoiceCallModal({
               await rtcSessionRef.current.acceptIncomingCall(
                 stream || new MediaStream()
               );
-            } catch {
+            } catch (retryErr) {
               if (mountedRef.current) {
+                const err = retryErr || firstErr;
+                const reason =
+                  err instanceof Error ? err.message : "Could not accept incoming call";
+                callEndReasonRef.current = reason;
+                setCallEndReason(reason);
+                setPermissionNotice(reason);
                 setRtcState("failed");
               }
             }
           }
         }
+      } else if (!isDemoOrGroupPeer) {
+        const reason = "[no_session] Missing callId for incoming call.";
+        callEndReasonRef.current = reason;
+        setCallEndReason(reason);
+        setPermissionNotice(reason);
+        setRtcState("failed");
       }
     } finally {
       acceptingRef.current = false;
     }
-  }, [acquireMedia, broadcastSignal, callId, facingMode, isVideo]);
+  }, [
+    acquireMedia,
+    attachRemoteStreamToElements,
+    broadcastSignal,
+    callId,
+    callType,
+    facingMode,
+    isDemoOrGroupPeer,
+    isVideo,
+    lowDataMode,
+    peer,
+    stopAllMediaResources,
+  ]);
 
   // Auto-accept immediately when launched from native Android Full-Screen / Heads-Up Answer button
   useEffect(() => {

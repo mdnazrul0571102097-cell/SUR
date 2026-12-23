@@ -36,6 +36,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     private TextView initialTextView;
     private BroadcastReceiver dismissReceiver;
     private BroadcastReceiver avatarReceiver;
+    private boolean answerLaunched = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -86,6 +87,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         // If user leaves this screen without answering/declining while still ringing, keep the silent CallStyle banner available
         if (!isFinishing()
+            && !answerLaunched
             && !callId.isEmpty()
             && callId.equals(SurCallPrefs.getActiveIncomingCallId(this))
             && !SurCallPrefs.isCallHandled(this, callId)) {
@@ -361,6 +363,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     }
 
     private void onAnswerTapped() {
+        answerLaunched = true;
         SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
 
@@ -369,6 +372,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP
                 | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                | Intent.FLAG_ACTIVITY_NO_USER_ACTION
         );
         launch.putExtra(SurCallNotificationHelper.EXTRA_CALL_ACTION, "accept");
         launch.putExtra(SurCallNotificationHelper.EXTRA_CALL_ID, callId);
@@ -377,37 +381,15 @@ public class IncomingCallActivity extends AppCompatActivity {
         launch.putExtra(SurCallNotificationHelper.EXTRA_CALLER_PHONE, callerPhone);
         launch.putExtra(SurCallNotificationHelper.EXTRA_CALL_TYPE, callType);
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
-                KeyguardManager km = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
-                if (km != null && km.isKeyguardLocked()) {
-                    km.requestDismissKeyguard(this, new KeyguardManager.KeyguardDismissCallback() {
-                        @Override
-                        public void onDismissSucceeded() {
-                            startActivity(launch);
-                            finish();
-                        }
-
-                        @Override
-                        public void onDismissCancelled() {
-                            startActivity(launch);
-                            finish();
-                        }
-
-                        @Override
-                        public void onDismissError() {
-                            startActivity(launch);
-                            finish();
-                        }
-                    });
-                    return;
-                }
-            } catch (Throwable ignored) {
-            }
+        // WhatsApp/imo behavior: launch MainActivity directly OVER the lock screen WITHOUT
+        // calling requestDismissKeyguard() so answering never forces PIN/pattern unlock first.
+        try {
+            startActivity(launch);
+            finish();
+        } catch (Throwable t) {
+            answerLaunched = false;
+            android.util.Log.w("SUR_CALL", "Failed to launch MainActivity on Answer", t);
         }
-
-        startActivity(launch);
-        finish();
     }
 
     private void onDeclineTapped() {

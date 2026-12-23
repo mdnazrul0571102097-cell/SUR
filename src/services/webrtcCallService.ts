@@ -17,6 +17,7 @@ import {
   firebaseAuth,
   firebaseDb,
   isBrowserOffline,
+  waitForFirebaseAuthReady,
   withNetworkTimeout,
 } from "./firebaseClient";
 import { isUltraWeakNetwork, isWeakNetworkConnection } from "../utils/audioClarity";
@@ -800,14 +801,30 @@ export class SurWebRtcCallSession {
     calleeId: string;
     localStream: MediaStream;
   }): Promise<string> {
-    const uid = firebaseAuth.currentUser?.uid || params.caller.id;
+    if (isBrowserOffline()) {
+      this.callbacks.onConnectionStateChange?.("failed");
+      throw new Error("[check_online] No internet connection.");
+    }
+    const activeUser = firebaseAuth.currentUser || (await waitForFirebaseAuthReady(4000));
+    const uid = activeUser?.uid || params.caller.id;
+    if (!activeUser) {
+      this.callbacks.onConnectionStateChange?.("failed");
+      throw new Error("[wait_auth] Sign-in session not ready.");
+    }
     const pc = this.ensurePeerConnection(params.localStream);
     this.callbacks.onConnectionStateChange?.("connecting");
 
-    const rawOffer = await pc.createOffer({
-      offerToReceiveAudio: true,
-      offerToReceiveVideo: this.callType === "video",
-    });
+    let rawOffer: RTCSessionDescriptionInit;
+    try {
+      rawOffer = await pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: this.callType === "video",
+      });
+    } catch (err) {
+      const msg = `[create_offer] ${err instanceof Error ? err.message : String(err)}`;
+      this.callbacks.onError?.(msg);
+      throw new Error(msg);
+    }
     const tunedOfferSdp = optimizeCallSdpForSpeech(rawOffer.sdp || "");
     let appliedOffer: RTCSessionDescriptionInit = {
       type: "offer",
@@ -816,8 +833,14 @@ export class SurWebRtcCallSession {
     try {
       await pc.setLocalDescription(appliedOffer);
     } catch {
-      appliedOffer = rawOffer;
-      await pc.setLocalDescription(rawOffer);
+      try {
+        appliedOffer = rawOffer;
+        await pc.setLocalDescription(rawOffer);
+      } catch (err) {
+        const msg = `[set_local_desc] ${err instanceof Error ? err.message : String(err)}`;
+        this.callbacks.onError?.(msg);
+        throw new Error(msg);
+      }
     }
     const offer = appliedOffer;
 
@@ -840,15 +863,11 @@ export class SurWebRtcCallSession {
       updatedAt: now,
     };
 
-    if (isBrowserOffline()) {
-      this.callbacks.onConnectionStateChange?.("failed");
-      throw new Error("No internet connection. Please connect and try calling again.");
-    }
-
     const callGate = await checkRecipientAllowsDelivery(params.calleeId);
     if (!callGate.allowed) {
+      const msg = "[recipient_check] Call could not be completed.";
       this.callbacks.onConnectionStateChange?.("failed");
-      throw new Error("Call could not be completed.");
+      throw new Error(msg);
     }
 
     // Best-effort cleanup of any lingering old outgoing calls from this caller so callee's queue stays fresh
@@ -969,34 +988,75 @@ export class SurWebRtcCallSession {
    */
   async acceptIncomingCall(localStream: MediaStream): Promise<void> {
     if (isBrowserOffline()) {
+      const msg = "[check_online] No internet connection.";
+      this.callbacks.onError?.(msg);
       this.callbacks.onConnectionStateChange?.("failed");
-      throw new Error("No internet connection.");
+      throw new Error(msg);
     }
+    const activeUser = firebaseAuth.currentUser || (await waitForFirebaseAuthReady(4000));
+    if (!activeUser) {
+      const msg = "[wait_auth] Sign-in session not ready on cold start.";
+      this.callbacks.onError?.(msg);
+      this.callbacks.onConnectionStateChange?.("failed");
+      throw new Error(msg);
+    }
+
     const callRef = doc(firebaseDb, "calls", this.callId);
-    const snap = await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+    let snap;
+    try {
+      snap = await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+    } catch (err) {
+      const msg = `[get_call_doc] ${err instanceof Error ? err.message : String(err)}`;
+      this.callbacks.onError?.(msg);
+      throw new Error(msg);
+    }
     if (!snap.exists()) {
+      const msg = "[call_missing] Call document was removed or expired.";
+      this.callbacks.onError?.(msg);
       this.notifyRemoteEndedOnce("ended");
       return;
     }
 
     const data = snap.data() as Partial<CallSignalDoc>;
-    if (!data.offer?.sdp || (data.status && !isCallDocActiveStatus(data.status))) {
-      this.notifyRemoteEndedOnce(data.status || "ended");
+    if (data.status && !isCallDocActiveStatus(data.status)) {
+      const msg = `[check_status] Call already ${data.status}.`;
+      this.callbacks.onError?.(msg);
+      this.notifyRemoteEndedOnce(data.status);
       return;
+    }
+    if (!data.offer?.sdp) {
+      const msg = "[check_offer] Missing caller SDP offer.";
+      this.callbacks.onError?.(msg);
+      throw new Error(msg);
     }
 
     const pc = this.ensurePeerConnection(localStream);
     this.callbacks.onConnectionStateChange?.("connecting");
 
-    await pc.setRemoteDescription(
-      new RTCSessionDescription({
-        type: "offer",
-        sdp: data.offer.sdp,
-      })
-    );
-    this.remoteDescriptionApplied = true;
+    if (!this.remoteDescriptionApplied || !pc.remoteDescription) {
+      try {
+        await pc.setRemoteDescription(
+          new RTCSessionDescription({
+            type: "offer",
+            sdp: data.offer.sdp,
+          })
+        );
+        this.remoteDescriptionApplied = true;
+      } catch (err) {
+        const msg = `[set_remote_desc] ${err instanceof Error ? err.message : String(err)}`;
+        this.callbacks.onError?.(msg);
+        throw new Error(msg);
+      }
+    }
 
-    const rawAnswer = await pc.createAnswer();
+    let rawAnswer: RTCSessionDescriptionInit;
+    try {
+      rawAnswer = await pc.createAnswer();
+    } catch (err) {
+      const msg = `[create_answer] ${err instanceof Error ? err.message : String(err)}`;
+      this.callbacks.onError?.(msg);
+      throw new Error(msg);
+    }
     const tunedAnswerSdp = optimizeCallSdpForSpeech(rawAnswer.sdp || "");
     let appliedAnswer: RTCSessionDescriptionInit = {
       type: "answer",
@@ -1005,23 +1065,45 @@ export class SurWebRtcCallSession {
     try {
       await pc.setLocalDescription(appliedAnswer);
     } catch {
-      appliedAnswer = rawAnswer;
-      await pc.setLocalDescription(rawAnswer);
+      try {
+        appliedAnswer = rawAnswer;
+        await pc.setLocalDescription(rawAnswer);
+      } catch (err) {
+        const msg = `[set_local_desc] ${err instanceof Error ? err.message : String(err)}`;
+        this.callbacks.onError?.(msg);
+        throw new Error(msg);
+      }
     }
     const answer = appliedAnswer;
 
-    await updateDoc(callRef, {
-      status: "accepted",
-      answer: {
-        type: "answer",
-        sdp: answer.sdp || "",
-      },
-      updatedAt: Date.now(),
-    });
+    try {
+      await withNetworkTimeout(
+        updateDoc(callRef, {
+          status: "accepted",
+          answer: {
+            type: "answer",
+            sdp: answer.sdp || "",
+          },
+          updatedAt: Date.now(),
+        }),
+        12_000,
+        "Accept call"
+      );
+    } catch (err) {
+      const msg = `[update_accepted] ${err instanceof Error ? err.message : String(err)}`;
+      this.callbacks.onError?.(msg);
+      throw new Error(msg);
+    }
 
     // Subscribe to caller's ICE candidates & flush any queued ones
-    this.subscribeRemoteCandidates();
-    await this.flushPendingRemoteCandidates();
+    try {
+      this.subscribeRemoteCandidates();
+      await this.flushPendingRemoteCandidates();
+    } catch (err) {
+      const msg = `[ice_subscribe] ${err instanceof Error ? err.message : String(err)}`;
+      this.callbacks.onError?.(msg);
+      throw new Error(msg);
+    }
 
     // Ensure doc watch is active for remote hangup
     if (!this.unsubCallDoc) {
