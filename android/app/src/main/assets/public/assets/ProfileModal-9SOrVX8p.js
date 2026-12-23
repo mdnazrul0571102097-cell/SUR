@@ -1,9 +1,9 @@
-import { $ as normalizePatternSequence, $t as EyeOff, At as Video, C as PatternLockGrid, Ct as SUPPORTED_LANGUAGES, D as CountryPickerModal, Dt as formatCountryPhoneError, E as useBackHandler, Et as COUNTRY_CODES, Ft as ShieldCheck, G as getCustomWallpaperMeta, Gt as MessageSquare, J as saveCustomWallpaper, Jt as KeyRound, K as getCustomWallpaperUrl, L as calculateRealCacheBytes, Lt as Plus, Nt as UserCheck, O as require_jsx_runtime, Ot as validatePhoneForCountry, Pt as Trash2, Q as isValidPattern, Qt as Eye, R as clearSurCache, St as LANGUAGE_LABELS, Tt as getLocaleForLanguage, U as CUSTOM_WALLPAPER_EVENT, W as clearAllPeerCustomWallpapers, Wt as Mic, X as hashAppLockSecret, Xt as Globe, Y as clearLocalAppLock, Yt as Image$1, Z as isValidAppLockPin, Zt as FileText, _t as initDeviceSessionIdentity, a as isQuietHoursActive, an as Bell, cn as createLucideIcon, dt as triggerVibration, et as saveLocalAppLock, ft as getCustomToneMeta, gt as getDeviceSessionId, ht as getCurrentDeviceInfo, in as Camera, k as authService, kt as X, ln as require_react, m as dbService, mt as saveCustomTone, nn as ChevronDown, nt as MESSAGE_TONE_IDS, ot as playMessageSound, p as BLOCKED_USERS_CHANGED_EVENT, pt as preloadCustomTones, q as getCustomWallpaperUrlSync, qt as Lock, rn as Check, rt as RINGTONE_IDS, sn as ArrowLeft, st as playRingtonePreview, tn as Copy, vt as isSessionOnline, w as Avatar, wt as TRANSLATIONS, zt as Phone } from "./index-BhyPLMv6.js";
-import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-BORuP5dO.js";
-import { n as Music, t as VolumeX } from "./volume-x-NzqJMMuB.js";
-import { n as Play, r as Pause, t as Share2 } from "./share-2-BRXDuUfK.js";
-import { n as RotateCcw, t as Smartphone } from "./smartphone-C7aDlSJv.js";
-import { t as Volume2 } from "./volume-2-CZnveFik.js";
+import { $ as RINGTONE_IDS, $t as Check, At as Trash2, B as hashAppLockSecret, Bt as Mic, Ct as formatCountryPhoneError, D as calculateRealCacheBytes, Et as Video, F as getCustomWallpaperMeta, Ft as Phone, Gt as Image$1, H as isValidPattern, I as getCustomWallpaperUrl, Jt as Eye, Kt as Globe, L as getCustomWallpaperUrlSync, N as CUSTOM_WALLPAPER_EVENT, Nt as Plus, O as clearSurCache, P as clearAllPeerCustomWallpapers, Q as MESSAGE_TONE_IDS, Qt as ChevronDown, R as saveCustomWallpaper, St as COUNTRY_CODES, Tt as X, U as normalizePatternSequence, Ut as Lock, V as isValidAppLockPin, Vt as MessageSquare, W as saveLocalAppLock, Wt as KeyRound, Yt as EyeOff, Zt as Copy, _ as useBackHandler, a as dbService, an as require_react, b as authService, bt as TRANSLATIONS, ct as getCustomToneMeta, dt as getCurrentDeviceInfo, en as Camera, ft as getDeviceSessionId, h as Avatar, i as BLOCKED_USERS_CHANGED_EVENT, in as createLucideIcon, jt as ShieldCheck, kt as UserCheck, lt as preloadCustomTones, m as PatternLockGrid, mt as isSessionOnline, nt as playMessageSound, pt as initDeviceSessionIdentity, qt as FileText, r as isQuietHoursActive, rn as ArrowLeft, rt as playRingtonePreview, st as triggerVibration, tn as Bell, ut as saveCustomTone, v as CountryPickerModal, vt as LANGUAGE_LABELS, wt as validatePhoneForCountry, xt as getLocaleForLanguage, y as require_jsx_runtime, yt as SUPPORTED_LANGUAGES, z as clearLocalAppLock } from "./index-NZbfx2go.js";
+import { a as Square, c as ExternalLink, i as getWallpaperDisplayStyle, l as ChevronRight, n as SOFT_WALLPAPERS, o as LogOut, r as SOLID_WALLPAPERS, s as Languages, t as FLORAL_WALLPAPERS } from "./wallpaperPresets-BY8W2xoF.js";
+import { n as Music, t as VolumeX } from "./volume-x-CmWOqzfU.js";
+import { n as Play, r as Pause, t as Share2 } from "./share-2-1NpwUBVi.js";
+import { n as RotateCcw, t as Smartphone } from "./smartphone-BlUpWc-d.js";
+import { t as Volume2 } from "./volume-2-DRMFBlT0.js";
 /**
 * @license lucide-react v0.546.0 - ISC
 *
@@ -1988,7 +1988,7 @@ function ProfileModal({ open, user, token, language, contacts, onClose, onOpenCh
 								className: "pt-1 pb-2 text-center text-[11px] text-slate-400 tabular-nums select-none",
 								children: [
 									"Build ",
-									"2026.12.23-r3",
+									"2026.12.23-r4",
 									" · ",
 									"2026-12-23"
 								]

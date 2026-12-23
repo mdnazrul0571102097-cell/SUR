@@ -829,6 +829,40 @@
     grid-column: span 2 / span 2;
   }
 
+  .container {
+    width: 100%;
+  }
+
+  @media (min-width: 40rem) {
+    .container {
+      max-width: 40rem;
+    }
+  }
+
+  @media (min-width: 48rem) {
+    .container {
+      max-width: 48rem;
+    }
+  }
+
+  @media (min-width: 64rem) {
+    .container {
+      max-width: 64rem;
+    }
+  }
+
+  @media (min-width: 80rem) {
+    .container {
+      max-width: 80rem;
+    }
+  }
+
+  @media (min-width: 96rem) {
+    .container {
+      max-width: 96rem;
+    }
+  }
+
   .-mx-1 {
     margin-inline: calc(var(--spacing) * -1);
   }
@@ -6293,6 +6327,10 @@
   -webkit-user-select: none;
   user-select: none;
   touch-action: pan-y;
+}
+
+html.sur-native-video-active, html.sur-native-video-active body, html.sur-native-video-active #root {
+  background-color: #0000 !important;
 }
 
 @property --tw-translate-x {

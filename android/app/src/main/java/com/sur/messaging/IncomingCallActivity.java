@@ -391,7 +391,7 @@ public class IncomingCallActivity extends AppCompatActivity {
                 if (!isFinishing() && !isDestroyed()) {
                     finish();
                 }
-            }, 180L);
+            }, 240L);
         } catch (Throwable t) {
             answerLaunched = false;
             SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
@@ -410,7 +410,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         dismissReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                if (intent == null) return;
+                if (intent == null || answerLaunched) return;
                 String targetCallId = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_ID);
                 if (targetCallId == null || targetCallId.isEmpty() || targetCallId.equals(callId)) {
                     finish();

@@ -1,4 +1,4 @@
-export const SUR_BUILD_NUMBER = "2026.12.23-r3";
+export const SUR_BUILD_NUMBER = "2026.12.23-r4";
 export const SUR_BUILD_DATE = "2026-12-23";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";

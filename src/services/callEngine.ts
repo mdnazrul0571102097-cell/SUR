@@ -1,0 +1,1761 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  type Unsubscribe,
+} from "firebase/firestore";
+import {
+  firebaseAuth,
+  firebaseDb,
+  isBrowserOffline,
+  waitForFirebaseAuthReady,
+  withNetworkTimeout,
+} from "./firebaseClient";
+import {
+  applyAdaptiveRtcBitrates,
+  buildRtcConfiguration,
+  cleanupCallDocument,
+  endCallSignal,
+  type CallKind,
+  type CallSignalDoc,
+  type CallSignalStatus,
+  type IceCandidatePayload,
+  type WebRtcConnectionState,
+} from "./webrtcCallService";
+import {
+  buildAdaptiveVideoConstraints,
+  buildCallAudioConstraints,
+  enforceCallAudioTrackProcessing,
+} from "../utils/audioClarity";
+import { dismissIncomingCallOverlayNotification } from "../utils/notifications";
+import {
+  checkRecipientAllowsDelivery,
+  sendHighPriorityPushBestEffort,
+} from "../utils/pushSender";
+import { stopAllAppSounds } from "../utils/sound";
+import type { User } from "../types/chat";
+
+export type CallEngineState =
+  | "idle"
+  | "outgoing"
+  | "incoming"
+  | "connecting"
+  | "connected"
+  | "ended";
+
+export type AudioOutputMode = "earpiece" | "speaker" | "bluetooth";
+
+export interface CallEngineSnapshot {
+  state: CallEngineState;
+  callId: string;
+  peerId: string;
+  callType: CallKind;
+  direction: "outgoing" | "incoming";
+  isNative: boolean;
+  isDemoOrGroup: boolean;
+  remoteAccepted: boolean;
+  muted: boolean;
+  cameraOff: boolean;
+  facingMode: "user" | "environment";
+  hasLiveVideo: boolean;
+  hasRemoteVideo: boolean;
+  audioOutput: AudioOutputMode;
+  rtcState: WebRtcConnectionState;
+  remoteEndStatus: CallSignalStatus | null;
+  errorNotice: string;
+  endReason: string;
+  localStream: MediaStream | null;
+  remoteStream: MediaStream | null;
+}
+
+export interface VideoOverlayLayoutParams {
+  visible: boolean;
+  minimized: boolean;
+  swapped: boolean;
+  pipLeftPx: number;
+  pipTopPx: number;
+  pipWidthPx: number;
+  pipHeightPx: number;
+}
+
+interface NativeSurBackPlugin {
+  prepareIncomingCallEngine?: (opts: {
+    callId: string;
+    isVideo: boolean;
+    lowDataMode: boolean;
+  }) => Promise<{ ok?: boolean; state?: string } | void>;
+  startOutgoingCallEngine?: (opts: {
+    callId: string;
+    isVideo: boolean;
+    lowDataMode: boolean;
+    iceServers?: RTCIceServer[];
+  }) => Promise<{ ok?: boolean; state?: string } | void>;
+  acceptCallEngine?: (opts: {
+    callId: string;
+    offerSdp: string;
+    isVideo: boolean;
+    lowDataMode: boolean;
+    iceServers?: RTCIceServer[];
+  }) => Promise<{ ok?: boolean; state?: string } | void>;
+  applyRemoteAnswerEngine?: (opts: {
+    callId: string;
+    sdp: string;
+  }) => Promise<void>;
+  addRemoteIceCandidateEngine?: (opts: {
+    callId: string;
+    candidate: string;
+    sdpMid?: string;
+    sdpMLineIndex?: number;
+  }) => Promise<void>;
+  endCallEngine?: (opts: {
+    callId: string;
+    reason?: string;
+  }) => Promise<void>;
+  setCallMicMuted?: (opts: { muted: boolean }) => Promise<void>;
+  setCallCameraEnabled?: (opts: { enabled: boolean }) => Promise<void>;
+  switchCallCamera?: () => Promise<void>;
+  setCallLowDataMode?: (opts: { lowDataMode: boolean }) => Promise<void>;
+  setVideoOverlayLayout?: (opts: VideoOverlayLayoutParams) => Promise<void>;
+  setCallActive?: (opts: {
+    active: boolean;
+    isVideo?: boolean;
+  }) => Promise<{ ok?: boolean; route?: AudioOutputMode } | void>;
+  setAudioOutputMode?: (opts: {
+    mode: AudioOutputMode;
+  }) => Promise<{
+    ok?: boolean;
+    mode?: AudioOutputMode;
+    rolledBack?: boolean;
+    error?: string;
+  } | void>;
+  requestCallPermissions?: (opts: { video: boolean }) => Promise<{
+    granted?: boolean;
+    audioGranted?: boolean;
+    cameraGranted?: boolean;
+  }>;
+  requestBluetoothPermission?: () => Promise<{ granted?: boolean }>;
+}
+
+interface NativeEngineEventDetail {
+  type?: string;
+  callId?: string;
+  state?: CallEngineState;
+  reason?: string;
+  code?: string;
+  message?: string;
+  sdpType?: "offer" | "answer";
+  sdp?: string;
+  candidate?: string;
+  sdpMid?: string;
+  sdpMLineIndex?: number;
+  rtcState?: WebRtcConnectionState;
+  hasRemoteVideo?: boolean;
+  mode?: AudioOutputMode;
+  rolledBack?: boolean;
+  isFront?: boolean;
+}
+
+const DEMO_AUTO_ANSWER_IDS = new Set([
+  "user_tariq_bd",
+  "user_khalid_sa",
+  "user_priya_in",
+  "user_omar_ae",
+  "user_fatima_pk",
+]);
+
+const STALE_CLEANUP_AGE_MS = 5 * 60_000;
+
+function getNativePlugin(): NativeSurBackPlugin | null {
+  try {
+    const cap = (
+      window as unknown as {
+        Capacitor?: {
+          Plugins?: {
+            SurBack?: NativeSurBackPlugin;
+          };
+        };
+      }
+    ).Capacitor;
+    return cap?.Plugins?.SurBack ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function isNativeCallEngineAvailable(): boolean {
+  const plugin = getNativePlugin();
+  return Boolean(
+    plugin &&
+      typeof plugin.startOutgoingCallEngine === "function" &&
+      typeof plugin.acceptCallEngine === "function"
+  );
+}
+
+function generateCallId(): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `call_${Date.now()}_${rand}`;
+}
+
+function sanitizeAvatarForSignal(avatar?: string): string {
+  if (!avatar) return "";
+  if (avatar.length <= 2048 && /^https?:\/\//i.test(avatar)) {
+    return avatar;
+  }
+  return "";
+}
+
+function isCallDocActiveStatus(status: CallSignalStatus): boolean {
+  return status === "ringing" || status === "accepted";
+}
+
+function optimizeWebSdpForSpeech(sdp: string): string {
+  if (!sdp) return sdp;
+  try {
+    const lines = sdp.split("\r\n");
+    let opusPayload: string | null = null;
+    for (const line of lines) {
+      const m = /^a=rtpmap:(\d+)\s+opus\/48000/i.exec(line);
+      if (m) {
+        opusPayload = m[1];
+        break;
+      }
+    }
+    if (!opusPayload) return sdp;
+
+    const fmtpPrefix = `a=fmtp:${opusPayload} `;
+    let foundFmtp = false;
+    const nextLines = lines.map((line) => {
+      if (!line.startsWith(fmtpPrefix)) return line;
+      foundFmtp = true;
+      let params = line.slice(fmtpPrefix.length).trim();
+      const ensureParam = (key: string, val: string) => {
+        const re = new RegExp(`(^|;)\\s*${key}=[^;]*`, "i");
+        if (re.test(params)) {
+          params = params.replace(re, `$1${key}=${val}`);
+        } else {
+          params = params ? `${params};${key}=${val}` : `${key}=${val}`;
+        }
+      };
+      ensureParam("useinbandfec", "1");
+      ensureParam("usedtx", "1");
+      ensureParam("stereo", "0");
+      ensureParam("sprop-stereo", "0");
+      return `${fmtpPrefix}${params}`;
+    });
+    return foundFmtp ? nextLines.join("\r\n") : sdp;
+  } catch {
+    return sdp;
+  }
+}
+
+function setWebViewVideoTransparencyClass(active: boolean): void {
+  if (typeof document === "undefined") return;
+  try {
+    document.documentElement.classList.toggle("sur-native-video-active", active);
+  } catch {
+    // Ignore restricted DOM environments
+  }
+}
+
+class SurCallEngineController {
+  private listeners = new Set<(snap: CallEngineSnapshot) => void>();
+  private snapshot: CallEngineSnapshot = this.createIdleSnapshot();
+
+  private runToken = 0;
+  private acceptInFlight = false;
+  private lastRouteSwitchAtMs = 0;
+  private lowDataMode = true;
+  private unsubCallDoc: Unsubscribe | null = null;
+  private unsubRemoteCandidates: Unsubscribe | null = null;
+  private seenRemoteCandidateIds = new Set<string>();
+  private answerApplied = false;
+
+  // Pending SDP resolvers when waiting for SurCallEngine native thread
+  private pendingSdpPromise: {
+    callId: string;
+    expectedType: "offerCreated" | "answerCreated";
+    resolve: (sdp: string) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+
+  // Web browser single PeerConnection state (used ONLY when native SurCallEngine is unavailable)
+  private webPc: RTCPeerConnection | null = null;
+  private webLocalStream: MediaStream | null = null;
+  private webRemoteStream: MediaStream | null = null;
+  private webPendingRemoteCands: RTCIceCandidateInit[] = [];
+  private webRemoteDescriptionApplied = false;
+  private webIceRestartAttempted = false;
+  private webReconnectTimer: number | null = null;
+  private webDemoTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor() {
+    if (typeof window !== "undefined") {
+      window.addEventListener("surCallEngineEvent", (ev) => {
+        const detail = (ev as CustomEvent<NativeEngineEventDetail>).detail;
+        if (detail) {
+          this.handleNativeEngineEvent(detail);
+        }
+      });
+    }
+  }
+
+  private createIdleSnapshot(): CallEngineSnapshot {
+    return {
+      state: "idle",
+      callId: "",
+      peerId: "",
+      callType: "audio",
+      direction: "outgoing",
+      isNative: isNativeCallEngineAvailable(),
+      isDemoOrGroup: false,
+      remoteAccepted: false,
+      muted: false,
+      cameraOff: false,
+      facingMode: "user",
+      hasLiveVideo: false,
+      hasRemoteVideo: false,
+      audioOutput: "earpiece",
+      rtcState: "idle",
+      remoteEndStatus: null,
+      errorNotice: "",
+      endReason: "",
+      localStream: null,
+      remoteStream: null,
+    };
+  }
+
+  private emit(): void {
+    const snap = { ...this.snapshot };
+    for (const cb of Array.from(this.listeners)) {
+      try {
+        cb(snap);
+      } catch {
+        // Ignore subscriber exceptions
+      }
+    }
+  }
+
+  private patchSnapshot(partial: Partial<CallEngineSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...partial };
+    this.emit();
+  }
+
+  getSnapshot(): CallEngineSnapshot {
+    return { ...this.snapshot };
+  }
+
+  subscribe(listener: (snap: CallEngineSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener({ ...this.snapshot });
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private isDemoOrGroupPeerId(peerId: string): boolean {
+    return Boolean(
+      peerId && (DEMO_AUTO_ANSWER_IDS.has(peerId) || peerId.startsWith("grp_"))
+    );
+  }
+
+  private handleNativeEngineEvent(detail: NativeEngineEventDetail): void {
+    const type = detail.type;
+    if (!type) return;
+
+    if (
+      type === "offerCreated" ||
+      type === "answerCreated"
+    ) {
+      if (
+        this.pendingSdpPromise &&
+        this.pendingSdpPromise.expectedType === type &&
+        this.pendingSdpPromise.callId === (detail.callId || "")
+      ) {
+        const pending = this.pendingSdpPromise;
+        this.pendingSdpPromise = null;
+        clearTimeout(pending.timer);
+        if (detail.sdp && detail.sdp.trim()) {
+          pending.resolve(detail.sdp);
+        } else {
+          pending.reject(new Error(`Empty SDP from native ${type}`));
+        }
+      }
+      return;
+    }
+
+    const activeId = this.snapshot.callId;
+    if (detail.callId && activeId && detail.callId !== activeId) {
+      return;
+    }
+
+    if (type === "iceCandidate") {
+      if (!activeId || !detail.candidate) return;
+      if (
+        this.snapshot.state === "idle" ||
+        this.snapshot.state === "ended"
+      ) {
+        return;
+      }
+      const uid = firebaseAuth.currentUser?.uid;
+      if (!uid) return;
+      const sub =
+        this.snapshot.direction === "outgoing"
+          ? "callerCandidates"
+          : "calleeCandidates";
+      const payload: IceCandidatePayload = {
+        candidate: String(detail.candidate).slice(0, 2048),
+        sdpMid: detail.sdpMid ?? "0",
+        sdpMLineIndex:
+          typeof detail.sdpMLineIndex === "number" ? detail.sdpMLineIndex : 0,
+        usernameFragment: null,
+        senderId: uid,
+        createdAt: Date.now(),
+      };
+      void addDoc(collection(firebaseDb, "calls", activeId, sub), payload).catch(
+        () => {}
+      );
+      return;
+    }
+
+    if (type === "state") {
+      const next = detail.state;
+      if (!next) return;
+      if (next === "connected") {
+        stopAllAppSounds();
+        this.patchSnapshot({
+          state: "connected",
+          rtcState: "connected",
+          remoteAccepted: true,
+        });
+      } else if (next === "connecting") {
+        this.patchSnapshot({
+          state: "connecting",
+          rtcState: "connecting",
+        });
+      } else if (next === "ended" && this.snapshot.state !== "ended" && this.snapshot.state !== "idle") {
+        setWebViewVideoTransparencyClass(false);
+        this.patchSnapshot({
+          state: "ended",
+          rtcState: "closed",
+          endReason: detail.reason || this.snapshot.endReason,
+        });
+      }
+      return;
+    }
+
+    if (type === "connectionState" && detail.rtcState) {
+      this.patchSnapshot({ rtcState: detail.rtcState });
+      return;
+    }
+
+    if (type === "remoteVideoState") {
+      this.patchSnapshot({ hasRemoteVideo: Boolean(detail.hasRemoteVideo) });
+      return;
+    }
+
+    if (type === "audioRouteChanged" && detail.mode) {
+      this.patchSnapshot({ audioOutput: detail.mode });
+      return;
+    }
+
+    if (type === "cameraSwitched") {
+      this.patchSnapshot({
+        facingMode: detail.isFront === false ? "environment" : "user",
+      });
+      return;
+    }
+
+    if (type === "error") {
+      const msg = detail.message || detail.code || "Call error";
+      if (
+        this.pendingSdpPromise &&
+        this.pendingSdpPromise.callId === (detail.callId || activeId)
+      ) {
+        const pending = this.pendingSdpPromise;
+        this.pendingSdpPromise = null;
+        clearTimeout(pending.timer);
+        pending.reject(new Error(msg));
+      }
+      this.patchSnapshot({
+        rtcState: "failed",
+        errorNotice: msg,
+        endReason: msg,
+      });
+    }
+  }
+
+  private waitForNativeSdp(
+    callId: string,
+    expectedType: "offerCreated" | "answerCreated"
+  ): Promise<string> {
+    if (this.pendingSdpPromise) {
+      clearTimeout(this.pendingSdpPromise.timer);
+      this.pendingSdpPromise.reject(new Error("Superseded by new call"));
+      this.pendingSdpPromise = null;
+    }
+    return new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pendingSdpPromise?.callId === callId) {
+          this.pendingSdpPromise = null;
+          reject(new Error(`Timed out waiting for ${expectedType}`));
+        }
+      }, 12_000);
+      this.pendingSdpPromise = {
+        callId,
+        expectedType,
+        resolve,
+        reject,
+        timer,
+      };
+    });
+  }
+
+  private cleanupFirestoreSubscriptions(): void {
+    if (this.unsubCallDoc) {
+      try {
+        this.unsubCallDoc();
+      } catch {
+        // Ignore
+      }
+      this.unsubCallDoc = null;
+    }
+    if (this.unsubRemoteCandidates) {
+      try {
+        this.unsubRemoteCandidates();
+      } catch {
+        // Ignore
+      }
+      this.unsubRemoteCandidates = null;
+    }
+    this.seenRemoteCandidateIds.clear();
+  }
+
+  private subscribeRemoteCandidates(callId: string, role: "caller" | "callee"): void {
+    if (this.unsubRemoteCandidates) {
+      try {
+        this.unsubRemoteCandidates();
+      } catch {
+        // Ignore
+      }
+      this.unsubRemoteCandidates = null;
+    }
+    const sub = role === "caller" ? "calleeCandidates" : "callerCandidates";
+    const remoteCol = collection(firebaseDb, "calls", callId, sub);
+    const activeToken = this.runToken;
+
+    this.unsubRemoteCandidates = onSnapshot(
+      remoteCol,
+      (snapshot) => {
+        if (activeToken !== this.runToken || this.snapshot.callId !== callId) {
+          return;
+        }
+        for (const change of snapshot.docChanges()) {
+          if (change.type !== "added") continue;
+          if (this.seenRemoteCandidateIds.has(change.doc.id)) continue;
+          this.seenRemoteCandidateIds.add(change.doc.id);
+
+          const data = change.doc.data() as Partial<IceCandidatePayload> | undefined;
+          if (!data || typeof data.candidate !== "string" || !data.candidate.trim()) {
+            continue;
+          }
+
+          if (this.snapshot.isNative) {
+            const plugin = getNativePlugin();
+            void plugin?.addRemoteIceCandidateEngine?.({
+              callId,
+              candidate: data.candidate,
+              sdpMid: typeof data.sdpMid === "string" ? data.sdpMid : "0",
+              sdpMLineIndex:
+                typeof data.sdpMLineIndex === "number" && data.sdpMLineIndex >= 0
+                  ? data.sdpMLineIndex
+                  : 0,
+            });
+          } else {
+            void this.enqueueOrAddWebIceCandidate({
+              candidate: data.candidate,
+              sdpMid: data.sdpMid ?? "0",
+              sdpMLineIndex:
+                typeof data.sdpMLineIndex === "number" && data.sdpMLineIndex >= 0
+                  ? data.sdpMLineIndex
+                  : 0,
+              usernameFragment: data.usernameFragment ?? undefined,
+            });
+          }
+        }
+      },
+      () => {
+        // Ignore listener error after cleanup
+      }
+    );
+  }
+
+  /**
+   * Starts an outgoing call cleanly (Requirement 1: single state machine, double-start impossible).
+   */
+  async startOutgoing(params: {
+    callId?: string;
+    caller: User;
+    callee: User;
+    callType: CallKind;
+    lowDataMode: boolean;
+    permissionDeniedText: string;
+    cameraUnavailableText: string;
+  }): Promise<string | null> {
+    const isVideo = params.callType === "video";
+    const isDemoOrGroup = this.isDemoOrGroupPeerId(params.callee.id);
+
+    // Double-start guard: refuse overlapping start for active/outgoing call
+    if (
+      this.snapshot.state !== "idle" &&
+      this.snapshot.state !== "ended"
+    ) {
+      if (
+        this.snapshot.direction === "outgoing" &&
+        this.snapshot.peerId === params.callee.id &&
+        this.snapshot.callId
+      ) {
+        return this.snapshot.callId;
+      }
+      await this.endCall("ended", "replaced_by_new_outgoing");
+    }
+
+    const callId = (params.callId || "").trim() || generateCallId();
+    this.runToken += 1;
+    const token = this.runToken;
+    this.lowDataMode = params.lowDataMode;
+    this.answerApplied = false;
+    this.acceptInFlight = false;
+    const native = isNativeCallEngineAvailable();
+
+    this.snapshot = {
+      state: "outgoing",
+      callId,
+      peerId: params.callee.id,
+      callType: params.callType,
+      direction: "outgoing",
+      isNative: native,
+      isDemoOrGroup,
+      remoteAccepted: false,
+      muted: false,
+      cameraOff: false,
+      facingMode: "user",
+      hasLiveVideo: isVideo,
+      hasRemoteVideo: false,
+      audioOutput: isVideo ? "speaker" : "earpiece",
+      rtcState: isDemoOrGroup ? "idle" : "connecting",
+      remoteEndStatus: null,
+      errorNotice: "",
+      endReason: "",
+      localStream: null,
+      remoteStream: null,
+    };
+    this.emit();
+
+    const plugin = getNativePlugin();
+    if (isDemoOrGroup) {
+      if (native) {
+        await plugin?.setCallActive?.({ active: true, isVideo }).catch(() => {});
+      } else {
+        await this.acquireWebMedia(
+          { wantVideo: isVideo, wantAudio: true, facing: "user" },
+          params.permissionDeniedText,
+          params.cameraUnavailableText
+        );
+      }
+      if (DEMO_AUTO_ANSWER_IDS.has(params.callee.id)) {
+        if (this.webDemoTimer) clearTimeout(this.webDemoTimer);
+        this.webDemoTimer = setTimeout(() => {
+          if (this.runToken !== token || this.snapshot.state !== "outgoing") return;
+          stopAllAppSounds();
+          this.patchSnapshot({
+            state: "connected",
+            rtcState: "connected",
+            remoteAccepted: true,
+          });
+        }, 2600);
+      }
+      return callId;
+    }
+
+    if (isBrowserOffline()) {
+      this.patchSnapshot({
+        rtcState: "failed",
+        errorNotice: "[check_online] No internet connection.",
+        endReason: "No internet connection",
+      });
+      return null;
+    }
+
+    const activeUser =
+      firebaseAuth.currentUser || (await waitForFirebaseAuthReady(4500));
+    if (this.runToken !== token) return null;
+    if (!activeUser) {
+      this.patchSnapshot({
+        rtcState: "failed",
+        errorNotice: "[wait_auth] Sign-in session not ready.",
+        endReason: "Sign-in session not ready",
+      });
+      return null;
+    }
+
+    if (plugin?.requestCallPermissions) {
+      try {
+        const perm = await plugin.requestCallPermissions({ video: isVideo });
+        if (this.runToken !== token) return null;
+        if (perm?.audioGranted === false || perm?.granted === false) {
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: params.permissionDeniedText,
+            endReason: params.permissionDeniedText,
+          });
+          return null;
+        }
+        if (isVideo && perm?.cameraGranted === false) {
+          this.patchSnapshot({
+            hasLiveVideo: false,
+            errorNotice: params.cameraUnavailableText,
+          });
+        }
+      } catch {
+        // Proceed cleanly
+      }
+    }
+
+    const uid = activeUser.uid || params.caller.id;
+    let offerSdp = "";
+
+    if (native && plugin?.startOutgoingCallEngine) {
+      const rtcCfg = buildRtcConfiguration();
+      const sdpPromise = this.waitForNativeSdp(callId, "offerCreated");
+      const startedRes = await plugin.startOutgoingCallEngine({
+        callId,
+        isVideo,
+        lowDataMode: params.lowDataMode,
+        iceServers: rtcCfg.iceServers,
+      });
+      if (this.runToken !== token) return null;
+      if (startedRes && startedRes.ok === false) {
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: "Could not start outgoing call",
+          endReason: "Could not start outgoing call",
+        });
+        return null;
+      }
+      offerSdp = await sdpPromise;
+    } else {
+      const stream = await this.acquireWebMedia(
+        { wantVideo: isVideo, wantAudio: true, facing: "user" },
+        params.permissionDeniedText,
+        params.cameraUnavailableText
+      );
+      if (this.runToken !== token || !stream) {
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: this.snapshot.errorNotice || params.permissionDeniedText,
+          endReason: params.permissionDeniedText,
+        });
+        return null;
+      }
+      offerSdp = await this.createWebOffer(callId, isVideo, stream);
+    }
+
+    if (this.runToken !== token) return null;
+
+    const gate = await checkRecipientAllowsDelivery(params.callee.id);
+    if (this.runToken !== token) return null;
+    if (!gate.allowed) {
+      this.patchSnapshot({
+        rtcState: "failed",
+        errorNotice: "[recipient_check] Call could not be completed.",
+        endReason: "Call could not be completed",
+      });
+      await this.endCall("ended", "recipient_blocked");
+      return null;
+    }
+
+    const now = Date.now();
+    const callDoc: CallSignalDoc = {
+      id: callId,
+      callerId: uid,
+      calleeId: params.callee.id,
+      participantIds: [uid, params.callee.id],
+      callerName: (params.caller.name || "SUR User").slice(0, 60),
+      callerPhone: (params.caller.phone || "").slice(0, 24),
+      callerAvatar: sanitizeAvatarForSignal(params.caller.avatar),
+      callType: params.callType,
+      status: "ringing",
+      offer: {
+        type: "offer",
+        sdp: offerSdp,
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    // Background-clean stale ringing docs from this caller
+    void getDocs(
+      query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))
+    )
+      .then((snap) => {
+        for (const d of snap.docs) {
+          if (d.id === callId) continue;
+          const prev = d.data() as Partial<CallSignalDoc>;
+          if (
+            prev.status === "ringing" ||
+            now - (prev.updatedAt || 0) > STALE_CLEANUP_AGE_MS
+          ) {
+            void cleanupCallDocument(d.id);
+          }
+        }
+      })
+      .catch(() => {});
+
+    const callRef = doc(firebaseDb, "calls", callId);
+    await withNetworkTimeout(setDoc(callRef, callDoc), 15_000, "Call setup");
+    if (this.runToken !== token) return null;
+
+    sendHighPriorityPushBestEffort({
+      type: "call",
+      targetUserId: params.callee.id,
+      data: {
+        callId,
+        callerId: uid,
+        callerName: callDoc.callerName,
+        callerPhone: callDoc.callerPhone || "",
+        callType: params.callType,
+        callerAvatar:
+          callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http")
+            ? callDoc.callerAvatar.slice(0, 480)
+            : "",
+      },
+    });
+
+    this.subscribeRemoteCandidates(callId, "caller");
+
+    this.unsubCallDoc = onSnapshot(
+      callRef,
+      async (snap) => {
+        if (this.runToken !== token || this.snapshot.callId !== callId) return;
+        if (!snap.exists()) {
+          stopAllAppSounds();
+          this.patchSnapshot({ remoteEndStatus: "ended" });
+          await this.endCall(undefined, "remote_deleted");
+          return;
+        }
+        const data = (snap.data() || {}) as Partial<CallSignalDoc>;
+        const status = data.status;
+
+        if (status && !isCallDocActiveStatus(status)) {
+          stopAllAppSounds();
+          this.patchSnapshot({ remoteEndStatus: status });
+          await this.endCall(undefined, `remote_${status}`);
+          return;
+        }
+
+        const remoteAnswerSdp =
+          typeof data.answer?.sdp === "string" ? data.answer.sdp.trim() : "";
+        if (!this.answerApplied && remoteAnswerSdp) {
+          this.answerApplied = true;
+          // Requirement 5: stop dialtone/ringtone SYNCHRONOUSLY BEFORE microphone capture starts
+          stopAllAppSounds();
+          this.patchSnapshot({
+            remoteAccepted: true,
+            state: "connecting",
+          });
+          if (this.snapshot.isNative) {
+            await getNativePlugin()?.applyRemoteAnswerEngine?.({
+              callId,
+              sdp: remoteAnswerSdp,
+            });
+          } else {
+            await this.applyWebRemoteAnswer(remoteAnswerSdp);
+          }
+        }
+      },
+      (err) => {
+        if (this.runToken !== token) return;
+        const msg = err?.message || "Call signaling error";
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: msg,
+          endReason: msg,
+        });
+      }
+    );
+
+    return callId;
+  }
+
+  /**
+   * Prepares an incoming call without activating microphone capture yet.
+   * For video calls, starts camera self-preview cleanly.
+   */
+  async prepareIncoming(params: {
+    callId?: string;
+    caller: User;
+    callType: CallKind;
+    lowDataMode: boolean;
+    autoAccept?: boolean;
+    cameraUnavailableText: string;
+  }): Promise<void> {
+    const cleanCallId = (params.callId || "").trim() || `inc_${params.caller.id}`;
+    const isVideo = params.callType === "video";
+    const isDemoOrGroup = this.isDemoOrGroupPeerId(params.caller.id);
+
+    if (
+      this.snapshot.state !== "idle" &&
+      this.snapshot.state !== "ended"
+    ) {
+      if (this.snapshot.callId === cleanCallId) {
+        return;
+      }
+      await this.endCall("ended", "replaced_by_new_incoming");
+    }
+
+    this.runToken += 1;
+    const token = this.runToken;
+    this.lowDataMode = params.lowDataMode;
+    this.answerApplied = false;
+    this.acceptInFlight = false;
+    const native = isNativeCallEngineAvailable();
+
+    this.snapshot = {
+      state: "incoming",
+      callId: cleanCallId,
+      peerId: params.caller.id,
+      callType: params.callType,
+      direction: "incoming",
+      isNative: native,
+      isDemoOrGroup,
+      remoteAccepted: false,
+      muted: false,
+      cameraOff: false,
+      facingMode: "user",
+      hasLiveVideo: isVideo,
+      hasRemoteVideo: false,
+      audioOutput: isVideo ? "speaker" : "earpiece",
+      rtcState: "idle",
+      remoteEndStatus: null,
+      errorNotice: "",
+      endReason: "",
+      localStream: null,
+      remoteStream: null,
+    };
+    this.emit();
+
+    const plugin = getNativePlugin();
+    if (!isDemoOrGroup && params.callId) {
+      // Immediately watch Firestore doc so remote hangup/cancel before Answer closes cleanly
+      const callRef = doc(firebaseDb, "calls", cleanCallId);
+      this.unsubCallDoc = onSnapshot(
+        callRef,
+        async (snap) => {
+          if (this.runToken !== token || this.snapshot.callId !== cleanCallId) {
+            return;
+          }
+          if (!snap.exists()) {
+            stopAllAppSounds();
+            this.patchSnapshot({ remoteEndStatus: "ended" });
+            await this.endCall(undefined, "remote_deleted");
+            return;
+          }
+          const data = (snap.data() || {}) as Partial<CallSignalDoc>;
+          if (data.status && !isCallDocActiveStatus(data.status)) {
+            stopAllAppSounds();
+            this.patchSnapshot({ remoteEndStatus: data.status });
+            await this.endCall(undefined, `remote_${data.status}`);
+          }
+        },
+        () => {
+          // Ignore transient listener errors while waiting for auth/network
+        }
+      );
+    }
+
+    if (native && !isDemoOrGroup && plugin?.prepareIncomingCallEngine) {
+      await plugin
+        .prepareIncomingCallEngine({
+          callId: cleanCallId,
+          isVideo,
+          lowDataMode: params.lowDataMode,
+        })
+        .catch(() => {});
+    } else if (!native && isVideo && !params.autoAccept) {
+      await this.acquireWebMedia(
+        { wantVideo: true, wantAudio: false, facing: "user" },
+        "",
+        params.cameraUnavailableText
+      );
+    }
+  }
+
+  /**
+   * Accepts an active incoming call cleanly (double-accept guarded).
+   * Stops ringtone BEFORE microphone starts and ensures video track is attached BEFORE answer.
+   */
+  async acceptIncoming(params?: {
+    permissionDeniedText?: string;
+    cameraUnavailableText?: string;
+  }): Promise<boolean> {
+    if (this.acceptInFlight) return true;
+    if (
+      this.snapshot.state === "connecting" ||
+      this.snapshot.state === "connected"
+    ) {
+      return true;
+    }
+    if (this.snapshot.state !== "incoming" || !this.snapshot.callId) {
+      return false;
+    }
+
+    this.acceptInFlight = true;
+    const token = this.runToken;
+    const callId = this.snapshot.callId;
+    const isVideo = this.snapshot.callType === "video";
+    const isDemoOrGroup = this.snapshot.isDemoOrGroup;
+    const permDeniedMsg =
+      params?.permissionDeniedText || "Microphone permission denied.";
+    const camUnavailMsg =
+      params?.cameraUnavailableText || "Camera unavailable.";
+
+    try {
+      // Stop ringtone & notification synchronously BEFORE opening microphone
+      stopAllAppSounds();
+      dismissIncomingCallOverlayNotification(callId);
+      this.patchSnapshot({
+        state: "connecting",
+        rtcState: isDemoOrGroup ? "connected" : "connecting",
+        remoteAccepted: true,
+      });
+
+      const plugin = getNativePlugin();
+      if (isDemoOrGroup) {
+        if (this.snapshot.isNative) {
+          await plugin?.setCallActive?.({ active: true, isVideo }).catch(() => {});
+        } else {
+          await this.acquireWebMedia(
+            { wantVideo: isVideo, wantAudio: true, facing: "user" },
+            permDeniedMsg,
+            camUnavailMsg
+          );
+        }
+        if (this.runToken === token) {
+          this.patchSnapshot({ state: "connected", rtcState: "connected" });
+        }
+        return true;
+      }
+
+      if (plugin?.requestCallPermissions) {
+        const perms = await plugin.requestCallPermissions({ video: isVideo });
+        if (this.runToken !== token) return false;
+        if (perms?.audioGranted === false || perms?.granted === false) {
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: permDeniedMsg,
+            endReason: permDeniedMsg,
+          });
+          return false;
+        }
+        if (isVideo && perms?.cameraGranted === false) {
+          this.patchSnapshot({
+            hasLiveVideo: false,
+            errorNotice: camUnavailMsg,
+          });
+        }
+      }
+
+      if (isBrowserOffline()) {
+        const msg = "[check_online] No internet connection.";
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: msg,
+          endReason: msg,
+        });
+        return false;
+      }
+
+      const activeUser =
+        firebaseAuth.currentUser || (await waitForFirebaseAuthReady(4500));
+      if (this.runToken !== token) return false;
+      if (!activeUser) {
+        const msg = "[wait_auth] Sign-in session not ready on cold start.";
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: msg,
+          endReason: msg,
+        });
+        return false;
+      }
+
+      const callRef = doc(firebaseDb, "calls", callId);
+      let snap;
+      try {
+        snap = await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+      } catch {
+        await new Promise((r) => setTimeout(r, 350));
+        if (this.runToken !== token) return false;
+        snap = await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+      }
+
+      if (this.runToken !== token) return false;
+      if (!snap.exists()) {
+        this.patchSnapshot({
+          remoteEndStatus: "ended",
+          endReason: "Call was cancelled",
+        });
+        await this.endCall(undefined, "call_missing");
+        return false;
+      }
+
+      const data = (snap.data() || {}) as Partial<CallSignalDoc>;
+      if (data.status && !isCallDocActiveStatus(data.status)) {
+        this.patchSnapshot({
+          remoteEndStatus: data.status,
+          endReason: `Call ${data.status}`,
+        });
+        await this.endCall(undefined, `already_${data.status}`);
+        return false;
+      }
+
+      const offerSdp =
+        typeof data.offer?.sdp === "string" ? data.offer.sdp.trim() : "";
+      if (!offerSdp) {
+        const msg = "[check_offer] Missing caller SDP offer.";
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: msg,
+          endReason: msg,
+        });
+        return false;
+      }
+
+      let answerSdp = "";
+      if (this.snapshot.isNative && plugin?.acceptCallEngine) {
+        const rtcCfg = buildRtcConfiguration();
+        const sdpPromise = this.waitForNativeSdp(callId, "answerCreated");
+        const acceptedRes = await plugin.acceptCallEngine({
+          callId,
+          offerSdp,
+          isVideo,
+          lowDataMode: this.lowDataMode,
+          iceServers: rtcCfg.iceServers,
+        });
+        if (this.runToken !== token) return false;
+        if (acceptedRes && acceptedRes.ok === false) {
+          const msg = "Could not initialize call engine";
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: msg,
+            endReason: msg,
+          });
+          return false;
+        }
+        answerSdp = await sdpPromise;
+      } else {
+        const stream = await this.acquireWebMedia(
+          { wantVideo: isVideo, wantAudio: true, facing: "user" },
+          permDeniedMsg,
+          camUnavailMsg
+        );
+        if (this.runToken !== token || !stream) {
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: this.snapshot.errorNotice || permDeniedMsg,
+            endReason: permDeniedMsg,
+          });
+          return false;
+        }
+        answerSdp = await this.createWebAnswer(callId, offerSdp, isVideo, stream);
+      }
+
+      if (this.runToken !== token) return false;
+
+      await withNetworkTimeout(
+        updateDoc(callRef, {
+          status: "accepted",
+          answer: {
+            type: "answer",
+            sdp: answerSdp,
+          },
+          updatedAt: Date.now(),
+        }),
+        12_000,
+        "Accept call"
+      );
+
+      this.subscribeRemoteCandidates(callId, "callee");
+      return true;
+    } catch (err) {
+      if (this.runToken === token) {
+        const msg =
+          err instanceof Error ? err.message : "Could not accept incoming call";
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: msg,
+          endReason: msg,
+        });
+      }
+      return false;
+    } finally {
+      this.acceptInFlight = false;
+    }
+  }
+
+  async retryMediaPermission(opts: {
+    wantVideo: boolean;
+    permissionDeniedText: string;
+    cameraUnavailableText: string;
+  }): Promise<void> {
+    if (this.snapshot.isNative) {
+      const plugin = getNativePlugin();
+      const res = await plugin?.requestCallPermissions?.({
+        video: opts.wantVideo,
+      });
+      if (res?.granted) {
+        this.patchSnapshot({ errorNotice: "" });
+      }
+      return;
+    }
+    await this.acquireWebMedia(
+      {
+        wantVideo: opts.wantVideo,
+        wantAudio: this.snapshot.state !== "incoming",
+        facing: this.snapshot.facingMode,
+      },
+      opts.permissionDeniedText,
+      opts.cameraUnavailableText
+    );
+  }
+
+  setMuted(muted: boolean): void {
+    this.patchSnapshot({ muted });
+    if (this.snapshot.isNative) {
+      void getNativePlugin()?.setCallMicMuted?.({ muted });
+    } else if (this.webLocalStream) {
+      this.webLocalStream.getAudioTracks().forEach((tr) => {
+        tr.enabled = !muted;
+      });
+    }
+  }
+
+  async setCameraOff(off: boolean): Promise<void> {
+    this.patchSnapshot({ cameraOff: off });
+    if (this.snapshot.isNative) {
+      void getNativePlugin()?.setCallCameraEnabled?.({ enabled: !off });
+      return;
+    }
+    if (this.webLocalStream) {
+      this.webLocalStream.getVideoTracks().forEach((tr) => {
+        tr.enabled = !off;
+      });
+    }
+  }
+
+  async flipCamera(): Promise<void> {
+    const nextFacing =
+      this.snapshot.facingMode === "user" ? "environment" : "user";
+    this.patchSnapshot({ facingMode: nextFacing, cameraOff: false });
+    if (this.snapshot.isNative) {
+      void getNativePlugin()?.switchCallCamera?.();
+      return;
+    }
+    const stream = await this.acquireWebMedia(
+      {
+        wantVideo: true,
+        wantAudio: this.snapshot.state !== "incoming",
+        facing: nextFacing,
+      },
+      "",
+      ""
+    );
+    if (stream && this.webPc) {
+      const newVideo = stream.getVideoTracks()[0];
+      if (newVideo) {
+        const sender = this.webPc
+          .getSenders()
+          .find((s) => s.track?.kind === "video");
+        if (sender) {
+          await sender.replaceTrack(newVideo).catch(() => {});
+        }
+      }
+    }
+  }
+
+  async setAudioOutput(
+    mode: AudioOutputMode
+  ): Promise<{ ok: boolean; mode: AudioOutputMode; error?: string }> {
+    const now = Date.now();
+    if (now - this.lastRouteSwitchAtMs < 280) {
+      return { ok: true, mode: this.snapshot.audioOutput };
+    }
+    this.lastRouteSwitchAtMs = now;
+    const prevMode = this.snapshot.audioOutput;
+    const plugin = getNativePlugin();
+
+    if (this.snapshot.isNative && plugin?.setAudioOutputMode) {
+      if (mode === "bluetooth" && plugin.requestBluetoothPermission) {
+        const bt = await plugin.requestBluetoothPermission();
+        if (!bt?.granted) {
+          return {
+            ok: false,
+            mode: prevMode,
+            error: "bluetooth_permission_missing",
+          };
+        }
+      }
+      this.patchSnapshot({ audioOutput: mode });
+      const res = await plugin.setAudioOutputMode({ mode }).catch(() => null);
+      if (res && typeof res === "object") {
+        const applied = (res.mode || prevMode) as AudioOutputMode;
+        if (res.ok === false || res.rolledBack) {
+          this.patchSnapshot({ audioOutput: applied });
+          return { ok: false, mode: applied, error: res.error || "rollback" };
+        }
+        this.patchSnapshot({ audioOutput: applied });
+        return { ok: true, mode: applied };
+      }
+      return { ok: true, mode };
+    }
+
+    this.patchSnapshot({ audioOutput: mode });
+    return { ok: true, mode };
+  }
+
+  syncVideoLayout(layout: VideoOverlayLayoutParams): void {
+    if (!this.snapshot.isNative) {
+      setWebViewVideoTransparencyClass(false);
+      return;
+    }
+    const show =
+      layout.visible &&
+      this.snapshot.callType === "video" &&
+      this.snapshot.state !== "idle" &&
+      this.snapshot.state !== "ended";
+    setWebViewVideoTransparencyClass(show);
+    void getNativePlugin()?.setVideoOverlayLayout?.({
+      ...layout,
+      visible: show,
+    });
+  }
+
+  updateLowDataMode(lowDataMode: boolean): void {
+    this.lowDataMode = lowDataMode;
+    if (this.snapshot.isNative) {
+      void getNativePlugin()?.setCallLowDataMode?.({ lowDataMode });
+    } else if (this.webPc) {
+      void applyAdaptiveRtcBitrates(this.webPc, lowDataMode);
+    }
+  }
+
+  /**
+   * Ends the current call and releases EVERY resource (PeerConnection, tracks, capturer,
+   * renderer, audio focus, Firestore watchers, and dial tones) before returning to idle.
+   */
+  async endCall(
+    signalTerminalStatus?: Extract<
+      CallSignalStatus,
+      "ended" | "rejected" | "missed" | "busy"
+    >,
+    reason = "ended"
+  ): Promise<void> {
+    const activeCallId = this.snapshot.callId;
+    const isCaller = this.snapshot.direction === "outgoing";
+    const isDemoOrGroup = this.snapshot.isDemoOrGroup;
+    const wasIdle = this.snapshot.state === "idle";
+
+    this.runToken += 1;
+    this.acceptInFlight = false;
+    this.answerApplied = false;
+
+    if (this.webDemoTimer) {
+      clearTimeout(this.webDemoTimer);
+      this.webDemoTimer = null;
+    }
+
+    if (this.pendingSdpPromise) {
+      clearTimeout(this.pendingSdpPromise.timer);
+      this.pendingSdpPromise = null;
+    }
+
+    stopAllAppSounds();
+    if (activeCallId) {
+      dismissIncomingCallOverlayNotification(activeCallId);
+    }
+
+    this.cleanupFirestoreSubscriptions();
+    this.closeWebRtcResources();
+    setWebViewVideoTransparencyClass(false);
+
+    const plugin = getNativePlugin();
+    if (plugin?.endCallEngine) {
+      void plugin.endCallEngine({ callId: activeCallId, reason }).catch(() => {});
+    } else if (plugin?.setCallActive) {
+      void plugin.setCallActive({ active: false, isVideo: false }).catch(() => {});
+    }
+
+    if (!wasIdle) {
+      this.snapshot = {
+        ...this.createIdleSnapshot(),
+        state: "ended",
+        rtcState: "closed",
+        endReason: reason,
+        remoteEndStatus: this.snapshot.remoteEndStatus,
+      };
+      this.emit();
+      this.snapshot = this.createIdleSnapshot();
+      this.emit();
+    }
+
+    if (signalTerminalStatus && activeCallId && !isDemoOrGroup) {
+      await endCallSignal(activeCallId, signalTerminalStatus, isCaller);
+    }
+  }
+
+  // =========================================================================
+  // Single Web-Browser Fallback PeerConnection (used ONLY outside Android APK)
+  // =========================================================================
+
+  private async acquireWebMedia(
+    opts: { wantVideo: boolean; wantAudio: boolean; facing: "user" | "environment" },
+    permDeniedText: string,
+    camUnavailableText: string
+  ): Promise<MediaStream | null> {
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      if (camUnavailableText) this.patchSnapshot({ errorNotice: camUnavailableText });
+      return null;
+    }
+
+    if (this.webLocalStream) {
+      this.webLocalStream.getTracks().forEach((tr) => {
+        try {
+          tr.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      this.webLocalStream = null;
+    }
+
+    const audioC: boolean | MediaTrackConstraints = opts.wantAudio
+      ? buildCallAudioConstraints()
+      : false;
+    const videoC: boolean | MediaTrackConstraints = opts.wantVideo
+      ? buildAdaptiveVideoConstraints(opts.facing, this.lowDataMode)
+      : false;
+
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: audioC,
+        video: videoC,
+      });
+    } catch {
+      if (opts.wantVideo) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: opts.wantAudio,
+            video: true,
+          });
+        } catch {
+          if (opts.wantAudio) {
+            try {
+              stream = await navigator.mediaDevices.getUserMedia({
+                audio: true,
+                video: false,
+              });
+              if (camUnavailableText) {
+                this.patchSnapshot({ errorNotice: camUnavailableText });
+              }
+            } catch {
+              if (permDeniedText) {
+                this.patchSnapshot({ errorNotice: permDeniedText });
+              }
+              return null;
+            }
+          } else {
+            if (camUnavailableText) {
+              this.patchSnapshot({ errorNotice: camUnavailableText });
+            }
+            return null;
+          }
+        }
+      } else {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: false,
+          });
+        } catch {
+          if (permDeniedText) {
+            this.patchSnapshot({ errorNotice: permDeniedText });
+          }
+          return null;
+        }
+      }
+    }
+
+    if (!stream) return null;
+    enforceCallAudioTrackProcessing(stream);
+    stream.getAudioTracks().forEach((tr) => {
+      tr.enabled = !this.snapshot.muted;
+    });
+    stream.getVideoTracks().forEach((tr) => {
+      tr.enabled = !this.snapshot.cameraOff;
+    });
+    this.webLocalStream = stream;
+    const hasVideo = stream
+      .getVideoTracks()
+      .some((tr) => tr.readyState === "live");
+    this.patchSnapshot({
+      localStream: stream,
+      hasLiveVideo: hasVideo,
+    });
+    return stream;
+  }
+
+  private ensureWebPeerConnection(
+    callId: string,
+    role: "caller" | "callee",
+    localStream: MediaStream
+  ): RTCPeerConnection {
+    if (this.webPc) {
+      this.closeWebPeerConnectionOnly();
+    }
+    const pc = new RTCPeerConnection(buildRtcConfiguration());
+    this.webPc = pc;
+    this.webRemoteStream = new MediaStream();
+    this.webRemoteDescriptionApplied = false;
+    this.webIceRestartAttempted = false;
+    this.webPendingRemoteCands = [];
+
+    // Attach ALL local audio & video tracks BEFORE offer/answer
+    localStream.getTracks().forEach((track) => {
+      if (track.kind === "audio" && "contentHint" in track) {
+        try {
+          track.contentHint = "speech";
+        } catch {
+          // Ignore
+        }
+      }
+      pc.addTrack(track, localStream);
+    });
+    void applyAdaptiveRtcBitrates(pc, this.lowDataMode);
+
+    pc.ontrack = (event) => {
+      if (this.webPc !== pc || !this.webRemoteStream) return;
+      const incoming = event.streams?.[0]?.getTracks() || (event.track ? [event.track] : []);
+      for (const tr of incoming) {
+        if (!this.webRemoteStream.getTracks().some((t) => t.id === tr.id)) {
+          this.webRemoteStream.addTrack(tr);
+        }
+      }
+      const nextStream = new MediaStream(this.webRemoteStream.getTracks());
+      this.webRemoteStream = nextStream;
+      const hasRemoteVid = nextStream
+        .getVideoTracks()
+        .some((tr) => tr.readyState === "live");
+      this.patchSnapshot({
+        remoteStream: nextStream,
+        hasRemoteVideo: hasRemoteVid,
+      });
+    };
+
+    const candSub = role === "caller" ? "callerCandidates" : "calleeCandidates";
+    pc.onicecandidate = (ev) => {
+      if (this.webPc !== pc || !ev.candidate) return;
+      const uid = firebaseAuth.currentUser?.uid;
+      if (!uid) return;
+      const j = ev.candidate.toJSON();
+      if (!j.candidate) return;
+      const payload: IceCandidatePayload = {
+        candidate: j.candidate.slice(0, 2048),
+        sdpMid: j.sdpMid ?? "0",
+        sdpMLineIndex: typeof j.sdpMLineIndex === "number" ? j.sdpMLineIndex : 0,
+        usernameFragment: j.usernameFragment ?? null,
+        senderId: uid,
+        createdAt: Date.now(),
+      };
+      void addDoc(collection(firebaseDb, "calls", callId, candSub), payload).catch(
+        () => {}
+      );
+    };
+
+    const handleChange = () => {
+      if (this.webPc !== pc) return;
+      const ice = pc.iceConnectionState;
+      const conn = pc.connectionState;
+      if (ice === "connected" || ice === "completed" || conn === "connected") {
+        if (this.webReconnectTimer !== null) {
+          clearTimeout(this.webReconnectTimer);
+          this.webReconnectTimer = null;
+        }
+        this.webIceRestartAttempted = false;
+        stopAllAppSounds();
+        this.patchSnapshot({
+          state: "connected",
+          rtcState: "connected",
+          remoteAccepted: true,
+        });
+      } else if (ice === "disconnected" || conn === "disconnected") {
+        this.patchSnapshot({ rtcState: "reconnecting" });
+        if (this.webReconnectTimer === null) {
+          this.webReconnectTimer = window.setTimeout(() => {
+            this.webReconnectTimer = null;
+            if (this.webPc === pc && !this.webIceRestartAttempted) {
+              this.webIceRestartAttempted = true;
+              pc.restartIce?.();
+            }
+          }, 4000);
+        }
+      } else if (ice === "failed" || conn === "failed") {
+        this.patchSnapshot({ rtcState: "failed" });
+      } else if (ice === "checking" || conn === "connecting") {
+        this.patchSnapshot({ rtcState: "connecting" });
+      }
+    };
+
+    pc.oniceconnectionstatechange = handleChange;
+    pc.onconnectionstatechange = handleChange;
+    return pc;
+  }
+
+  private async createWebOffer(
+    callId: string,
+    isVideo: boolean,
+    localStream: MediaStream
+  ): Promise<string> {
+    const pc = this.ensureWebPeerConnection(callId, "caller", localStream);
+    const rawOffer = await pc.createOffer({
+      offerToReceiveAudio: true,
+      offerToReceiveVideo: isVideo,
+    });
+    const tuned = optimizeWebSdpForSpeech(rawOffer.sdp || "");
+    try {
+      await pc.setLocalDescription({ type: "offer", sdp: tuned });
+      return tuned;
+    } catch {
+      await pc.setLocalDescription(rawOffer);
+      return rawOffer.sdp || "";
+    }
+  }
+
+  private async applyWebRemoteAnswer(sdp: string): Promise<void> {
+    if (!this.webPc || this.webPc.currentRemoteDescription) return;
+    await this.webPc.setRemoteDescription(
+      new RTCSessionDescription({ type: "answer", sdp })
+    );
+    this.webRemoteDescriptionApplied = true;
+    await this.flushWebRemoteCandidates();
+  }
+
+  private async createWebAnswer(
+    callId: string,
+    offerSdp: string,
+    _isVideo: boolean,
+    localStream: MediaStream
+  ): Promise<string> {
+    const pc = this.ensureWebPeerConnection(callId, "callee", localStream);
+    await pc.setRemoteDescription(
+      new RTCSessionDescription({ type: "offer", sdp: offerSdp })
+    );
+    this.webRemoteDescriptionApplied = true;
+    await this.flushWebRemoteCandidates();
+
+    const rawAnswer = await pc.createAnswer();
+    const tuned = optimizeWebSdpForSpeech(rawAnswer.sdp || "");
+    try {
+      await pc.setLocalDescription({ type: "answer", sdp: tuned });
+      return tuned;
+    } catch {
+      await pc.setLocalDescription(rawAnswer);
+      return rawAnswer.sdp || "";
+    }
+  }
+
+  private async enqueueOrAddWebIceCandidate(
+    cand: RTCIceCandidateInit
+  ): Promise<void> {
+    if (!this.webPc) return;
+    if (!this.webRemoteDescriptionApplied || !this.webPc.remoteDescription) {
+      this.webPendingRemoteCands.push(cand);
+      return;
+    }
+    try {
+      await this.webPc.addIceCandidate(new RTCIceCandidate(cand));
+    } catch {
+      // Ignore invalid or duplicate ICE
+    }
+  }
+
+  private async flushWebRemoteCandidates(): Promise<void> {
+    if (!this.webPc || !this.webPc.remoteDescription) return;
+    const list = this.webPendingRemoteCands.splice(0);
+    for (const c of list) {
+      try {
+        await this.webPc.addIceCandidate(new RTCIceCandidate(c));
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  private closeWebPeerConnectionOnly(): void {
+    if (this.webReconnectTimer !== null) {
+      clearTimeout(this.webReconnectTimer);
+      this.webReconnectTimer = null;
+    }
+    if (this.webPc) {
+      try {
+        this.webPc.ontrack = null;
+        this.webPc.onicecandidate = null;
+        this.webPc.oniceconnectionstatechange = null;
+        this.webPc.onconnectionstatechange = null;
+        this.webPc.close();
+      } catch {
+        // Ignore
+      }
+      this.webPc = null;
+    }
+    this.webPendingRemoteCands = [];
+    this.webRemoteDescriptionApplied = false;
+  }
+
+  private closeWebRtcResources(): void {
+    this.closeWebPeerConnectionOnly();
+    if (this.webLocalStream) {
+      this.webLocalStream.getTracks().forEach((tr) => {
+        try {
+          tr.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      this.webLocalStream = null;
+    }
+    if (this.webRemoteStream) {
+      this.webRemoteStream.getTracks().forEach((tr) => {
+        try {
+          tr.stop();
+        } catch {
+          // Ignore
+        }
+      });
+      this.webRemoteStream = null;
+    }
+  }
+}
+
+export const surCallEngine = new SurCallEngineController();

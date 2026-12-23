@@ -26,6 +26,7 @@ import {
   endCallSignal,
   subscribeToIncomingCalls,
 } from "./services/webrtcCallService";
+import { surCallEngine } from "./services/callEngine";
 import {
   ensureGlobalBackListener,
   subscribeRootBackToast,
@@ -430,80 +431,9 @@ export default function App() {
 
       activeCallIdRef.current = null;
       setCallState({ peer: targetPeer, callType, direction: "outgoing" });
-      if (typeof BroadcastChannel !== "undefined") {
-        try {
-          const ch = new BroadcastChannel("sur_call_signal_v1");
-          ch.postMessage({
-            type: "call:start",
-            caller: currentSession.user,
-            calleeId: targetPeer.id,
-            callType,
-          });
-          ch.close();
-        } catch {
-          // Ignore BroadcastChannel errors in restricted webviews
-        }
-      }
     },
     [showCallBlockedNotice]
   );
-
-  // Listen for incoming SUR Audio/Video calls (BroadcastChannel across tabs + CustomEvent hook)
-  useEffect(() => {
-    const triggerIncomingCall = (caller: User | undefined, callType: "audio" | "video") => {
-      const currentSession = sessionRef.current;
-      if (!currentSession || !caller?.id || caller.id === currentSession.user.id) return;
-      if (isAppLockedRef.current || callStateRef.current) return;
-      const hiddenIds = new Set(prefsRef.current?.hiddenConversationIds || []);
-      if (hiddenIds.has(caller.id)) return;
-      const whoCanCall = prefsRef.current?.whoCanCallMe || "everyone";
-      if (whoCanCall === "nobody") return;
-      if (
-        whoCanCall === "contacts" &&
-        !contactsRef.current.some((c) => c.user.id === caller.id)
-      ) {
-        return;
-      }
-      setCallState({ peer: caller, callType, direction: "incoming" });
-    };
-
-    let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel !== "undefined") {
-      try {
-        channel = new BroadcastChannel("sur_call_signal_v1");
-        channel.onmessage = (ev) => {
-          const data = ev.data as {
-            type?: string;
-            caller?: User;
-            calleeId?: string;
-            callType?: "audio" | "video";
-          } | null;
-          if (!data || data.type !== "call:start" || !data.caller) return;
-          const myId = sessionRef.current?.user.id;
-          if (data.calleeId && myId && data.calleeId !== myId) return;
-          triggerIncomingCall(data.caller, data.callType === "video" ? "video" : "audio");
-        };
-      } catch {
-        channel = null;
-      }
-    }
-
-    const handleIncomingEvent = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ peer?: User; callType?: "audio" | "video" }>).detail;
-      if (!detail?.peer) return;
-      triggerIncomingCall(detail.peer, detail.callType === "video" ? "video" : "audio");
-    };
-    window.addEventListener("sur:incoming-call", handleIncomingEvent);
-
-    return () => {
-      window.removeEventListener("sur:incoming-call", handleIncomingEvent);
-      try {
-        channel?.close();
-      } catch {
-        // Ignore
-      }
-    };
-  }, []);
 
   useEffect(() => {
     ensureGlobalBackListener();
@@ -1990,9 +1920,7 @@ export default function App() {
             callStateRef.current = updated;
             setCallState(updated);
           } else {
-            window.dispatchEvent(
-              new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } })
-            );
+            void surCallEngine.acceptIncoming();
           }
         } else if (needsTypeUpdate) {
           const updated = { ...callStateRef.current, callType: nextType };
@@ -3298,11 +3226,11 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               const w = callWaiting;
               callWaitingRef.current = null;
               setCallWaiting(null);
-              window.dispatchEvent(new CustomEvent("sur:force-end-call-for-waiting"));
+              await surCallEngine.endCall("ended", "call_waiting_switch");
               const nextState = {
                 peer: w.caller,
                 callType: w.callType,
@@ -3314,7 +3242,7 @@ export default function App() {
               callStateRef.current = nextState;
               setTimeout(() => {
                 setCallState(nextState);
-              }, 80);
+              }, 100);
             }}
             className="shrink-0 inline-flex items-center gap-1 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white text-[11.5px] font-semibold px-2.5 py-1.5 transition"
           >

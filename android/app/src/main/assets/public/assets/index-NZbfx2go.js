@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-C23PRJs3.js","assets/volume-x-NzqJMMuB.js","assets/share-2-BRXDuUfK.js","assets/mediaCompress-Bnc_IWSj.js","assets/volume-2-CZnveFik.js","assets/ChatRoom-6FJrNpZt.js","assets/wallpaperPresets-BORuP5dO.js","assets/shield-alert-CrGgnBsA.js","assets/sparkles-CC4Cm1Dh.js","assets/VoiceCallModal-fkXONald.js","assets/smartphone-C7aDlSJv.js","assets/ProfileModal-D1fzKUeS.js","assets/AppLockScreen-Gr32nIZp.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/StatusTab-BaZgkCV4.js","assets/volume-x-CmWOqzfU.js","assets/share-2-1NpwUBVi.js","assets/mediaCompress-GkwgVk4D.js","assets/volume-2-DRMFBlT0.js","assets/ChatRoom-ifvpCcCi.js","assets/wallpaperPresets-BY8W2xoF.js","assets/shield-alert-6UXtINng.js","assets/sparkles-BfnWf6C7.js","assets/VoiceCallModal-DwFi_qjF.js","assets/smartphone-BlUpWc-d.js","assets/ProfileModal-9SOrVX8p.js","assets/AppLockScreen-Dsz_TqDG.js"])))=>i.map(i=>d[i]);
 // \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -60883,22 +60883,2139 @@ function playCallWaitingBeep(soundEnabled = true) {
 		}]);
 	} catch {}
 }
+// node_modules/firebase/app/dist/esm/index.esm.js
+/**
+* @license
+* Copyright 2020 Google LLC
+*
+* Licensed under the Apache License, Version 2.0 (the "License");
+* you may not use this file except in compliance with the License.
+* You may obtain a copy of the License at
+*
+*   http://www.apache.org/licenses/LICENSE-2.0
+*
+* Unless required by applicable law or agreed to in writing, software
+* distributed under the License is distributed on an "AS IS" BASIS,
+* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+* See the License for the specific language governing permissions and
+* limitations under the License.
+*/
+registerVersion("firebase", "13.4.0", "app");
+// src/services/firebaseClient.ts
+/**
+* Firebase configuration derived from the user's google-services.json
+* (Project ID: sur-292c2, Android package: com.sahojtechnology.sur)
+*/
+var firebaseConfig = {
+	apiKey: "AIzaSyCvi1W9zAUeLtV0_C1kaTbfAGc1_DjhagM",
+	authDomain: "sur-292c2.firebaseapp.com",
+	projectId: "sur-292c2",
+	storageBucket: "sur-292c2.firebasestorage.app",
+	messagingSenderId: "973279948379",
+	appId: "1:973279948379:android:bb16bcd972b9272c7b597e"
+};
+var firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+var firebaseAuth = getAuth(firebaseApp);
+if (typeof window !== "undefined") setPersistence(firebaseAuth, browserLocalPersistence).catch(() => {});
+var resolvedDb;
+try {
+	resolvedDb = initializeFirestore(firebaseApp, {
+		localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+		experimentalAutoDetectLongPolling: true
+	});
+} catch {
+	resolvedDb = getFirestore(firebaseApp);
+}
+var firebaseDb = resolvedDb;
+var PRESENCE_STALE_MS = 12e4;
+function isBrowserOffline() {
+	return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+async function waitForFirebaseAuthReady$1(timeoutMs = 4e3) {
+	if (firebaseAuth.currentUser) return firebaseAuth.currentUser;
+	let timer = null;
+	try {
+		await Promise.race([typeof firebaseAuth.authStateReady === "function" ? firebaseAuth.authStateReady() : Promise.resolve(), new Promise((resolve) => {
+			timer = setTimeout(resolve, timeoutMs);
+		})]);
+	} catch {} finally {
+		if (timer) clearTimeout(timer);
+	}
+	return firebaseAuth.currentUser;
+}
+function isTransientNetworkError(error) {
+	if (isBrowserOffline()) return true;
+	const code = typeof error === "object" && error !== null && "code" in error ? String(error.code || "").toLowerCase() : "";
+	const msg = (error instanceof Error ? error.message : String(error || "")).toLowerCase();
+	if (code === "unavailable" || code === "deadline-exceeded" || code === "aborted" || code === "cancelled" || code === "auth/network-request-failed" || code === "internal") return true;
+	return msg.includes("client is offline") || msg.includes("failed to fetch") || msg.includes("networkerror") || msg.includes("network request failed") || msg.includes("load failed") || msg.includes("timed out") || msg.includes("timeout") || msg.includes("unavailable") || msg.includes("econnreset") || msg.includes("internet");
+}
+async function withNetworkTimeout(promise, timeoutMs, label = "Network request") {
+	let timer = null;
+	try {
+		return await Promise.race([promise, new Promise((_, reject) => {
+			timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`${label} timed out. Please check your internet connection.`)), timeoutMs);
+		})]);
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+}
+/**
+* Evaluates whether a user is genuinely online.
+* Prevents stale "Online" status when a peer's phone loses internet or force-closes without logging out.
+*/
+function isUserEffectivelyOnline(user, now = Date.now()) {
+	if (!user || !user.online) return false;
+	if (user.id && user.id.startsWith("usr_")) return true;
+	if (typeof user.lastSeenAt === "number" && user.lastSeenAt > 0) return now - user.lastSeenAt <= PRESENCE_STALE_MS;
+	return true;
+}
+var OperationType = /* @__PURE__ */ function(OperationType) {
+	OperationType["CREATE"] = "create";
+	OperationType["UPDATE"] = "update";
+	OperationType["DELETE"] = "delete";
+	OperationType["LIST"] = "list";
+	OperationType["GET"] = "get";
+	OperationType["WRITE"] = "write";
+	return OperationType;
+}({});
+function handleFirestoreError(error, operationType, path) {
+	const errInfo = {
+		error: error instanceof Error ? error.message : String(error),
+		authInfo: {
+			userId: firebaseAuth.currentUser?.uid,
+			email: firebaseAuth.currentUser?.email,
+			emailVerified: firebaseAuth.currentUser?.emailVerified,
+			isAnonymous: firebaseAuth.currentUser?.isAnonymous,
+			tenantId: firebaseAuth.currentUser?.tenantId,
+			providerInfo: firebaseAuth.currentUser?.providerData?.map((provider) => ({
+				providerId: provider.providerId,
+				email: provider.email
+			})) || []
+		},
+		operationType,
+		path
+	};
+	console.error("Firestore Error: ", JSON.stringify(errInfo));
+	throw new Error(JSON.stringify(errInfo));
+}
+var connectionTested = false;
+async function testFirestoreConnection() {
+	if (connectionTested || isBrowserOffline()) return;
+	connectionTested = true;
+	try {
+		await withNetworkTimeout(getDocFromServer(doc(firebaseDb, "test", "connection")), 6e3, "Firestore connection test").catch(() => {});
+	} catch {}
+}
+// src/utils/audioClarity.ts
+function getNetworkConnection() {
+	if (typeof navigator === "undefined") return null;
+	const nav = navigator;
+	return nav.connection || nav.mozConnection || nav.webkitConnection || null;
+}
+/**
+* Detects whether the device is currently on a weak/constrained network
+* (lowDataMode enabled, browser Data Saver, 2G/slow-2G/3G, or < 1.5 Mbps downlink).
+*/
+function isWeakNetworkConnection(lowDataMode) {
+	const conn = getNetworkConnection();
+	if (conn) {
+		if (conn.saveData) return true;
+		if (conn.effectiveType === "slow-2g" || conn.effectiveType === "2g" || conn.effectiveType === "3g") return true;
+		if (typeof conn.downlink === "number" && conn.downlink > 0 && conn.downlink < 1.5) return true;
+	}
+	return Boolean(lowDataMode);
+}
+/**
+* Detects very slow 2G / slow-2G connections specifically.
+*/
+function isUltraWeakNetwork() {
+	const conn = getNetworkConnection();
+	if (!conn) return false;
+	if (conn.effectiveType === "slow-2g" || conn.effectiveType === "2g") return true;
+	if (typeof conn.downlink === "number" && conn.downlink > 0 && conn.downlink < .5) return true;
+	return false;
+}
+function subscribeNetworkQuality(onChange) {
+	const conn = getNetworkConnection();
+	if (!conn?.addEventListener || !conn?.removeEventListener) return () => {};
+	conn.addEventListener("change", onChange);
+	return () => conn.removeEventListener?.("change", onChange);
+}
+/**
+* Builds noise-cancelled, mono, voice-optimized getUserMedia audio constraints.
+* Works across Android WebView, Chrome, Safari, and Firefox.
+*/
+function buildCleanAudioConstraints(weakNet) {
+	return {
+		echoCancellation: true,
+		noiseSuppression: { ideal: true },
+		autoGainControl: { ideal: false },
+		channelCount: { ideal: 1 },
+		sampleRate: { ideal: weakNet ? 24e3 : 48e3 },
+		sampleSize: { ideal: 16 }
+	};
+}
+/**
+* WebRTC-safe hardware voice-isolation constraints for live Audio/Video calls.
+* Avoids forcing custom sampleRate/sampleSize so Android's native 48kHz hardware
+* AEC, Noise Suppression, and AGC run smoothly without WebView AudioTrack crashes.
+*/
+function buildCallAudioConstraints() {
+	return {
+		echoCancellation: true,
+		noiseSuppression: true,
+		autoGainControl: true,
+		channelCount: { ideal: 1 }
+	};
+}
+/**
+* Ensures acquired WebRTC microphone tracks lock onto speech mode and hardware AEC/NS/AGC.
+*/
+function enforceCallAudioTrackProcessing(stream) {
+	if (!stream) return;
+	for (const track of stream.getAudioTracks()) {
+		try {
+			if ("contentHint" in track) track.contentHint = "speech";
+		} catch {}
+		try {
+			const settings = typeof track.getSettings === "function" ? track.getSettings() : void 0;
+			if (typeof track.applyConstraints === "function" && settings && (settings.echoCancellation === false || settings.noiseSuppression === false)) track.applyConstraints({
+				echoCancellation: true,
+				noiseSuppression: true,
+				autoGainControl: true,
+				channelCount: { ideal: 1 }
+			}).catch(() => {});
+		} catch {}
+	}
+}
+/**
+* Adaptive Opus voice-note bitrate for natural, clear speech without artifacts.
+* - Ultra-weak (2G/slow-2G): 24 kbps (~3 KB/sec)
+* - Weak / Low-Data Mode:    32 kbps (~4 KB/sec)
+* - Fast Wi-Fi / 4G-5G:      48 kbps (~6 KB/sec)
+*/
+function getAdaptiveVoiceBitrate(lowDataMode) {
+	if (isUltraWeakNetwork()) return 24e3;
+	if (isWeakNetworkConnection(lowDataMode)) return 32e3;
+	return 48e3;
+}
+/**
+* Adaptive video call constraints that prioritize uninterrupted clear voice on weak networks.
+*/
+function buildAdaptiveVideoConstraints(facing, lowDataMode) {
+	if (isUltraWeakNetwork()) return {
+		facingMode: { ideal: facing },
+		width: {
+			ideal: 320,
+			max: 480
+		},
+		height: {
+			ideal: 240,
+			max: 360
+		},
+		frameRate: {
+			ideal: 12,
+			max: 15
+		}
+	};
+	if (isWeakNetworkConnection(lowDataMode)) return {
+		facingMode: { ideal: facing },
+		width: {
+			ideal: 480,
+			max: 640
+		},
+		height: {
+			ideal: 360,
+			max: 480
+		},
+		frameRate: {
+			ideal: 18,
+			max: 24
+		}
+	};
+	return {
+		facingMode: { ideal: facing },
+		width: {
+			ideal: 640,
+			max: 1280
+		},
+		height: {
+			ideal: 480,
+			max: 720
+		},
+		frameRate: {
+			ideal: 24,
+			max: 30
+		}
+	};
+}
+/**
+* Acquires a natural, echo-cancelled microphone stream for voice messages
+* without aggressive noise gating or AGC gain pumping.
+*/
+async function acquireCleanVoiceRecordingStream(lowDataMode) {
+	const weakNet = isWeakNetworkConnection(lowDataMode);
+	let rawStream;
+	try {
+		rawStream = await navigator.mediaDevices.getUserMedia({ audio: buildCleanAudioConstraints(weakNet) });
+	} catch {
+		try {
+			rawStream = await navigator.mediaDevices.getUserMedia({ audio: {
+				echoCancellation: true,
+				noiseSuppression: { ideal: true },
+				autoGainControl: { ideal: false },
+				channelCount: { ideal: 1 }
+			} });
+		} catch {
+			rawStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		}
+	}
+	for (const track of rawStream.getAudioTracks()) try {
+		if ("contentHint" in track) track.contentHint = "speech";
+	} catch {}
+	return {
+		stream: rawStream,
+		cleanup: () => {
+			rawStream.getTracks().forEach((tr) => {
+				try {
+					tr.stop();
+				} catch {}
+			});
+		}
+	};
+}
+// src/services/webrtcCallService.ts
+/**
+* On initial snapshot (app open), ignore calls older than 3 minutes so crashed old calls
+* don't ghost-ring, while tolerating normal clock skew between two Android phones.
+* Live real-time call additions after initial snapshot are NEVER rejected by local clock skew.
+*/
+var MAX_INITIAL_INCOMING_CALL_AGE_MS = 18e4;
+var STALE_CLEANUP_AGE_MS$1 = 3e5;
+/**
+* Free public STUN servers for Peer-to-Peer WebRTC NAT traversal (zero paid minutes).
+* Optional custom TURN env vars can be supplied later without code changes.
+*/
+function buildRtcConfiguration() {
+	const iceServers = [{ urls: [
+		"stun:stun.l.google.com:19302",
+		"stun:stun1.l.google.com:19302",
+		"stun:stun.cloudflare.com:3478"
+	] }];
+	const env = {
+		"BASE_URL": "/",
+		"DEV": false,
+		"MODE": "production",
+		"PROD": true,
+		"SSR": false
+	};
+	const turnUrl = env?.VITE_SUR_TURN_URL?.trim();
+	if (turnUrl) iceServers.push({
+		urls: turnUrl.split(",").map((u) => u.trim()).filter(Boolean),
+		username: env?.VITE_SUR_TURN_USERNAME || void 0,
+		credential: env?.VITE_SUR_TURN_CREDENTIAL || void 0
+	});
+	return {
+		iceServers,
+		iceCandidatePoolSize: 2,
+		bundlePolicy: "max-bundle",
+		rtcpMuxPolicy: "require"
+	};
+}
+function toCallMillis(value, fallback) {
+	if (typeof value === "number" && Number.isFinite(value)) return value;
+	if (typeof value === "string" && value.trim()) {
+		const parsed = Number(value);
+		if (Number.isFinite(parsed)) return parsed;
+	}
+	if (value && typeof value === "object" && "toMillis" in value && typeof value.toMillis === "function") {
+		const ms = value.toMillis();
+		if (Number.isFinite(ms)) return ms;
+	}
+	return fallback;
+}
+/**
+* Apply low-network adaptive bitrate limits to WebRTC senders so voice stays crystal-clear
+* even on slow 2G/3G/4G connections.
+*/
+async function applyAdaptiveRtcBitrates(pc, lowDataMode) {
+	const ultraWeak = isUltraWeakNetwork();
+	const weak = isWeakNetworkConnection(lowDataMode);
+	const senders = pc.getSenders();
+	for (const sender of senders) {
+		const track = sender.track;
+		if (!track || typeof sender.getParameters !== "function") continue;
+		try {
+			const params = sender.getParameters();
+			if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+			if (track.kind === "audio") params.encodings[0].maxBitrate = ultraWeak ? 16e3 : weak ? 22e3 : 32e3;
+			else if (track.kind === "video") {
+				params.encodings[0].maxBitrate = ultraWeak ? 16e4 : weak ? 38e4 : 95e4;
+				params.encodings[0].maxFramerate = ultraWeak ? 12 : weak ? 18 : 24;
+			}
+			await sender.setParameters(params);
+		} catch {}
+	}
+}
+/**
+* Deletes a call document and its ICE candidate subcollections to keep Firestore clean & low-quota.
+*/
+async function cleanupCallDocument(callId) {
+	if (!callId || !firebaseAuth.currentUser) return;
+	try {
+		const callRef = doc(firebaseDb, "calls", callId);
+		const [callerCands, calleeCands] = await Promise.all([getDocs(collection(callRef, "callerCandidates")).catch(() => null), getDocs(collection(callRef, "calleeCandidates")).catch(() => null)]);
+		const deletions = [];
+		callerCands?.forEach((snap) => {
+			deletions.push(deleteDoc(snap.ref).catch(() => {}));
+		});
+		calleeCands?.forEach((snap) => {
+			deletions.push(deleteDoc(snap.ref).catch(() => {}));
+		});
+		await Promise.all(deletions);
+		await deleteDoc(callRef).catch(() => {});
+	} catch {}
+}
+/**
+* Updates a call document status to a terminal state (ended, rejected, missed, busy)
+* so the remote device immediately stops ringing or closes the call.
+*/
+async function endCallSignal(callId, status = "ended", scheduleDelete = false) {
+	if (!callId) return;
+	const uid = firebaseAuth.currentUser?.uid;
+	if (!uid) return;
+	try {
+		await updateDoc(doc(firebaseDb, "calls", callId), {
+			status,
+			endedBy: uid,
+			updatedAt: Date.now()
+		});
+		if (scheduleDelete) window.setTimeout(() => {
+			cleanupCallDocument(callId);
+		}, 6e3);
+	} catch {}
+}
+/**
+* Subscribes to live incoming calls addressed to `currentUserId` via Firestore.
+* Uses a single-field `calleeId` query (zero composite index needed) and sorts newest-first
+* so lingering old call docs can NEVER starve new incoming calls, and live incoming calls
+* are never dropped due to clock differences between two phones.
+*/
+function subscribeToIncomingCalls(currentUserId, onIncomingCall, resolvePeerFromLocalContacts) {
+	if (!currentUserId) return () => {};
+	const handledCallIds = /* @__PURE__ */ new Set();
+	const q = query(collection(firebaseDb, "calls"), where("calleeId", "==", currentUserId), limit(50));
+	let disposed = false;
+	let activeUnsub = null;
+	let retryTimer = null;
+	let retryDelayMs = 2e3;
+	let initialSnapshotHandled = false;
+	const processRingingCandidates = (docs) => {
+		const now = Date.now();
+		const sorted = [...docs].sort((a, b) => {
+			const ta = toCallMillis(a.data?.createdAt, 0);
+			return toCallMillis(b.data?.createdAt, 0) - ta;
+		});
+		let dispatchedOne = false;
+		for (const item of sorted) {
+			const data = item.data || {};
+			const callId = typeof data.id === "string" && data.id.trim() ? data.id.trim() : item.id;
+			if (!callId) continue;
+			const createdAt = toCallMillis(data.createdAt, now);
+			const updatedAt = toCallMillis(data.updatedAt, createdAt);
+			if (data.status !== "ringing") {
+				if (now - updatedAt > STALE_CLEANUP_AGE_MS$1) cleanupCallDocument(callId);
+				continue;
+			}
+			if (handledCallIds.has(callId)) continue;
+			if (!data.callerId || data.callerId === currentUserId) continue;
+			if (!item.isLiveAddition && now - createdAt > MAX_INITIAL_INCOMING_CALL_AGE_MS) {
+				handledCallIds.add(callId);
+				endCallSignal(callId, "missed", true);
+				continue;
+			}
+			if (dispatchedOne) {
+				handledCallIds.add(callId);
+				endCallSignal(callId, "missed", true);
+				continue;
+			}
+			handledCallIds.add(callId);
+			dispatchedOne = true;
+			const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
+			const caller = knownPeer ? {
+				...knownPeer,
+				name: knownPeer.name || data.callerName || "SUR User",
+				avatar: knownPeer.avatar || data.callerAvatar || "",
+				phone: knownPeer.phone || data.callerPhone || ""
+			} : {
+				id: data.callerId,
+				name: data.callerName || "SUR User",
+				phone: data.callerPhone || "",
+				countryCode: "",
+				avatar: data.callerAvatar || "",
+				status: "Available on SUR",
+				preferredLanguage: "en",
+				online: true,
+				createdAt,
+				lastSeenAt: now
+			};
+			onIncomingCall({
+				callId,
+				callType: data.callType === "video" ? "video" : "audio",
+				caller,
+				createdAt
+			});
+		}
+	};
+	const attach = () => {
+		if (disposed || !firebaseAuth.currentUser) return;
+		if (activeUnsub) {
+			try {
+				activeUnsub();
+			} catch {}
+			activeUnsub = null;
+		}
+		initialSnapshotHandled = false;
+		activeUnsub = onSnapshot(q, (snapshot) => {
+			if (disposed || !firebaseAuth.currentUser) return;
+			retryDelayMs = 2e3;
+			const isInitial = !initialSnapshotHandled;
+			initialSnapshotHandled = true;
+			const candidates = [];
+			if (isInitial) for (const d of snapshot.docs) candidates.push({
+				id: d.id,
+				data: d.data(),
+				isLiveAddition: false
+			});
+			else for (const change of snapshot.docChanges()) {
+				if (change.type !== "added" && change.type !== "modified") continue;
+				candidates.push({
+					id: change.doc.id,
+					data: change.doc.data(),
+					isLiveAddition: change.type === "added"
+				});
+			}
+			if (candidates.length > 0) processRingingCandidates(candidates);
+		}, (err) => {
+			console.warn("Incoming call listener error:", err?.message || err);
+			if (disposed || !firebaseAuth.currentUser) return;
+			if (retryTimer) clearTimeout(retryTimer);
+			const delay = retryDelayMs;
+			retryDelayMs = Math.min(12e3, retryDelayMs * 2);
+			retryTimer = setTimeout(() => {
+				retryTimer = null;
+				if (!disposed) attach();
+			}, delay);
+		});
+	};
+	attach();
+	const checkPendingCallsOnResume = () => {
+		if (disposed || !firebaseAuth.currentUser || isBrowserOffline()) return;
+		getDocs(q).then((snap) => {
+			if (disposed) return;
+			const candidates = snap.docs.map((d) => ({
+				id: d.id,
+				data: d.data(),
+				isLiveAddition: false
+			}));
+			if (candidates.length > 0) processRingingCandidates(candidates);
+		}).catch(() => {
+			if (!disposed) attach();
+		});
+	};
+	const handleOnline = () => {
+		if (!disposed) {
+			retryDelayMs = 2e3;
+			attach();
+		}
+	};
+	const handleVisibility = () => {
+		if (!disposed && document.visibilityState === "visible") checkPendingCallsOnResume();
+	};
+	if (typeof window !== "undefined") window.addEventListener("online", handleOnline);
+	if (typeof document !== "undefined") document.addEventListener("visibilitychange", handleVisibility);
+	return () => {
+		disposed = true;
+		if (retryTimer) clearTimeout(retryTimer);
+		if (typeof window !== "undefined") window.removeEventListener("online", handleOnline);
+		if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handleVisibility);
+		activeUnsub?.();
+		activeUnsub = null;
+	};
+}
+// src/utils/notifications.ts
+function getSurBackPlugin() {
+	if (typeof window === "undefined") return null;
+	return window.Capacitor?.Plugins?.SurBack || null;
+}
+function hasNativeMessageNotification() {
+	return Boolean(getSurBackPlugin()?.showMessageNotification);
+}
+function isAppBackgrounded() {
+	if (typeof document === "undefined") return false;
+	if (document.visibilityState === "hidden") return true;
+	if (typeof document.hasFocus === "function" && !document.hasFocus()) return true;
+	return false;
+}
+async function requestAppNotificationPermissions() {
+	const nativePlugin = getSurBackPlugin();
+	if (nativePlugin?.requestNotificationPermission) {
+		try {
+			await nativePlugin.requestNotificationPermission();
+		} catch {}
+		return;
+	}
+	if (typeof window !== "undefined" && "Notification" in window) try {
+		if (Notification.permission === "default") await Notification.requestPermission();
+	} catch {}
+}
+function formatIncomingMessagePreview(msg, t) {
+	if (msg.isPrivate) return t.chatRoom.newMessageNotification;
+	if (msg.type === "voice") return msg.durationSec ? `${t.chats.voiceMessagePreview} · ${msg.durationSec}s` : t.chats.voiceMessagePreview;
+	if (msg.type === "image") return msg.text?.trim() ? `${t.chatRoom.photoLabel}: ${msg.text.trim()}` : t.chatRoom.photoLabel;
+	if (msg.type === "video") return msg.text?.trim() ? `${t.chatRoom.videoLabel}: ${msg.text.trim()}` : t.chatRoom.videoLabel;
+	if (msg.type === "file") return msg.fileName || t.chatRoom.documentLabel;
+	if (msg.type === "location") return t.chatRoom.sharedLocationLabel;
+	if (msg.type === "contact") return msg.text?.trim() || t.chatRoom.attachContacts;
+	if (msg.type === "missed_call") {
+		if (msg.text === "Outgoing Audio Call (Busy)" || msg.text === "Outgoing Video Call (Busy)") return msg.callType === "video" ? t.chatRoom.outgoingVideoCallBusy : t.chatRoom.outgoingAudioCallBusy;
+		if (msg.text === "Declined Audio Call" || msg.text === "Declined Video Call") return msg.callType === "video" ? t.chatRoom.declinedVideoCall : t.chatRoom.declinedAudioCall;
+		return msg.callType === "video" ? t.chatRoom.missedVideoCall : t.chatRoom.missedAudioCall;
+	}
+	return msg.text?.trim() || t.chatRoom.newMessageNotification;
+}
+function dispatchBackgroundMessageNotification(params) {
+	const { senderName, body, peerId, iconUrl, soundEnabled, vibrationEnabled, messageTone = "sur_note", onSelectPeer } = params;
+	const nativePlugin = getSurBackPlugin();
+	if (nativePlugin?.showMessageNotification) {
+		nativePlugin.showMessageNotification({
+			title: senderName || "SUR",
+			body: body || "New message",
+			peerId,
+			sound: soundEnabled,
+			vibrate: vibrationEnabled,
+			messageTone
+		}).catch(() => {});
+		return;
+	}
+	if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") try {
+		const notif = new Notification(senderName || "SUR", {
+			body: body || "New message",
+			icon: iconUrl,
+			badge: iconUrl,
+			tag: `sur_msg_${peerId}`,
+			silent: !soundEnabled
+		});
+		notif.onclick = () => {
+			try {
+				window.focus();
+				onSelectPeer?.(peerId);
+				notif.close();
+			} catch {}
+		};
+	} catch {}
+}
+function clearNativeMessageNotifications(peerId) {
+	const nativePlugin = getSurBackPlugin();
+	if (nativePlugin?.clearMessageNotifications) nativePlugin.clearMessageNotifications(peerId ? { peerId } : void 0).catch(() => {});
+}
+function hasNativeIncomingCallNotification() {
+	return Boolean(getSurBackPlugin()?.showIncomingCallNotification);
+}
+var activeBrowserCallNotifications = /* @__PURE__ */ new Map();
+function showIncomingCallOverlayNotification(params) {
+	const nativePlugin = getSurBackPlugin();
+	if (nativePlugin?.showIncomingCallNotification) {
+		nativePlugin.showIncomingCallNotification({
+			callId: params.callId,
+			callerId: params.callerId,
+			callerName: params.callerName || "SUR User",
+			callerPhone: params.callerPhone || "",
+			callerAvatar: params.iconUrl || "",
+			callType: params.callType,
+			sound: params.soundEnabled,
+			vibrate: params.vibrationEnabled
+		}).catch(() => {});
+		return;
+	}
+	if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") try {
+		activeBrowserCallNotifications.get(params.callId)?.close();
+		const notif = new Notification(params.title || params.callerName || "SUR", {
+			body: params.body,
+			icon: params.iconUrl,
+			badge: params.iconUrl,
+			tag: `sur_call_${params.callId}`,
+			requireInteraction: true,
+			silent: true
+		});
+		activeBrowserCallNotifications.set(params.callId, notif);
+		notif.onclose = () => {
+			activeBrowserCallNotifications.delete(params.callId);
+		};
+		notif.onclick = () => {
+			try {
+				window.focus();
+				params.onFocusCall?.();
+				notif.close();
+			} catch {}
+		};
+	} catch {}
+}
+function dismissIncomingCallOverlayNotification(callId) {
+	if (callId) {
+		const notif = activeBrowserCallNotifications.get(callId);
+		if (notif) {
+			try {
+				notif.close();
+			} catch {}
+			activeBrowserCallNotifications.delete(callId);
+		}
+	} else {
+		for (const notif of activeBrowserCallNotifications.values()) try {
+			notif.close();
+		} catch {}
+		activeBrowserCallNotifications.clear();
+	}
+	const nativePlugin = getSurBackPlugin();
+	if (nativePlugin?.dismissIncomingCallNotification) nativePlugin.dismissIncomingCallNotification(callId ? { callId } : void 0).catch(() => {});
+}
+async function syncNativeCallWatchCredentials(opts) {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.syncCallWatchCredentials) return;
+	try {
+		await nativePlugin.syncCallWatchCredentials(opts);
+	} catch {}
+}
+function syncNativeBlockedIds(blockedIds) {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.saveBlockedUsers) return;
+	const csv = blockedIds.map((id) => String(id || "").trim()).filter(Boolean).join(",");
+	nativePlugin.saveBlockedUsers({ blockedIdsCsv: csv }).catch(() => {});
+}
+function clearNativeCallWatchCredentials() {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.clearCallWatchCredentials) return;
+	nativePlugin.clearCallWatchCredentials().catch(() => {});
+}
+async function consumePendingNativeCallAction() {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.consumePendingCallAction) return null;
+	try {
+		const res = await nativePlugin.consumePendingCallAction();
+		if (!res?.hasAction || !res.callId || !res.action) return null;
+		return {
+			action: res.action === "accept" || res.action === "decline" ? res.action : "incoming",
+			callId: res.callId,
+			callerId: res.callerId,
+			callerName: res.callerName,
+			callerPhone: res.callerPhone,
+			callType: res.callType === "video" ? "video" : "audio"
+		};
+	} catch {
+		return null;
+	}
+}
+function notifyNativeAppForeground(foreground) {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.setAppForeground) return;
+	nativePlugin.setAppForeground({ foreground }).catch(() => {});
+}
+async function getNativeFcmTokenDetailed() {
+	const nativePlugin = getSurBackPlugin();
+	if (!nativePlugin?.getFcmToken) return {
+		token: "",
+		error: "no_native_plugin"
+	};
+	try {
+		const res = await nativePlugin.getFcmToken();
+		const token = typeof res?.token === "string" ? res.token.trim() : "";
+		const error = typeof res?.error === "string" && res.error.trim() ? res.error.trim() : void 0;
+		return {
+			token,
+			...error ? { error } : {}
+		};
+	} catch (err) {
+		return {
+			token: "",
+			error: err instanceof Error ? err.message.slice(0, 80) : "get_fcm_threw"
+		};
+	}
+}
+// src/utils/apiUrl.ts
+function normalizeApiBaseUrl(raw) {
+	const trimmed = (raw || "").trim().replace(/\/+$/, "");
+	if (!trimmed) return "";
+	if (/^https?:\/\//i.test(trimmed)) try {
+		const parsed = new URL(trimmed);
+		if (parsed.protocol === "http:" && !/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname)) parsed.protocol = "https:";
+		return parsed.toString().replace(/\/+$/, "");
+	} catch {
+		return trimmed;
+	}
+	if (/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(trimmed)) return `https://${trimmed}`.replace(/\/+$/, "");
+	return trimmed;
+}
+var API_BASE_URL = normalizeApiBaseUrl(void 0);
+var localFallbackActivated = false;
+function isStandaloneNative() {
+	if (localFallbackActivated) return true;
+	if (API_BASE_URL) return false;
+	if (typeof window === "undefined") return false;
+	if (window.Capacitor?.isNativePlatform?.()) return true;
+	const { protocol, host } = window.location;
+	if (protocol === "capacitor:" || protocol === "file:") return true;
+	if (protocol === "https:" && host === "localhost") return true;
+	return false;
+}
+function apiUrl(path) {
+	const normalized = path.startsWith("/") ? path : `/${path}`;
+	return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
+}
+// src/utils/pushSender.ts
+var warnedMissingPushServer = false;
+async function checkRecipientAllowsDelivery(targetUserId) {
+	const cleanTarget = (targetUserId || "").trim();
+	if (!cleanTarget || cleanTarget.startsWith("grp_")) return { allowed: true };
+	if (isBrowserOffline() || isStandaloneNative()) return { allowed: true };
+	const user = firebaseAuth.currentUser;
+	if (!user || user.uid === cleanTarget) return { allowed: true };
+	try {
+		const idToken = await user.getIdToken();
+		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+		const timer = controller ? setTimeout(() => controller.abort(), 2e3) : null;
+		try {
+			const resp = await fetch(apiUrl("/api/push/send"), {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${idToken}`
+				},
+				body: JSON.stringify({
+					mode: "check_block",
+					targetUserId: cleanTarget
+				}),
+				...controller ? { signal: controller.signal } : {}
+			});
+			if (!resp.ok) return { allowed: true };
+			const data = await resp.json();
+			if (data?.ok === true && data?.blocked === true) return {
+				allowed: false,
+				reason: "blocked"
+			};
+			return { allowed: true };
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
+	} catch {
+		return { allowed: true };
+	}
+}
+async function registerPushTokenOnServer(fcmToken) {
+	const clean = (fcmToken || "").trim();
+	if (clean.length < 20 || isBrowserOffline() || isStandaloneNative()) return false;
+	const user = firebaseAuth.currentUser;
+	if (!user) return false;
+	try {
+		const idToken = await user.getIdToken();
+		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+		const timer = controller ? setTimeout(() => controller.abort(), 8e3) : null;
+		try {
+			const resp = await fetch(apiUrl("/api/push/send"), {
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${idToken}`
+				},
+				body: JSON.stringify({
+					mode: "register_token",
+					fcmToken: clean
+				}),
+				...controller ? { signal: controller.signal } : {}
+			});
+			if (!resp.ok) {
+				console.warn(`[SUR Push] token registration failed: HTTP ${resp.status}`);
+				return false;
+			}
+			const data = await resp.json().catch(() => null);
+			return Boolean(data?.ok === true);
+		} finally {
+			if (timer) clearTimeout(timer);
+		}
+	} catch (err) {
+		console.warn("[SUR Push] token registration error:", err instanceof Error ? err.message : "unknown");
+		return false;
+	}
+}
+function reportClientTokenErrorBestEffort(errorCode) {
+	if (isBrowserOffline() || isStandaloneNative()) return;
+	const user = firebaseAuth.currentUser;
+	if (!user) return;
+	const safeCode = (errorCode || "empty").replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 80);
+	user.getIdToken().then((idToken) => fetch(apiUrl("/api/push/send"), {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+			Authorization: `Bearer ${idToken}`
+		},
+		body: JSON.stringify({
+			mode: "client_token_status",
+			errorCode: safeCode
+		})
+	})).catch(() => {});
+}
+function sendHighPriorityPushBestEffort(payload) {
+	if (!payload.targetUserId || payload.targetUserId.startsWith("grp_")) return;
+	if (isBrowserOffline()) return;
+	if (isStandaloneNative()) {
+		if (!warnedMissingPushServer) {
+			warnedMissingPushServer = true;
+			console.warn("[SUR Push] Push skipped: VITE_API_BASE_URL (SUR_SERVER_URL) is not configured in this build.");
+		}
+		return;
+	}
+	const user = firebaseAuth.currentUser;
+	if (!user || user.uid === payload.targetUserId) return;
+	const postPushOnce = async () => {
+		const idToken = await user.getIdToken();
+		const resp = await fetch(apiUrl("/api/push/send"), {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				Authorization: `Bearer ${idToken}`
+			},
+			body: JSON.stringify(payload)
+		});
+		if (!resp.ok) {
+			const errData = await resp.json().catch(() => null);
+			if (resp.status === 503 && errData?.configured === false) {
+				console.warn(`[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid (${errData.reason || "not_configured"}).`);
+				return { retryable: false };
+			}
+			console.warn(`[SUR Push] Server returned HTTP ${resp.status} for ${payload.type} push.`);
+			return { retryable: resp.status >= 500 && resp.status !== 503 };
+		}
+		const resData = await resp.json().catch(() => null);
+		if (resData && resData.ok === false) {
+			if (resData.configured === false) console.warn("[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid.");
+			else if (resData.reason && resData.reason !== "blocked" && resData.reason !== "self") console.warn(`[SUR Push] Delivery skipped (${resData.reason}${resData.fcmErrorCode ? `: ${resData.fcmErrorCode}` : ""}).`);
+			return { retryable: false };
+		}
+		return { retryable: false };
+	};
+	postPushOnce().then((outcome) => {
+		if (outcome.retryable) setTimeout(() => {
+			postPushOnce().catch(() => {});
+		}, 1200);
+	}).catch((err) => {
+		console.warn("[SUR Push] Initial push request failed, retrying:", err instanceof Error ? err.message : String(err));
+		setTimeout(() => {
+			postPushOnce().catch(() => {});
+		}, 1500);
+	});
+}
+// src/services/callEngine.ts
+var DEMO_AUTO_ANSWER_IDS = /* @__PURE__ */ new Set([
+	"user_tariq_bd",
+	"user_khalid_sa",
+	"user_priya_in",
+	"user_omar_ae",
+	"user_fatima_pk"
+]);
+var STALE_CLEANUP_AGE_MS = 3e5;
+function getNativePlugin() {
+	try {
+		return window.Capacitor?.Plugins?.SurBack ?? null;
+	} catch {
+		return null;
+	}
+}
+function isNativeCallEngineAvailable() {
+	const plugin = getNativePlugin();
+	return Boolean(plugin && typeof plugin.startOutgoingCallEngine === "function" && typeof plugin.acceptCallEngine === "function");
+}
+function generateCallId() {
+	const rand = Math.random().toString(36).slice(2, 10);
+	return `call_${Date.now()}_${rand}`;
+}
+function sanitizeAvatarForSignal(avatar) {
+	if (!avatar) return "";
+	if (avatar.length <= 2048 && /^https?:\/\//i.test(avatar)) return avatar;
+	return "";
+}
+function isCallDocActiveStatus(status) {
+	return status === "ringing" || status === "accepted";
+}
+function optimizeWebSdpForSpeech(sdp) {
+	if (!sdp) return sdp;
+	try {
+		const lines = sdp.split("\r\n");
+		let opusPayload = null;
+		for (const line of lines) {
+			const m = /^a=rtpmap:(\d+)\s+opus\/48000/i.exec(line);
+			if (m) {
+				opusPayload = m[1];
+				break;
+			}
+		}
+		if (!opusPayload) return sdp;
+		const fmtpPrefix = `a=fmtp:${opusPayload} `;
+		let foundFmtp = false;
+		const nextLines = lines.map((line) => {
+			if (!line.startsWith(fmtpPrefix)) return line;
+			foundFmtp = true;
+			let params = line.slice(fmtpPrefix.length).trim();
+			const ensureParam = (key, val) => {
+				const re = new RegExp(`(^|;)\\s*${key}=[^;]*`, "i");
+				if (re.test(params)) params = params.replace(re, `$1${key}=${val}`);
+				else params = params ? `${params};${key}=${val}` : `${key}=${val}`;
+			};
+			ensureParam("useinbandfec", "1");
+			ensureParam("usedtx", "1");
+			ensureParam("stereo", "0");
+			ensureParam("sprop-stereo", "0");
+			return `${fmtpPrefix}${params}`;
+		});
+		return foundFmtp ? nextLines.join("\r\n") : sdp;
+	} catch {
+		return sdp;
+	}
+}
+function setWebViewVideoTransparencyClass(active) {
+	if (typeof document === "undefined") return;
+	try {
+		document.documentElement.classList.toggle("sur-native-video-active", active);
+	} catch {}
+}
+var SurCallEngineController = class {
+	constructor() {
+		this.listeners = /* @__PURE__ */ new Set();
+		this.snapshot = this.createIdleSnapshot();
+		this.runToken = 0;
+		this.acceptInFlight = false;
+		this.lastRouteSwitchAtMs = 0;
+		this.lowDataMode = true;
+		this.unsubCallDoc = null;
+		this.unsubRemoteCandidates = null;
+		this.seenRemoteCandidateIds = /* @__PURE__ */ new Set();
+		this.answerApplied = false;
+		this.pendingSdpPromise = null;
+		this.webPc = null;
+		this.webLocalStream = null;
+		this.webRemoteStream = null;
+		this.webPendingRemoteCands = [];
+		this.webRemoteDescriptionApplied = false;
+		this.webIceRestartAttempted = false;
+		this.webReconnectTimer = null;
+		this.webDemoTimer = null;
+		if (typeof window !== "undefined") window.addEventListener("surCallEngineEvent", (ev) => {
+			const detail = ev.detail;
+			if (detail) this.handleNativeEngineEvent(detail);
+		});
+	}
+	createIdleSnapshot() {
+		return {
+			state: "idle",
+			callId: "",
+			peerId: "",
+			callType: "audio",
+			direction: "outgoing",
+			isNative: isNativeCallEngineAvailable(),
+			isDemoOrGroup: false,
+			remoteAccepted: false,
+			muted: false,
+			cameraOff: false,
+			facingMode: "user",
+			hasLiveVideo: false,
+			hasRemoteVideo: false,
+			audioOutput: "earpiece",
+			rtcState: "idle",
+			remoteEndStatus: null,
+			errorNotice: "",
+			endReason: "",
+			localStream: null,
+			remoteStream: null
+		};
+	}
+	emit() {
+		const snap = { ...this.snapshot };
+		for (const cb of Array.from(this.listeners)) try {
+			cb(snap);
+		} catch {}
+	}
+	patchSnapshot(partial) {
+		this.snapshot = {
+			...this.snapshot,
+			...partial
+		};
+		this.emit();
+	}
+	getSnapshot() {
+		return { ...this.snapshot };
+	}
+	subscribe(listener) {
+		this.listeners.add(listener);
+		listener({ ...this.snapshot });
+		return () => {
+			this.listeners.delete(listener);
+		};
+	}
+	isDemoOrGroupPeerId(peerId) {
+		return Boolean(peerId && (DEMO_AUTO_ANSWER_IDS.has(peerId) || peerId.startsWith("grp_")));
+	}
+	handleNativeEngineEvent(detail) {
+		const type = detail.type;
+		if (!type) return;
+		if (type === "offerCreated" || type === "answerCreated") {
+			if (this.pendingSdpPromise && this.pendingSdpPromise.expectedType === type && this.pendingSdpPromise.callId === (detail.callId || "")) {
+				const pending = this.pendingSdpPromise;
+				this.pendingSdpPromise = null;
+				clearTimeout(pending.timer);
+				if (detail.sdp && detail.sdp.trim()) pending.resolve(detail.sdp);
+				else pending.reject(/* @__PURE__ */ new Error(`Empty SDP from native ${type}`));
+			}
+			return;
+		}
+		const activeId = this.snapshot.callId;
+		if (detail.callId && activeId && detail.callId !== activeId) return;
+		if (type === "iceCandidate") {
+			if (!activeId || !detail.candidate) return;
+			if (this.snapshot.state === "idle" || this.snapshot.state === "ended") return;
+			const uid = firebaseAuth.currentUser?.uid;
+			if (!uid) return;
+			const sub = this.snapshot.direction === "outgoing" ? "callerCandidates" : "calleeCandidates";
+			const payload = {
+				candidate: String(detail.candidate).slice(0, 2048),
+				sdpMid: detail.sdpMid ?? "0",
+				sdpMLineIndex: typeof detail.sdpMLineIndex === "number" ? detail.sdpMLineIndex : 0,
+				usernameFragment: null,
+				senderId: uid,
+				createdAt: Date.now()
+			};
+			addDoc(collection(firebaseDb, "calls", activeId, sub), payload).catch(() => {});
+			return;
+		}
+		if (type === "state") {
+			const next = detail.state;
+			if (!next) return;
+			if (next === "connected") {
+				stopAllAppSounds();
+				this.patchSnapshot({
+					state: "connected",
+					rtcState: "connected",
+					remoteAccepted: true
+				});
+			} else if (next === "connecting") this.patchSnapshot({
+				state: "connecting",
+				rtcState: "connecting"
+			});
+			else if (next === "ended" && this.snapshot.state !== "ended" && this.snapshot.state !== "idle") {
+				setWebViewVideoTransparencyClass(false);
+				this.patchSnapshot({
+					state: "ended",
+					rtcState: "closed",
+					endReason: detail.reason || this.snapshot.endReason
+				});
+			}
+			return;
+		}
+		if (type === "connectionState" && detail.rtcState) {
+			this.patchSnapshot({ rtcState: detail.rtcState });
+			return;
+		}
+		if (type === "remoteVideoState") {
+			this.patchSnapshot({ hasRemoteVideo: Boolean(detail.hasRemoteVideo) });
+			return;
+		}
+		if (type === "audioRouteChanged" && detail.mode) {
+			this.patchSnapshot({ audioOutput: detail.mode });
+			return;
+		}
+		if (type === "cameraSwitched") {
+			this.patchSnapshot({ facingMode: detail.isFront === false ? "environment" : "user" });
+			return;
+		}
+		if (type === "error") {
+			const msg = detail.message || detail.code || "Call error";
+			if (this.pendingSdpPromise && this.pendingSdpPromise.callId === (detail.callId || activeId)) {
+				const pending = this.pendingSdpPromise;
+				this.pendingSdpPromise = null;
+				clearTimeout(pending.timer);
+				pending.reject(new Error(msg));
+			}
+			this.patchSnapshot({
+				rtcState: "failed",
+				errorNotice: msg,
+				endReason: msg
+			});
+		}
+	}
+	waitForNativeSdp(callId, expectedType) {
+		if (this.pendingSdpPromise) {
+			clearTimeout(this.pendingSdpPromise.timer);
+			this.pendingSdpPromise.reject(/* @__PURE__ */ new Error("Superseded by new call"));
+			this.pendingSdpPromise = null;
+		}
+		return new Promise((resolve, reject) => {
+			const timer = setTimeout(() => {
+				if (this.pendingSdpPromise?.callId === callId) {
+					this.pendingSdpPromise = null;
+					reject(/* @__PURE__ */ new Error(`Timed out waiting for ${expectedType}`));
+				}
+			}, 12e3);
+			this.pendingSdpPromise = {
+				callId,
+				expectedType,
+				resolve,
+				reject,
+				timer
+			};
+		});
+	}
+	cleanupFirestoreSubscriptions() {
+		if (this.unsubCallDoc) {
+			try {
+				this.unsubCallDoc();
+			} catch {}
+			this.unsubCallDoc = null;
+		}
+		if (this.unsubRemoteCandidates) {
+			try {
+				this.unsubRemoteCandidates();
+			} catch {}
+			this.unsubRemoteCandidates = null;
+		}
+		this.seenRemoteCandidateIds.clear();
+	}
+	subscribeRemoteCandidates(callId, role) {
+		if (this.unsubRemoteCandidates) {
+			try {
+				this.unsubRemoteCandidates();
+			} catch {}
+			this.unsubRemoteCandidates = null;
+		}
+		const remoteCol = collection(firebaseDb, "calls", callId, role === "caller" ? "calleeCandidates" : "callerCandidates");
+		const activeToken = this.runToken;
+		this.unsubRemoteCandidates = onSnapshot(remoteCol, (snapshot) => {
+			if (activeToken !== this.runToken || this.snapshot.callId !== callId) return;
+			for (const change of snapshot.docChanges()) {
+				if (change.type !== "added") continue;
+				if (this.seenRemoteCandidateIds.has(change.doc.id)) continue;
+				this.seenRemoteCandidateIds.add(change.doc.id);
+				const data = change.doc.data();
+				if (!data || typeof data.candidate !== "string" || !data.candidate.trim()) continue;
+				if (this.snapshot.isNative) getNativePlugin()?.addRemoteIceCandidateEngine?.({
+					callId,
+					candidate: data.candidate,
+					sdpMid: typeof data.sdpMid === "string" ? data.sdpMid : "0",
+					sdpMLineIndex: typeof data.sdpMLineIndex === "number" && data.sdpMLineIndex >= 0 ? data.sdpMLineIndex : 0
+				});
+				else this.enqueueOrAddWebIceCandidate({
+					candidate: data.candidate,
+					sdpMid: data.sdpMid ?? "0",
+					sdpMLineIndex: typeof data.sdpMLineIndex === "number" && data.sdpMLineIndex >= 0 ? data.sdpMLineIndex : 0,
+					usernameFragment: data.usernameFragment ?? void 0
+				});
+			}
+		}, () => {});
+	}
+	/**
+	* Starts an outgoing call cleanly (Requirement 1: single state machine, double-start impossible).
+	*/
+	async startOutgoing(params) {
+		const isVideo = params.callType === "video";
+		const isDemoOrGroup = this.isDemoOrGroupPeerId(params.callee.id);
+		if (this.snapshot.state !== "idle" && this.snapshot.state !== "ended") {
+			if (this.snapshot.direction === "outgoing" && this.snapshot.peerId === params.callee.id && this.snapshot.callId) return this.snapshot.callId;
+			await this.endCall("ended", "replaced_by_new_outgoing");
+		}
+		const callId = (params.callId || "").trim() || generateCallId();
+		this.runToken += 1;
+		const token = this.runToken;
+		this.lowDataMode = params.lowDataMode;
+		this.answerApplied = false;
+		this.acceptInFlight = false;
+		const native = isNativeCallEngineAvailable();
+		this.snapshot = {
+			state: "outgoing",
+			callId,
+			peerId: params.callee.id,
+			callType: params.callType,
+			direction: "outgoing",
+			isNative: native,
+			isDemoOrGroup,
+			remoteAccepted: false,
+			muted: false,
+			cameraOff: false,
+			facingMode: "user",
+			hasLiveVideo: isVideo,
+			hasRemoteVideo: false,
+			audioOutput: isVideo ? "speaker" : "earpiece",
+			rtcState: isDemoOrGroup ? "idle" : "connecting",
+			remoteEndStatus: null,
+			errorNotice: "",
+			endReason: "",
+			localStream: null,
+			remoteStream: null
+		};
+		this.emit();
+		const plugin = getNativePlugin();
+		if (isDemoOrGroup) {
+			if (native) await plugin?.setCallActive?.({
+				active: true,
+				isVideo
+			}).catch(() => {});
+			else await this.acquireWebMedia({
+				wantVideo: isVideo,
+				wantAudio: true,
+				facing: "user"
+			}, params.permissionDeniedText, params.cameraUnavailableText);
+			if (DEMO_AUTO_ANSWER_IDS.has(params.callee.id)) {
+				if (this.webDemoTimer) clearTimeout(this.webDemoTimer);
+				this.webDemoTimer = setTimeout(() => {
+					if (this.runToken !== token || this.snapshot.state !== "outgoing") return;
+					stopAllAppSounds();
+					this.patchSnapshot({
+						state: "connected",
+						rtcState: "connected",
+						remoteAccepted: true
+					});
+				}, 2600);
+			}
+			return callId;
+		}
+		if (isBrowserOffline()) {
+			this.patchSnapshot({
+				rtcState: "failed",
+				errorNotice: "[check_online] No internet connection.",
+				endReason: "No internet connection"
+			});
+			return null;
+		}
+		const activeUser = firebaseAuth.currentUser || await waitForFirebaseAuthReady$1(4500);
+		if (this.runToken !== token) return null;
+		if (!activeUser) {
+			this.patchSnapshot({
+				rtcState: "failed",
+				errorNotice: "[wait_auth] Sign-in session not ready.",
+				endReason: "Sign-in session not ready"
+			});
+			return null;
+		}
+		if (plugin?.requestCallPermissions) try {
+			const perm = await plugin.requestCallPermissions({ video: isVideo });
+			if (this.runToken !== token) return null;
+			if (perm?.audioGranted === false || perm?.granted === false) {
+				this.patchSnapshot({
+					rtcState: "failed",
+					errorNotice: params.permissionDeniedText,
+					endReason: params.permissionDeniedText
+				});
+				return null;
+			}
+			if (isVideo && perm?.cameraGranted === false) this.patchSnapshot({
+				hasLiveVideo: false,
+				errorNotice: params.cameraUnavailableText
+			});
+		} catch {}
+		const uid = activeUser.uid || params.caller.id;
+		let offerSdp = "";
+		if (native && plugin?.startOutgoingCallEngine) {
+			const rtcCfg = buildRtcConfiguration();
+			const sdpPromise = this.waitForNativeSdp(callId, "offerCreated");
+			const startedRes = await plugin.startOutgoingCallEngine({
+				callId,
+				isVideo,
+				lowDataMode: params.lowDataMode,
+				iceServers: rtcCfg.iceServers
+			});
+			if (this.runToken !== token) return null;
+			if (startedRes && startedRes.ok === false) {
+				this.patchSnapshot({
+					rtcState: "failed",
+					errorNotice: "Could not start outgoing call",
+					endReason: "Could not start outgoing call"
+				});
+				return null;
+			}
+			offerSdp = await sdpPromise;
+		} else {
+			const stream = await this.acquireWebMedia({
+				wantVideo: isVideo,
+				wantAudio: true,
+				facing: "user"
+			}, params.permissionDeniedText, params.cameraUnavailableText);
+			if (this.runToken !== token || !stream) {
+				this.patchSnapshot({
+					rtcState: "failed",
+					errorNotice: this.snapshot.errorNotice || params.permissionDeniedText,
+					endReason: params.permissionDeniedText
+				});
+				return null;
+			}
+			offerSdp = await this.createWebOffer(callId, isVideo, stream);
+		}
+		if (this.runToken !== token) return null;
+		const gate = await checkRecipientAllowsDelivery(params.callee.id);
+		if (this.runToken !== token) return null;
+		if (!gate.allowed) {
+			this.patchSnapshot({
+				rtcState: "failed",
+				errorNotice: "[recipient_check] Call could not be completed.",
+				endReason: "Call could not be completed"
+			});
+			await this.endCall("ended", "recipient_blocked");
+			return null;
+		}
+		const now = Date.now();
+		const callDoc = {
+			id: callId,
+			callerId: uid,
+			calleeId: params.callee.id,
+			participantIds: [uid, params.callee.id],
+			callerName: (params.caller.name || "SUR User").slice(0, 60),
+			callerPhone: (params.caller.phone || "").slice(0, 24),
+			callerAvatar: sanitizeAvatarForSignal(params.caller.avatar),
+			callType: params.callType,
+			status: "ringing",
+			offer: {
+				type: "offer",
+				sdp: offerSdp
+			},
+			createdAt: now,
+			updatedAt: now
+		};
+		getDocs(query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))).then((snap) => {
+			for (const d of snap.docs) {
+				if (d.id === callId) continue;
+				const prev = d.data();
+				if (prev.status === "ringing" || now - (prev.updatedAt || 0) > STALE_CLEANUP_AGE_MS) cleanupCallDocument(d.id);
+			}
+		}).catch(() => {});
+		const callRef = doc(firebaseDb, "calls", callId);
+		await withNetworkTimeout(setDoc(callRef, callDoc), 15e3, "Call setup");
+		if (this.runToken !== token) return null;
+		sendHighPriorityPushBestEffort({
+			type: "call",
+			targetUserId: params.callee.id,
+			data: {
+				callId,
+				callerId: uid,
+				callerName: callDoc.callerName,
+				callerPhone: callDoc.callerPhone || "",
+				callType: params.callType,
+				callerAvatar: callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http") ? callDoc.callerAvatar.slice(0, 480) : ""
+			}
+		});
+		this.subscribeRemoteCandidates(callId, "caller");
+		this.unsubCallDoc = onSnapshot(callRef, async (snap) => {
+			if (this.runToken !== token || this.snapshot.callId !== callId) return;
+			if (!snap.exists()) {
+				stopAllAppSounds();
+				this.patchSnapshot({ remoteEndStatus: "ended" });
+				await this.endCall(void 0, "remote_deleted");
+				return;
+			}
+			const data = snap.data() || {};
+			const status = data.status;
+			if (status && !isCallDocActiveStatus(status)) {
+				stopAllAppSounds();
+				this.patchSnapshot({ remoteEndStatus: status });
+				await this.endCall(void 0, `remote_${status}`);
+				return;
+			}
+			const remoteAnswerSdp = typeof data.answer?.sdp === "string" ? data.answer.sdp.trim() : "";
+			if (!this.answerApplied && remoteAnswerSdp) {
+				this.answerApplied = true;
+				stopAllAppSounds();
+				this.patchSnapshot({
+					remoteAccepted: true,
+					state: "connecting"
+				});
+				if (this.snapshot.isNative) await getNativePlugin()?.applyRemoteAnswerEngine?.({
+					callId,
+					sdp: remoteAnswerSdp
+				});
+				else await this.applyWebRemoteAnswer(remoteAnswerSdp);
+			}
+		}, (err) => {
+			if (this.runToken !== token) return;
+			const msg = err?.message || "Call signaling error";
+			this.patchSnapshot({
+				rtcState: "failed",
+				errorNotice: msg,
+				endReason: msg
+			});
+		});
+		return callId;
+	}
+	/**
+	* Prepares an incoming call without activating microphone capture yet.
+	* For video calls, starts camera self-preview cleanly.
+	*/
+	async prepareIncoming(params) {
+		const cleanCallId = (params.callId || "").trim() || `inc_${params.caller.id}`;
+		const isVideo = params.callType === "video";
+		const isDemoOrGroup = this.isDemoOrGroupPeerId(params.caller.id);
+		if (this.snapshot.state !== "idle" && this.snapshot.state !== "ended") {
+			if (this.snapshot.callId === cleanCallId) return;
+			await this.endCall("ended", "replaced_by_new_incoming");
+		}
+		this.runToken += 1;
+		const token = this.runToken;
+		this.lowDataMode = params.lowDataMode;
+		this.answerApplied = false;
+		this.acceptInFlight = false;
+		const native = isNativeCallEngineAvailable();
+		this.snapshot = {
+			state: "incoming",
+			callId: cleanCallId,
+			peerId: params.caller.id,
+			callType: params.callType,
+			direction: "incoming",
+			isNative: native,
+			isDemoOrGroup,
+			remoteAccepted: false,
+			muted: false,
+			cameraOff: false,
+			facingMode: "user",
+			hasLiveVideo: isVideo,
+			hasRemoteVideo: false,
+			audioOutput: isVideo ? "speaker" : "earpiece",
+			rtcState: "idle",
+			remoteEndStatus: null,
+			errorNotice: "",
+			endReason: "",
+			localStream: null,
+			remoteStream: null
+		};
+		this.emit();
+		const plugin = getNativePlugin();
+		if (!isDemoOrGroup && params.callId) {
+			const callRef = doc(firebaseDb, "calls", cleanCallId);
+			this.unsubCallDoc = onSnapshot(callRef, async (snap) => {
+				if (this.runToken !== token || this.snapshot.callId !== cleanCallId) return;
+				if (!snap.exists()) {
+					stopAllAppSounds();
+					this.patchSnapshot({ remoteEndStatus: "ended" });
+					await this.endCall(void 0, "remote_deleted");
+					return;
+				}
+				const data = snap.data() || {};
+				if (data.status && !isCallDocActiveStatus(data.status)) {
+					stopAllAppSounds();
+					this.patchSnapshot({ remoteEndStatus: data.status });
+					await this.endCall(void 0, `remote_${data.status}`);
+				}
+			}, () => {});
+		}
+		if (native && !isDemoOrGroup && plugin?.prepareIncomingCallEngine) await plugin.prepareIncomingCallEngine({
+			callId: cleanCallId,
+			isVideo,
+			lowDataMode: params.lowDataMode
+		}).catch(() => {});
+		else if (!native && isVideo && !params.autoAccept) await this.acquireWebMedia({
+			wantVideo: true,
+			wantAudio: false,
+			facing: "user"
+		}, "", params.cameraUnavailableText);
+	}
+	/**
+	* Accepts an active incoming call cleanly (double-accept guarded).
+	* Stops ringtone BEFORE microphone starts and ensures video track is attached BEFORE answer.
+	*/
+	async acceptIncoming(params) {
+		if (this.acceptInFlight) return true;
+		if (this.snapshot.state === "connecting" || this.snapshot.state === "connected") return true;
+		if (this.snapshot.state !== "incoming" || !this.snapshot.callId) return false;
+		this.acceptInFlight = true;
+		const token = this.runToken;
+		const callId = this.snapshot.callId;
+		const isVideo = this.snapshot.callType === "video";
+		const isDemoOrGroup = this.snapshot.isDemoOrGroup;
+		const permDeniedMsg = params?.permissionDeniedText || "Microphone permission denied.";
+		const camUnavailMsg = params?.cameraUnavailableText || "Camera unavailable.";
+		try {
+			stopAllAppSounds();
+			dismissIncomingCallOverlayNotification(callId);
+			this.patchSnapshot({
+				state: "connecting",
+				rtcState: isDemoOrGroup ? "connected" : "connecting",
+				remoteAccepted: true
+			});
+			const plugin = getNativePlugin();
+			if (isDemoOrGroup) {
+				if (this.snapshot.isNative) await plugin?.setCallActive?.({
+					active: true,
+					isVideo
+				}).catch(() => {});
+				else await this.acquireWebMedia({
+					wantVideo: isVideo,
+					wantAudio: true,
+					facing: "user"
+				}, permDeniedMsg, camUnavailMsg);
+				if (this.runToken === token) this.patchSnapshot({
+					state: "connected",
+					rtcState: "connected"
+				});
+				return true;
+			}
+			if (plugin?.requestCallPermissions) {
+				const perms = await plugin.requestCallPermissions({ video: isVideo });
+				if (this.runToken !== token) return false;
+				if (perms?.audioGranted === false || perms?.granted === false) {
+					this.patchSnapshot({
+						rtcState: "failed",
+						errorNotice: permDeniedMsg,
+						endReason: permDeniedMsg
+					});
+					return false;
+				}
+				if (isVideo && perms?.cameraGranted === false) this.patchSnapshot({
+					hasLiveVideo: false,
+					errorNotice: camUnavailMsg
+				});
+			}
+			if (isBrowserOffline()) {
+				const msg = "[check_online] No internet connection.";
+				this.patchSnapshot({
+					rtcState: "failed",
+					errorNotice: msg,
+					endReason: msg
+				});
+				return false;
+			}
+			const activeUser = firebaseAuth.currentUser || await waitForFirebaseAuthReady$1(4500);
+			if (this.runToken !== token) return false;
+			if (!activeUser) {
+				const msg = "[wait_auth] Sign-in session not ready on cold start.";
+				this.patchSnapshot({
+					rtcState: "failed",
+					errorNotice: msg,
+					endReason: msg
+				});
+				return false;
+			}
+			const callRef = doc(firebaseDb, "calls", callId);
+			let snap;
+			try {
+				snap = await withNetworkTimeout(getDoc(callRef), 12e3, "Call answer");
+			} catch {
+				await new Promise((r) => setTimeout(r, 350));
+				if (this.runToken !== token) return false;
+				snap = await withNetworkTimeout(getDoc(callRef), 12e3, "Call answer");
+			}
+			if (this.runToken !== token) return false;
+			if (!snap.exists()) {
+				this.patchSnapshot({
+					remoteEndStatus: "ended",
+					endReason: "Call was cancelled"
+				});
+				await this.endCall(void 0, "call_missing");
+				return false;
+			}
+			const data = snap.data() || {};
+			if (data.status && !isCallDocActiveStatus(data.status)) {
+				this.patchSnapshot({
+					remoteEndStatus: data.status,
+					endReason: `Call ${data.status}`
+				});
+				await this.endCall(void 0, `already_${data.status}`);
+				return false;
+			}
+			const offerSdp = typeof data.offer?.sdp === "string" ? data.offer.sdp.trim() : "";
+			if (!offerSdp) {
+				const msg = "[check_offer] Missing caller SDP offer.";
+				this.patchSnapshot({
+					rtcState: "failed",
+					errorNotice: msg,
+					endReason: msg
+				});
+				return false;
+			}
+			let answerSdp = "";
+			if (this.snapshot.isNative && plugin?.acceptCallEngine) {
+				const rtcCfg = buildRtcConfiguration();
+				const sdpPromise = this.waitForNativeSdp(callId, "answerCreated");
+				const acceptedRes = await plugin.acceptCallEngine({
+					callId,
+					offerSdp,
+					isVideo,
+					lowDataMode: this.lowDataMode,
+					iceServers: rtcCfg.iceServers
+				});
+				if (this.runToken !== token) return false;
+				if (acceptedRes && acceptedRes.ok === false) {
+					const msg = "Could not initialize call engine";
+					this.patchSnapshot({
+						rtcState: "failed",
+						errorNotice: msg,
+						endReason: msg
+					});
+					return false;
+				}
+				answerSdp = await sdpPromise;
+			} else {
+				const stream = await this.acquireWebMedia({
+					wantVideo: isVideo,
+					wantAudio: true,
+					facing: "user"
+				}, permDeniedMsg, camUnavailMsg);
+				if (this.runToken !== token || !stream) {
+					this.patchSnapshot({
+						rtcState: "failed",
+						errorNotice: this.snapshot.errorNotice || permDeniedMsg,
+						endReason: permDeniedMsg
+					});
+					return false;
+				}
+				answerSdp = await this.createWebAnswer(callId, offerSdp, isVideo, stream);
+			}
+			if (this.runToken !== token) return false;
+			await withNetworkTimeout(updateDoc(callRef, {
+				status: "accepted",
+				answer: {
+					type: "answer",
+					sdp: answerSdp
+				},
+				updatedAt: Date.now()
+			}), 12e3, "Accept call");
+			this.subscribeRemoteCandidates(callId, "callee");
+			return true;
+		} catch (err) {
+			if (this.runToken === token) {
+				const msg = err instanceof Error ? err.message : "Could not accept incoming call";
+				this.patchSnapshot({
+					rtcState: "failed",
+					errorNotice: msg,
+					endReason: msg
+				});
+			}
+			return false;
+		} finally {
+			this.acceptInFlight = false;
+		}
+	}
+	async retryMediaPermission(opts) {
+		if (this.snapshot.isNative) {
+			if ((await getNativePlugin()?.requestCallPermissions?.({ video: opts.wantVideo }))?.granted) this.patchSnapshot({ errorNotice: "" });
+			return;
+		}
+		await this.acquireWebMedia({
+			wantVideo: opts.wantVideo,
+			wantAudio: this.snapshot.state !== "incoming",
+			facing: this.snapshot.facingMode
+		}, opts.permissionDeniedText, opts.cameraUnavailableText);
+	}
+	setMuted(muted) {
+		this.patchSnapshot({ muted });
+		if (this.snapshot.isNative) getNativePlugin()?.setCallMicMuted?.({ muted });
+		else if (this.webLocalStream) this.webLocalStream.getAudioTracks().forEach((tr) => {
+			tr.enabled = !muted;
+		});
+	}
+	async setCameraOff(off) {
+		this.patchSnapshot({ cameraOff: off });
+		if (this.snapshot.isNative) {
+			getNativePlugin()?.setCallCameraEnabled?.({ enabled: !off });
+			return;
+		}
+		if (this.webLocalStream) this.webLocalStream.getVideoTracks().forEach((tr) => {
+			tr.enabled = !off;
+		});
+	}
+	async flipCamera() {
+		const nextFacing = this.snapshot.facingMode === "user" ? "environment" : "user";
+		this.patchSnapshot({
+			facingMode: nextFacing,
+			cameraOff: false
+		});
+		if (this.snapshot.isNative) {
+			getNativePlugin()?.switchCallCamera?.();
+			return;
+		}
+		const stream = await this.acquireWebMedia({
+			wantVideo: true,
+			wantAudio: this.snapshot.state !== "incoming",
+			facing: nextFacing
+		}, "", "");
+		if (stream && this.webPc) {
+			const newVideo = stream.getVideoTracks()[0];
+			if (newVideo) {
+				const sender = this.webPc.getSenders().find((s) => s.track?.kind === "video");
+				if (sender) await sender.replaceTrack(newVideo).catch(() => {});
+			}
+		}
+	}
+	async setAudioOutput(mode) {
+		const now = Date.now();
+		if (now - this.lastRouteSwitchAtMs < 280) return {
+			ok: true,
+			mode: this.snapshot.audioOutput
+		};
+		this.lastRouteSwitchAtMs = now;
+		const prevMode = this.snapshot.audioOutput;
+		const plugin = getNativePlugin();
+		if (this.snapshot.isNative && plugin?.setAudioOutputMode) {
+			if (mode === "bluetooth" && plugin.requestBluetoothPermission) {
+				if (!(await plugin.requestBluetoothPermission())?.granted) return {
+					ok: false,
+					mode: prevMode,
+					error: "bluetooth_permission_missing"
+				};
+			}
+			this.patchSnapshot({ audioOutput: mode });
+			const res = await plugin.setAudioOutputMode({ mode }).catch(() => null);
+			if (res && typeof res === "object") {
+				const applied = res.mode || prevMode;
+				if (res.ok === false || res.rolledBack) {
+					this.patchSnapshot({ audioOutput: applied });
+					return {
+						ok: false,
+						mode: applied,
+						error: res.error || "rollback"
+					};
+				}
+				this.patchSnapshot({ audioOutput: applied });
+				return {
+					ok: true,
+					mode: applied
+				};
+			}
+			return {
+				ok: true,
+				mode
+			};
+		}
+		this.patchSnapshot({ audioOutput: mode });
+		return {
+			ok: true,
+			mode
+		};
+	}
+	syncVideoLayout(layout) {
+		if (!this.snapshot.isNative) {
+			setWebViewVideoTransparencyClass(false);
+			return;
+		}
+		const show = layout.visible && this.snapshot.callType === "video" && this.snapshot.state !== "idle" && this.snapshot.state !== "ended";
+		setWebViewVideoTransparencyClass(show);
+		getNativePlugin()?.setVideoOverlayLayout?.({
+			...layout,
+			visible: show
+		});
+	}
+	updateLowDataMode(lowDataMode) {
+		this.lowDataMode = lowDataMode;
+		if (this.snapshot.isNative) getNativePlugin()?.setCallLowDataMode?.({ lowDataMode });
+		else if (this.webPc) applyAdaptiveRtcBitrates(this.webPc, lowDataMode);
+	}
+	/**
+	* Ends the current call and releases EVERY resource (PeerConnection, tracks, capturer,
+	* renderer, audio focus, Firestore watchers, and dial tones) before returning to idle.
+	*/
+	async endCall(signalTerminalStatus, reason = "ended") {
+		const activeCallId = this.snapshot.callId;
+		const isCaller = this.snapshot.direction === "outgoing";
+		const isDemoOrGroup = this.snapshot.isDemoOrGroup;
+		const wasIdle = this.snapshot.state === "idle";
+		this.runToken += 1;
+		this.acceptInFlight = false;
+		this.answerApplied = false;
+		if (this.webDemoTimer) {
+			clearTimeout(this.webDemoTimer);
+			this.webDemoTimer = null;
+		}
+		if (this.pendingSdpPromise) {
+			clearTimeout(this.pendingSdpPromise.timer);
+			this.pendingSdpPromise = null;
+		}
+		stopAllAppSounds();
+		if (activeCallId) dismissIncomingCallOverlayNotification(activeCallId);
+		this.cleanupFirestoreSubscriptions();
+		this.closeWebRtcResources();
+		setWebViewVideoTransparencyClass(false);
+		const plugin = getNativePlugin();
+		if (plugin?.endCallEngine) plugin.endCallEngine({
+			callId: activeCallId,
+			reason
+		}).catch(() => {});
+		else if (plugin?.setCallActive) plugin.setCallActive({
+			active: false,
+			isVideo: false
+		}).catch(() => {});
+		if (!wasIdle) {
+			this.snapshot = {
+				...this.createIdleSnapshot(),
+				state: "ended",
+				rtcState: "closed",
+				endReason: reason,
+				remoteEndStatus: this.snapshot.remoteEndStatus
+			};
+			this.emit();
+			this.snapshot = this.createIdleSnapshot();
+			this.emit();
+		}
+		if (signalTerminalStatus && activeCallId && !isDemoOrGroup) await endCallSignal(activeCallId, signalTerminalStatus, isCaller);
+	}
+	async acquireWebMedia(opts, permDeniedText, camUnavailableText) {
+		if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+			if (camUnavailableText) this.patchSnapshot({ errorNotice: camUnavailableText });
+			return null;
+		}
+		if (this.webLocalStream) {
+			this.webLocalStream.getTracks().forEach((tr) => {
+				try {
+					tr.stop();
+				} catch {}
+			});
+			this.webLocalStream = null;
+		}
+		const audioC = opts.wantAudio ? buildCallAudioConstraints() : false;
+		const videoC = opts.wantVideo ? buildAdaptiveVideoConstraints(opts.facing, this.lowDataMode) : false;
+		let stream = null;
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({
+				audio: audioC,
+				video: videoC
+			});
+		} catch {
+			if (opts.wantVideo) try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: opts.wantAudio,
+					video: true
+				});
+			} catch {
+				if (opts.wantAudio) try {
+					stream = await navigator.mediaDevices.getUserMedia({
+						audio: true,
+						video: false
+					});
+					if (camUnavailableText) this.patchSnapshot({ errorNotice: camUnavailableText });
+				} catch {
+					if (permDeniedText) this.patchSnapshot({ errorNotice: permDeniedText });
+					return null;
+				}
+				else {
+					if (camUnavailableText) this.patchSnapshot({ errorNotice: camUnavailableText });
+					return null;
+				}
+			}
+			else try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: true,
+					video: false
+				});
+			} catch {
+				if (permDeniedText) this.patchSnapshot({ errorNotice: permDeniedText });
+				return null;
+			}
+		}
+		if (!stream) return null;
+		enforceCallAudioTrackProcessing(stream);
+		stream.getAudioTracks().forEach((tr) => {
+			tr.enabled = !this.snapshot.muted;
+		});
+		stream.getVideoTracks().forEach((tr) => {
+			tr.enabled = !this.snapshot.cameraOff;
+		});
+		this.webLocalStream = stream;
+		const hasVideo = stream.getVideoTracks().some((tr) => tr.readyState === "live");
+		this.patchSnapshot({
+			localStream: stream,
+			hasLiveVideo: hasVideo
+		});
+		return stream;
+	}
+	ensureWebPeerConnection(callId, role, localStream) {
+		if (this.webPc) this.closeWebPeerConnectionOnly();
+		const pc = new RTCPeerConnection(buildRtcConfiguration());
+		this.webPc = pc;
+		this.webRemoteStream = new MediaStream();
+		this.webRemoteDescriptionApplied = false;
+		this.webIceRestartAttempted = false;
+		this.webPendingRemoteCands = [];
+		localStream.getTracks().forEach((track) => {
+			if (track.kind === "audio" && "contentHint" in track) try {
+				track.contentHint = "speech";
+			} catch {}
+			pc.addTrack(track, localStream);
+		});
+		applyAdaptiveRtcBitrates(pc, this.lowDataMode);
+		pc.ontrack = (event) => {
+			if (this.webPc !== pc || !this.webRemoteStream) return;
+			const incoming = event.streams?.[0]?.getTracks() || (event.track ? [event.track] : []);
+			for (const tr of incoming) if (!this.webRemoteStream.getTracks().some((t) => t.id === tr.id)) this.webRemoteStream.addTrack(tr);
+			const nextStream = new MediaStream(this.webRemoteStream.getTracks());
+			this.webRemoteStream = nextStream;
+			const hasRemoteVid = nextStream.getVideoTracks().some((tr) => tr.readyState === "live");
+			this.patchSnapshot({
+				remoteStream: nextStream,
+				hasRemoteVideo: hasRemoteVid
+			});
+		};
+		const candSub = role === "caller" ? "callerCandidates" : "calleeCandidates";
+		pc.onicecandidate = (ev) => {
+			if (this.webPc !== pc || !ev.candidate) return;
+			const uid = firebaseAuth.currentUser?.uid;
+			if (!uid) return;
+			const j = ev.candidate.toJSON();
+			if (!j.candidate) return;
+			const payload = {
+				candidate: j.candidate.slice(0, 2048),
+				sdpMid: j.sdpMid ?? "0",
+				sdpMLineIndex: typeof j.sdpMLineIndex === "number" ? j.sdpMLineIndex : 0,
+				usernameFragment: j.usernameFragment ?? null,
+				senderId: uid,
+				createdAt: Date.now()
+			};
+			addDoc(collection(firebaseDb, "calls", callId, candSub), payload).catch(() => {});
+		};
+		const handleChange = () => {
+			if (this.webPc !== pc) return;
+			const ice = pc.iceConnectionState;
+			const conn = pc.connectionState;
+			if (ice === "connected" || ice === "completed" || conn === "connected") {
+				if (this.webReconnectTimer !== null) {
+					clearTimeout(this.webReconnectTimer);
+					this.webReconnectTimer = null;
+				}
+				this.webIceRestartAttempted = false;
+				stopAllAppSounds();
+				this.patchSnapshot({
+					state: "connected",
+					rtcState: "connected",
+					remoteAccepted: true
+				});
+			} else if (ice === "disconnected" || conn === "disconnected") {
+				this.patchSnapshot({ rtcState: "reconnecting" });
+				if (this.webReconnectTimer === null) this.webReconnectTimer = window.setTimeout(() => {
+					this.webReconnectTimer = null;
+					if (this.webPc === pc && !this.webIceRestartAttempted) {
+						this.webIceRestartAttempted = true;
+						pc.restartIce?.();
+					}
+				}, 4e3);
+			} else if (ice === "failed" || conn === "failed") this.patchSnapshot({ rtcState: "failed" });
+			else if (ice === "checking" || conn === "connecting") this.patchSnapshot({ rtcState: "connecting" });
+		};
+		pc.oniceconnectionstatechange = handleChange;
+		pc.onconnectionstatechange = handleChange;
+		return pc;
+	}
+	async createWebOffer(callId, isVideo, localStream) {
+		const pc = this.ensureWebPeerConnection(callId, "caller", localStream);
+		const rawOffer = await pc.createOffer({
+			offerToReceiveAudio: true,
+			offerToReceiveVideo: isVideo
+		});
+		const tuned = optimizeWebSdpForSpeech(rawOffer.sdp || "");
+		try {
+			await pc.setLocalDescription({
+				type: "offer",
+				sdp: tuned
+			});
+			return tuned;
+		} catch {
+			await pc.setLocalDescription(rawOffer);
+			return rawOffer.sdp || "";
+		}
+	}
+	async applyWebRemoteAnswer(sdp) {
+		if (!this.webPc || this.webPc.currentRemoteDescription) return;
+		await this.webPc.setRemoteDescription(new RTCSessionDescription({
+			type: "answer",
+			sdp
+		}));
+		this.webRemoteDescriptionApplied = true;
+		await this.flushWebRemoteCandidates();
+	}
+	async createWebAnswer(callId, offerSdp, _isVideo, localStream) {
+		const pc = this.ensureWebPeerConnection(callId, "callee", localStream);
+		await pc.setRemoteDescription(new RTCSessionDescription({
+			type: "offer",
+			sdp: offerSdp
+		}));
+		this.webRemoteDescriptionApplied = true;
+		await this.flushWebRemoteCandidates();
+		const rawAnswer = await pc.createAnswer();
+		const tuned = optimizeWebSdpForSpeech(rawAnswer.sdp || "");
+		try {
+			await pc.setLocalDescription({
+				type: "answer",
+				sdp: tuned
+			});
+			return tuned;
+		} catch {
+			await pc.setLocalDescription(rawAnswer);
+			return rawAnswer.sdp || "";
+		}
+	}
+	async enqueueOrAddWebIceCandidate(cand) {
+		if (!this.webPc) return;
+		if (!this.webRemoteDescriptionApplied || !this.webPc.remoteDescription) {
+			this.webPendingRemoteCands.push(cand);
+			return;
+		}
+		try {
+			await this.webPc.addIceCandidate(new RTCIceCandidate(cand));
+		} catch {}
+	}
+	async flushWebRemoteCandidates() {
+		if (!this.webPc || !this.webPc.remoteDescription) return;
+		const list = this.webPendingRemoteCands.splice(0);
+		for (const c of list) try {
+			await this.webPc.addIceCandidate(new RTCIceCandidate(c));
+		} catch {}
+	}
+	closeWebPeerConnectionOnly() {
+		if (this.webReconnectTimer !== null) {
+			clearTimeout(this.webReconnectTimer);
+			this.webReconnectTimer = null;
+		}
+		if (this.webPc) {
+			try {
+				this.webPc.ontrack = null;
+				this.webPc.onicecandidate = null;
+				this.webPc.oniceconnectionstatechange = null;
+				this.webPc.onconnectionstatechange = null;
+				this.webPc.close();
+			} catch {}
+			this.webPc = null;
+		}
+		this.webPendingRemoteCands = [];
+		this.webRemoteDescriptionApplied = false;
+	}
+	closeWebRtcResources() {
+		this.closeWebPeerConnectionOnly();
+		if (this.webLocalStream) {
+			this.webLocalStream.getTracks().forEach((tr) => {
+				try {
+					tr.stop();
+				} catch {}
+			});
+			this.webLocalStream = null;
+		}
+		if (this.webRemoteStream) {
+			this.webRemoteStream.getTracks().forEach((tr) => {
+				try {
+					tr.stop();
+				} catch {}
+			});
+			this.webRemoteStream = null;
+		}
+	}
+};
+var surCallEngine = new SurCallEngineController();
 // src/utils/sessionCleanup.ts
 /**
-* Cleanly terminates audio/ringtones, ongoing call signals, push/local notifications,
+* Cleanly terminates audio/ringtones, ongoing call engine sessions, push/local notifications,
 * and local session nonces whenever a phone is logged out (manual or displaced by another phone).
 */
 function cleanupSessionResourcesOnLogout(options = {}) {
 	const { broadcastCallEnd = true, clearLocalNonce = true } = options;
 	stopAllAppSounds();
-	if (broadcastCallEnd && typeof BroadcastChannel !== "undefined") try {
-		const ch = new BroadcastChannel("sur_call_signal_v1");
-		ch.postMessage({
-			type: "call:end",
-			reason: "session_ended"
-		});
-		ch.close();
-	} catch {}
+	if (broadcastCallEnd) surCallEngine.endCall("ended", "session_ended");
 	if (typeof window !== "undefined") try {
 		const plugins = window?.Capacitor?.Plugins;
 		plugins?.PushNotifications?.removeAllListeners?.();
@@ -61356,160 +63473,6 @@ function shouldAutoDownloadMedia(weakNetworkMode, autoDownloadMedia = "wifi") {
 	if (autoDownloadMedia === "mobile") return true;
 	if (conn?.type && conn.type === "cellular") return false;
 	return true;
-}
-// node_modules/firebase/app/dist/esm/index.esm.js
-/**
-* @license
-* Copyright 2020 Google LLC
-*
-* Licensed under the Apache License, Version 2.0 (the "License");
-* you may not use this file except in compliance with the License.
-* You may obtain a copy of the License at
-*
-*   http://www.apache.org/licenses/LICENSE-2.0
-*
-* Unless required by applicable law or agreed to in writing, software
-* distributed under the License is distributed on an "AS IS" BASIS,
-* WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-* See the License for the specific language governing permissions and
-* limitations under the License.
-*/
-registerVersion("firebase", "13.4.0", "app");
-// src/services/firebaseClient.ts
-/**
-* Firebase configuration derived from the user's google-services.json
-* (Project ID: sur-292c2, Android package: com.sahojtechnology.sur)
-*/
-var firebaseConfig = {
-	apiKey: "AIzaSyCvi1W9zAUeLtV0_C1kaTbfAGc1_DjhagM",
-	authDomain: "sur-292c2.firebaseapp.com",
-	projectId: "sur-292c2",
-	storageBucket: "sur-292c2.firebasestorage.app",
-	messagingSenderId: "973279948379",
-	appId: "1:973279948379:android:bb16bcd972b9272c7b597e"
-};
-var firebaseApp = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-var firebaseAuth = getAuth(firebaseApp);
-if (typeof window !== "undefined") setPersistence(firebaseAuth, browserLocalPersistence).catch(() => {});
-var resolvedDb;
-try {
-	resolvedDb = initializeFirestore(firebaseApp, {
-		localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
-		experimentalAutoDetectLongPolling: true
-	});
-} catch {
-	resolvedDb = getFirestore(firebaseApp);
-}
-var firebaseDb = resolvedDb;
-var PRESENCE_STALE_MS = 12e4;
-function isBrowserOffline() {
-	return typeof navigator !== "undefined" && navigator.onLine === false;
-}
-async function waitForFirebaseAuthReady$1(timeoutMs = 4e3) {
-	if (firebaseAuth.currentUser) return firebaseAuth.currentUser;
-	let timer = null;
-	try {
-		await Promise.race([typeof firebaseAuth.authStateReady === "function" ? firebaseAuth.authStateReady() : Promise.resolve(), new Promise((resolve) => {
-			timer = setTimeout(resolve, timeoutMs);
-		})]);
-	} catch {} finally {
-		if (timer) clearTimeout(timer);
-	}
-	return firebaseAuth.currentUser;
-}
-function isTransientNetworkError(error) {
-	if (isBrowserOffline()) return true;
-	const code = typeof error === "object" && error !== null && "code" in error ? String(error.code || "").toLowerCase() : "";
-	const msg = (error instanceof Error ? error.message : String(error || "")).toLowerCase();
-	if (code === "unavailable" || code === "deadline-exceeded" || code === "aborted" || code === "cancelled" || code === "auth/network-request-failed" || code === "internal") return true;
-	return msg.includes("client is offline") || msg.includes("failed to fetch") || msg.includes("networkerror") || msg.includes("network request failed") || msg.includes("load failed") || msg.includes("timed out") || msg.includes("timeout") || msg.includes("unavailable") || msg.includes("econnreset") || msg.includes("internet");
-}
-async function withNetworkTimeout(promise, timeoutMs, label = "Network request") {
-	let timer = null;
-	try {
-		return await Promise.race([promise, new Promise((_, reject) => {
-			timer = setTimeout(() => reject(/* @__PURE__ */ new Error(`${label} timed out. Please check your internet connection.`)), timeoutMs);
-		})]);
-	} finally {
-		if (timer) clearTimeout(timer);
-	}
-}
-/**
-* Evaluates whether a user is genuinely online.
-* Prevents stale "Online" status when a peer's phone loses internet or force-closes without logging out.
-*/
-function isUserEffectivelyOnline(user, now = Date.now()) {
-	if (!user || !user.online) return false;
-	if (user.id && user.id.startsWith("usr_")) return true;
-	if (typeof user.lastSeenAt === "number" && user.lastSeenAt > 0) return now - user.lastSeenAt <= PRESENCE_STALE_MS;
-	return true;
-}
-var OperationType = /* @__PURE__ */ function(OperationType) {
-	OperationType["CREATE"] = "create";
-	OperationType["UPDATE"] = "update";
-	OperationType["DELETE"] = "delete";
-	OperationType["LIST"] = "list";
-	OperationType["GET"] = "get";
-	OperationType["WRITE"] = "write";
-	return OperationType;
-}({});
-function handleFirestoreError(error, operationType, path) {
-	const errInfo = {
-		error: error instanceof Error ? error.message : String(error),
-		authInfo: {
-			userId: firebaseAuth.currentUser?.uid,
-			email: firebaseAuth.currentUser?.email,
-			emailVerified: firebaseAuth.currentUser?.emailVerified,
-			isAnonymous: firebaseAuth.currentUser?.isAnonymous,
-			tenantId: firebaseAuth.currentUser?.tenantId,
-			providerInfo: firebaseAuth.currentUser?.providerData?.map((provider) => ({
-				providerId: provider.providerId,
-				email: provider.email
-			})) || []
-		},
-		operationType,
-		path
-	};
-	console.error("Firestore Error: ", JSON.stringify(errInfo));
-	throw new Error(JSON.stringify(errInfo));
-}
-var connectionTested = false;
-async function testFirestoreConnection() {
-	if (connectionTested || isBrowserOffline()) return;
-	connectionTested = true;
-	try {
-		await withNetworkTimeout(getDocFromServer(doc(firebaseDb, "test", "connection")), 6e3, "Firestore connection test").catch(() => {});
-	} catch {}
-}
-// src/utils/apiUrl.ts
-function normalizeApiBaseUrl(raw) {
-	const trimmed = (raw || "").trim().replace(/\/+$/, "");
-	if (!trimmed) return "";
-	if (/^https?:\/\//i.test(trimmed)) try {
-		const parsed = new URL(trimmed);
-		if (parsed.protocol === "http:" && !/^(localhost|127\.0\.0\.1)$/i.test(parsed.hostname)) parsed.protocol = "https:";
-		return parsed.toString().replace(/\/+$/, "");
-	} catch {
-		return trimmed;
-	}
-	if (/^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?(\/.*)?$/i.test(trimmed)) return `https://${trimmed}`.replace(/\/+$/, "");
-	return trimmed;
-}
-var API_BASE_URL = normalizeApiBaseUrl(void 0);
-var localFallbackActivated = false;
-function isStandaloneNative() {
-	if (localFallbackActivated) return true;
-	if (API_BASE_URL) return false;
-	if (typeof window === "undefined") return false;
-	if (window.Capacitor?.isNativePlatform?.()) return true;
-	const { protocol, host } = window.location;
-	if (protocol === "capacitor:" || protocol === "file:") return true;
-	if (protocol === "https:" && host === "localhost") return true;
-	return false;
-}
-function apiUrl(path) {
-	const normalized = path.startsWith("/") ? path : `/${path}`;
-	return API_BASE_URL ? `${API_BASE_URL}${normalized}` : normalized;
 }
 // src/services/firebaseMedia.ts
 var CLOUDINARY_CLOUD_NAME = "ikl4vufs";
@@ -80516,151 +82479,9 @@ var require_jsQR = /* @__PURE__ */ __commonJSMin(((exports, module, this$1) => {
 		])["default"];
 	});
 }));
-// src/utils/pushSender.ts
+// src/utils/clientTranslator.ts
 var import_browser = /* @__PURE__ */ __toESM(require_browser(), 1);
 var import_jsQR = /* @__PURE__ */ __toESM(require_jsQR(), 1);
-var warnedMissingPushServer = false;
-async function checkRecipientAllowsDelivery(targetUserId) {
-	const cleanTarget = (targetUserId || "").trim();
-	if (!cleanTarget || cleanTarget.startsWith("grp_")) return { allowed: true };
-	if (isBrowserOffline() || isStandaloneNative()) return { allowed: true };
-	const user = firebaseAuth.currentUser;
-	if (!user || user.uid === cleanTarget) return { allowed: true };
-	try {
-		const idToken = await user.getIdToken();
-		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-		const timer = controller ? setTimeout(() => controller.abort(), 2e3) : null;
-		try {
-			const resp = await fetch(apiUrl("/api/push/send"), {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${idToken}`
-				},
-				body: JSON.stringify({
-					mode: "check_block",
-					targetUserId: cleanTarget
-				}),
-				...controller ? { signal: controller.signal } : {}
-			});
-			if (!resp.ok) return { allowed: true };
-			const data = await resp.json();
-			if (data?.ok === true && data?.blocked === true) return {
-				allowed: false,
-				reason: "blocked"
-			};
-			return { allowed: true };
-		} finally {
-			if (timer) clearTimeout(timer);
-		}
-	} catch {
-		return { allowed: true };
-	}
-}
-async function registerPushTokenOnServer(fcmToken) {
-	const clean = (fcmToken || "").trim();
-	if (clean.length < 20 || isBrowserOffline() || isStandaloneNative()) return false;
-	const user = firebaseAuth.currentUser;
-	if (!user) return false;
-	try {
-		const idToken = await user.getIdToken();
-		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-		const timer = controller ? setTimeout(() => controller.abort(), 8e3) : null;
-		try {
-			const resp = await fetch(apiUrl("/api/push/send"), {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					Authorization: `Bearer ${idToken}`
-				},
-				body: JSON.stringify({
-					mode: "register_token",
-					fcmToken: clean
-				}),
-				...controller ? { signal: controller.signal } : {}
-			});
-			if (!resp.ok) {
-				console.warn(`[SUR Push] token registration failed: HTTP ${resp.status}`);
-				return false;
-			}
-			const data = await resp.json().catch(() => null);
-			return Boolean(data?.ok === true);
-		} finally {
-			if (timer) clearTimeout(timer);
-		}
-	} catch (err) {
-		console.warn("[SUR Push] token registration error:", err instanceof Error ? err.message : "unknown");
-		return false;
-	}
-}
-function reportClientTokenErrorBestEffort(errorCode) {
-	if (isBrowserOffline() || isStandaloneNative()) return;
-	const user = firebaseAuth.currentUser;
-	if (!user) return;
-	const safeCode = (errorCode || "empty").replace(/[^a-zA-Z0-9_.:-]/g, "_").slice(0, 80);
-	user.getIdToken().then((idToken) => fetch(apiUrl("/api/push/send"), {
-		method: "POST",
-		headers: {
-			"Content-Type": "application/json",
-			Authorization: `Bearer ${idToken}`
-		},
-		body: JSON.stringify({
-			mode: "client_token_status",
-			errorCode: safeCode
-		})
-	})).catch(() => {});
-}
-function sendHighPriorityPushBestEffort(payload) {
-	if (!payload.targetUserId || payload.targetUserId.startsWith("grp_")) return;
-	if (isBrowserOffline()) return;
-	if (isStandaloneNative()) {
-		if (!warnedMissingPushServer) {
-			warnedMissingPushServer = true;
-			console.warn("[SUR Push] Push skipped: VITE_API_BASE_URL (SUR_SERVER_URL) is not configured in this build.");
-		}
-		return;
-	}
-	const user = firebaseAuth.currentUser;
-	if (!user || user.uid === payload.targetUserId) return;
-	const postPushOnce = async () => {
-		const idToken = await user.getIdToken();
-		const resp = await fetch(apiUrl("/api/push/send"), {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-				Authorization: `Bearer ${idToken}`
-			},
-			body: JSON.stringify(payload)
-		});
-		if (!resp.ok) {
-			const errData = await resp.json().catch(() => null);
-			if (resp.status === 503 && errData?.configured === false) {
-				console.warn(`[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid (${errData.reason || "not_configured"}).`);
-				return { retryable: false };
-			}
-			console.warn(`[SUR Push] Server returned HTTP ${resp.status} for ${payload.type} push.`);
-			return { retryable: resp.status >= 500 && resp.status !== 503 };
-		}
-		const resData = await resp.json().catch(() => null);
-		if (resData && resData.ok === false) {
-			if (resData.configured === false) console.warn("[SUR Push] Vercel FIREBASE_SERVICE_ACCOUNT_JSON is not configured or invalid.");
-			else if (resData.reason && resData.reason !== "blocked" && resData.reason !== "self") console.warn(`[SUR Push] Delivery skipped (${resData.reason}${resData.fcmErrorCode ? `: ${resData.fcmErrorCode}` : ""}).`);
-			return { retryable: false };
-		}
-		return { retryable: false };
-	};
-	postPushOnce().then((outcome) => {
-		if (outcome.retryable) setTimeout(() => {
-			postPushOnce().catch(() => {});
-		}, 1200);
-	}).catch((err) => {
-		console.warn("[SUR Push] Initial push request failed, retrying:", err instanceof Error ? err.message : String(err));
-		setTimeout(() => {
-			postPushOnce().catch(() => {});
-		}, 1500);
-	});
-}
-// src/utils/clientTranslator.ts
 var LANG_DISPLAY_NAMES = {
 	en: "English",
 	bn: "Bengali",
@@ -85388,967 +87209,6 @@ function PlusActionSheet({ open, token, currentUser, contacts, language, onClose
 		]
 	});
 }
-// src/utils/audioClarity.ts
-function getNetworkConnection() {
-	if (typeof navigator === "undefined") return null;
-	const nav = navigator;
-	return nav.connection || nav.mozConnection || nav.webkitConnection || null;
-}
-/**
-* Detects whether the device is currently on a weak/constrained network
-* (lowDataMode enabled, browser Data Saver, 2G/slow-2G/3G, or < 1.5 Mbps downlink).
-*/
-function isWeakNetworkConnection(lowDataMode) {
-	const conn = getNetworkConnection();
-	if (conn) {
-		if (conn.saveData) return true;
-		if (conn.effectiveType === "slow-2g" || conn.effectiveType === "2g" || conn.effectiveType === "3g") return true;
-		if (typeof conn.downlink === "number" && conn.downlink > 0 && conn.downlink < 1.5) return true;
-	}
-	return Boolean(lowDataMode);
-}
-/**
-* Detects very slow 2G / slow-2G connections specifically.
-*/
-function isUltraWeakNetwork() {
-	const conn = getNetworkConnection();
-	if (!conn) return false;
-	if (conn.effectiveType === "slow-2g" || conn.effectiveType === "2g") return true;
-	if (typeof conn.downlink === "number" && conn.downlink > 0 && conn.downlink < .5) return true;
-	return false;
-}
-function subscribeNetworkQuality(onChange) {
-	const conn = getNetworkConnection();
-	if (!conn?.addEventListener || !conn?.removeEventListener) return () => {};
-	conn.addEventListener("change", onChange);
-	return () => conn.removeEventListener?.("change", onChange);
-}
-/**
-* Builds noise-cancelled, mono, voice-optimized getUserMedia audio constraints.
-* Works across Android WebView, Chrome, Safari, and Firefox.
-*/
-function buildCleanAudioConstraints(weakNet) {
-	return {
-		echoCancellation: true,
-		noiseSuppression: { ideal: true },
-		autoGainControl: { ideal: false },
-		channelCount: { ideal: 1 },
-		sampleRate: { ideal: weakNet ? 24e3 : 48e3 },
-		sampleSize: { ideal: 16 }
-	};
-}
-/**
-* WebRTC-safe hardware voice-isolation constraints for live Audio/Video calls.
-* Avoids forcing custom sampleRate/sampleSize so Android's native 48kHz hardware
-* AEC, Noise Suppression, and AGC run smoothly without WebView AudioTrack crashes.
-*/
-function buildCallAudioConstraints() {
-	return {
-		echoCancellation: true,
-		noiseSuppression: true,
-		autoGainControl: true,
-		channelCount: { ideal: 1 }
-	};
-}
-/**
-* Ensures acquired WebRTC microphone tracks lock onto speech mode and hardware AEC/NS/AGC.
-*/
-function enforceCallAudioTrackProcessing(stream) {
-	if (!stream) return;
-	for (const track of stream.getAudioTracks()) {
-		try {
-			if ("contentHint" in track) track.contentHint = "speech";
-		} catch {}
-		try {
-			const settings = typeof track.getSettings === "function" ? track.getSettings() : void 0;
-			if (typeof track.applyConstraints === "function" && settings && (settings.echoCancellation === false || settings.noiseSuppression === false)) track.applyConstraints({
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-				channelCount: { ideal: 1 }
-			}).catch(() => {});
-		} catch {}
-	}
-}
-/**
-* Adaptive Opus voice-note bitrate for natural, clear speech without artifacts.
-* - Ultra-weak (2G/slow-2G): 24 kbps (~3 KB/sec)
-* - Weak / Low-Data Mode:    32 kbps (~4 KB/sec)
-* - Fast Wi-Fi / 4G-5G:      48 kbps (~6 KB/sec)
-*/
-function getAdaptiveVoiceBitrate(lowDataMode) {
-	if (isUltraWeakNetwork()) return 24e3;
-	if (isWeakNetworkConnection(lowDataMode)) return 32e3;
-	return 48e3;
-}
-/**
-* Adaptive video call constraints that prioritize uninterrupted clear voice on weak networks.
-*/
-function buildAdaptiveVideoConstraints(facing, lowDataMode) {
-	if (isUltraWeakNetwork()) return {
-		facingMode: { ideal: facing },
-		width: {
-			ideal: 320,
-			max: 480
-		},
-		height: {
-			ideal: 240,
-			max: 360
-		},
-		frameRate: {
-			ideal: 12,
-			max: 15
-		}
-	};
-	if (isWeakNetworkConnection(lowDataMode)) return {
-		facingMode: { ideal: facing },
-		width: {
-			ideal: 480,
-			max: 640
-		},
-		height: {
-			ideal: 360,
-			max: 480
-		},
-		frameRate: {
-			ideal: 18,
-			max: 24
-		}
-	};
-	return {
-		facingMode: { ideal: facing },
-		width: {
-			ideal: 640,
-			max: 1280
-		},
-		height: {
-			ideal: 480,
-			max: 720
-		},
-		frameRate: {
-			ideal: 24,
-			max: 30
-		}
-	};
-}
-/**
-* Acquires a natural, echo-cancelled microphone stream for voice messages
-* without aggressive noise gating or AGC gain pumping.
-*/
-async function acquireCleanVoiceRecordingStream(lowDataMode) {
-	const weakNet = isWeakNetworkConnection(lowDataMode);
-	let rawStream;
-	try {
-		rawStream = await navigator.mediaDevices.getUserMedia({ audio: buildCleanAudioConstraints(weakNet) });
-	} catch {
-		try {
-			rawStream = await navigator.mediaDevices.getUserMedia({ audio: {
-				echoCancellation: true,
-				noiseSuppression: { ideal: true },
-				autoGainControl: { ideal: false },
-				channelCount: { ideal: 1 }
-			} });
-		} catch {
-			rawStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		}
-	}
-	for (const track of rawStream.getAudioTracks()) try {
-		if ("contentHint" in track) track.contentHint = "speech";
-	} catch {}
-	return {
-		stream: rawStream,
-		cleanup: () => {
-			rawStream.getTracks().forEach((tr) => {
-				try {
-					tr.stop();
-				} catch {}
-			});
-		}
-	};
-}
-// src/services/webrtcCallService.ts
-/**
-* On initial snapshot (app open), ignore calls older than 3 minutes so crashed old calls
-* don't ghost-ring, while tolerating normal clock skew between two Android phones.
-* Live real-time call additions after initial snapshot are NEVER rejected by local clock skew.
-*/
-var MAX_INITIAL_INCOMING_CALL_AGE_MS = 18e4;
-var STALE_CLEANUP_AGE_MS = 3e5;
-/**
-* Free public STUN servers for Peer-to-Peer WebRTC NAT traversal (zero paid minutes).
-* Optional custom TURN env vars can be supplied later without code changes.
-*/
-function buildRtcConfiguration() {
-	const iceServers = [{ urls: [
-		"stun:stun.l.google.com:19302",
-		"stun:stun1.l.google.com:19302",
-		"stun:stun.cloudflare.com:3478"
-	] }];
-	const env = {
-		"BASE_URL": "/",
-		"DEV": false,
-		"MODE": "production",
-		"PROD": true,
-		"SSR": false
-	};
-	const turnUrl = env?.VITE_SUR_TURN_URL?.trim();
-	if (turnUrl) iceServers.push({
-		urls: turnUrl.split(",").map((u) => u.trim()).filter(Boolean),
-		username: env?.VITE_SUR_TURN_USERNAME || void 0,
-		credential: env?.VITE_SUR_TURN_CREDENTIAL || void 0
-	});
-	return {
-		iceServers,
-		iceCandidatePoolSize: 2,
-		bundlePolicy: "max-bundle",
-		rtcpMuxPolicy: "require"
-	};
-}
-function generateCallId() {
-	const rand = Math.random().toString(36).slice(2, 10);
-	return `call_${Date.now()}_${rand}`;
-}
-function sanitizeAvatarForSignal(avatar) {
-	if (!avatar) return "";
-	if (avatar.length <= 2048 && /^https?:\/\//i.test(avatar)) return avatar;
-	return "";
-}
-function isCallDocActiveStatus(status) {
-	return status === "ringing" || status === "accepted";
-}
-function toCallMillis(value, fallback) {
-	if (typeof value === "number" && Number.isFinite(value)) return value;
-	if (typeof value === "string" && value.trim()) {
-		const parsed = Number(value);
-		if (Number.isFinite(parsed)) return parsed;
-	}
-	if (value && typeof value === "object" && "toMillis" in value && typeof value.toMillis === "function") {
-		const ms = value.toMillis();
-		if (Number.isFinite(ms)) return ms;
-	}
-	return fallback;
-}
-/**
-* Tunes Opus SDP fmtp for mono speech clarity and Discontinuous Transmission (usedtx=1)
-* so silent rooms don't recirculate comfort noise or acoustic feedback between nearby phones.
-*/
-function optimizeCallSdpForSpeech(sdp) {
-	if (!sdp) return sdp;
-	try {
-		const lines = sdp.split("\r\n");
-		let opusPayload = null;
-		for (const line of lines) {
-			const m = /^a=rtpmap:(\d+)\s+opus\/48000/i.exec(line);
-			if (m) {
-				opusPayload = m[1];
-				break;
-			}
-		}
-		if (!opusPayload) return sdp;
-		const fmtpPrefix = `a=fmtp:${opusPayload} `;
-		let foundFmtp = false;
-		const nextLines = lines.map((line) => {
-			if (!line.startsWith(fmtpPrefix)) return line;
-			foundFmtp = true;
-			let params = line.slice(fmtpPrefix.length).trim();
-			const ensureParam = (key, val) => {
-				const re = new RegExp(`(^|;)\\s*${key}=[^;]*`, "i");
-				if (re.test(params)) params = params.replace(re, `$1${key}=${val}`);
-				else params = params ? `${params};${key}=${val}` : `${key}=${val}`;
-			};
-			ensureParam("useinbandfec", "1");
-			ensureParam("usedtx", "1");
-			ensureParam("stereo", "0");
-			ensureParam("sprop-stereo", "0");
-			return `${fmtpPrefix}${params}`;
-		});
-		if (!foundFmtp) return sdp;
-		return nextLines.join("\r\n");
-	} catch {
-		return sdp;
-	}
-}
-/**
-* Apply low-network adaptive bitrate limits to WebRTC senders so voice stays crystal-clear
-* even on slow 2G/3G/4G connections.
-*/
-async function applyAdaptiveRtcBitrates(pc, lowDataMode) {
-	const ultraWeak = isUltraWeakNetwork();
-	const weak = isWeakNetworkConnection(lowDataMode);
-	const senders = pc.getSenders();
-	for (const sender of senders) {
-		const track = sender.track;
-		if (!track || typeof sender.getParameters !== "function") continue;
-		try {
-			const params = sender.getParameters();
-			if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-			if (track.kind === "audio") params.encodings[0].maxBitrate = ultraWeak ? 16e3 : weak ? 22e3 : 32e3;
-			else if (track.kind === "video") {
-				params.encodings[0].maxBitrate = ultraWeak ? 16e4 : weak ? 38e4 : 95e4;
-				params.encodings[0].maxFramerate = ultraWeak ? 12 : weak ? 18 : 24;
-			}
-			await sender.setParameters(params);
-		} catch {}
-	}
-}
-/**
-* Deletes a call document and its ICE candidate subcollections to keep Firestore clean & low-quota.
-*/
-async function cleanupCallDocument(callId) {
-	if (!callId || !firebaseAuth.currentUser) return;
-	try {
-		const callRef = doc(firebaseDb, "calls", callId);
-		const [callerCands, calleeCands] = await Promise.all([getDocs(collection(callRef, "callerCandidates")).catch(() => null), getDocs(collection(callRef, "calleeCandidates")).catch(() => null)]);
-		const deletions = [];
-		callerCands?.forEach((snap) => {
-			deletions.push(deleteDoc(snap.ref).catch(() => {}));
-		});
-		calleeCands?.forEach((snap) => {
-			deletions.push(deleteDoc(snap.ref).catch(() => {}));
-		});
-		await Promise.all(deletions);
-		await deleteDoc(callRef).catch(() => {});
-	} catch {}
-}
-/**
-* Updates a call document status to a terminal state (ended, rejected, missed, busy)
-* so the remote device immediately stops ringing or closes the call.
-*/
-async function endCallSignal(callId, status = "ended", scheduleDelete = false) {
-	if (!callId) return;
-	const uid = firebaseAuth.currentUser?.uid;
-	if (!uid) return;
-	try {
-		await updateDoc(doc(firebaseDb, "calls", callId), {
-			status,
-			endedBy: uid,
-			updatedAt: Date.now()
-		});
-		if (scheduleDelete) window.setTimeout(() => {
-			cleanupCallDocument(callId);
-		}, 6e3);
-	} catch {}
-}
-/**
-* Subscribes to live incoming calls addressed to `currentUserId` via Firestore.
-* Uses a single-field `calleeId` query (zero composite index needed) and sorts newest-first
-* so lingering old call docs can NEVER starve new incoming calls, and live incoming calls
-* are never dropped due to clock differences between two phones.
-*/
-function subscribeToIncomingCalls(currentUserId, onIncomingCall, resolvePeerFromLocalContacts) {
-	if (!currentUserId) return () => {};
-	const handledCallIds = /* @__PURE__ */ new Set();
-	const q = query(collection(firebaseDb, "calls"), where("calleeId", "==", currentUserId), limit(50));
-	let disposed = false;
-	let activeUnsub = null;
-	let retryTimer = null;
-	let retryDelayMs = 2e3;
-	let initialSnapshotHandled = false;
-	const processRingingCandidates = (docs) => {
-		const now = Date.now();
-		const sorted = [...docs].sort((a, b) => {
-			const ta = toCallMillis(a.data?.createdAt, 0);
-			return toCallMillis(b.data?.createdAt, 0) - ta;
-		});
-		let dispatchedOne = false;
-		for (const item of sorted) {
-			const data = item.data || {};
-			const callId = typeof data.id === "string" && data.id.trim() ? data.id.trim() : item.id;
-			if (!callId) continue;
-			const createdAt = toCallMillis(data.createdAt, now);
-			const updatedAt = toCallMillis(data.updatedAt, createdAt);
-			if (data.status !== "ringing") {
-				if (now - updatedAt > STALE_CLEANUP_AGE_MS) cleanupCallDocument(callId);
-				continue;
-			}
-			if (handledCallIds.has(callId)) continue;
-			if (!data.callerId || data.callerId === currentUserId) continue;
-			if (!item.isLiveAddition && now - createdAt > MAX_INITIAL_INCOMING_CALL_AGE_MS) {
-				handledCallIds.add(callId);
-				endCallSignal(callId, "missed", true);
-				continue;
-			}
-			if (dispatchedOne) {
-				handledCallIds.add(callId);
-				endCallSignal(callId, "missed", true);
-				continue;
-			}
-			handledCallIds.add(callId);
-			dispatchedOne = true;
-			const knownPeer = resolvePeerFromLocalContacts?.(data.callerId);
-			const caller = knownPeer ? {
-				...knownPeer,
-				name: knownPeer.name || data.callerName || "SUR User",
-				avatar: knownPeer.avatar || data.callerAvatar || "",
-				phone: knownPeer.phone || data.callerPhone || ""
-			} : {
-				id: data.callerId,
-				name: data.callerName || "SUR User",
-				phone: data.callerPhone || "",
-				countryCode: "",
-				avatar: data.callerAvatar || "",
-				status: "Available on SUR",
-				preferredLanguage: "en",
-				online: true,
-				createdAt,
-				lastSeenAt: now
-			};
-			onIncomingCall({
-				callId,
-				callType: data.callType === "video" ? "video" : "audio",
-				caller,
-				createdAt
-			});
-		}
-	};
-	const attach = () => {
-		if (disposed || !firebaseAuth.currentUser) return;
-		if (activeUnsub) {
-			try {
-				activeUnsub();
-			} catch {}
-			activeUnsub = null;
-		}
-		initialSnapshotHandled = false;
-		activeUnsub = onSnapshot(q, (snapshot) => {
-			if (disposed || !firebaseAuth.currentUser) return;
-			retryDelayMs = 2e3;
-			const isInitial = !initialSnapshotHandled;
-			initialSnapshotHandled = true;
-			const candidates = [];
-			if (isInitial) for (const d of snapshot.docs) candidates.push({
-				id: d.id,
-				data: d.data(),
-				isLiveAddition: false
-			});
-			else for (const change of snapshot.docChanges()) {
-				if (change.type !== "added" && change.type !== "modified") continue;
-				candidates.push({
-					id: change.doc.id,
-					data: change.doc.data(),
-					isLiveAddition: change.type === "added"
-				});
-			}
-			if (candidates.length > 0) processRingingCandidates(candidates);
-		}, (err) => {
-			console.warn("Incoming call listener error:", err?.message || err);
-			if (disposed || !firebaseAuth.currentUser) return;
-			if (retryTimer) clearTimeout(retryTimer);
-			const delay = retryDelayMs;
-			retryDelayMs = Math.min(12e3, retryDelayMs * 2);
-			retryTimer = setTimeout(() => {
-				retryTimer = null;
-				if (!disposed) attach();
-			}, delay);
-		});
-	};
-	attach();
-	const checkPendingCallsOnResume = () => {
-		if (disposed || !firebaseAuth.currentUser || isBrowserOffline()) return;
-		getDocs(q).then((snap) => {
-			if (disposed) return;
-			const candidates = snap.docs.map((d) => ({
-				id: d.id,
-				data: d.data(),
-				isLiveAddition: false
-			}));
-			if (candidates.length > 0) processRingingCandidates(candidates);
-		}).catch(() => {
-			if (!disposed) attach();
-		});
-	};
-	const handleOnline = () => {
-		if (!disposed) {
-			retryDelayMs = 2e3;
-			attach();
-		}
-	};
-	const handleVisibility = () => {
-		if (!disposed && document.visibilityState === "visible") checkPendingCallsOnResume();
-	};
-	if (typeof window !== "undefined") window.addEventListener("online", handleOnline);
-	if (typeof document !== "undefined") document.addEventListener("visibilitychange", handleVisibility);
-	return () => {
-		disposed = true;
-		if (retryTimer) clearTimeout(retryTimer);
-		if (typeof window !== "undefined") window.removeEventListener("online", handleOnline);
-		if (typeof document !== "undefined") document.removeEventListener("visibilitychange", handleVisibility);
-		activeUnsub?.();
-		activeUnsub = null;
-	};
-}
-/**
-* Manages a single 1-to-1 Peer-to-Peer WebRTC call backed by Firebase Firestore signaling.
-*/
-var SurWebRtcCallSession = class {
-	constructor(opts) {
-		this.pc = null;
-		this.remoteStream = null;
-		this.pendingRemoteCandidates = [];
-		this.remoteDescriptionApplied = false;
-		this.unsubCallDoc = null;
-		this.unsubRemoteCandidates = null;
-		this.closed = false;
-		this.remoteEndedNotified = false;
-		this.reconnectTimer = null;
-		this.iceRestartAttempted = false;
-		this.callId = opts.callId || generateCallId();
-		this.role = opts.role;
-		this.callType = opts.callType;
-		this.lowDataMode = opts.lowDataMode;
-		this.callbacks = opts.callbacks;
-	}
-	ensurePeerConnection(localStream) {
-		if (this.pc) return this.pc;
-		const pc = new RTCPeerConnection(buildRtcConfiguration());
-		this.pc = pc;
-		this.remoteStream = new MediaStream();
-		localStream.getTracks().forEach((track) => {
-			if (track.kind === "audio") try {
-				if ("contentHint" in track) track.contentHint = "speech";
-			} catch {}
-			pc.addTrack(track, localStream);
-		});
-		applyAdaptiveRtcBitrates(pc, this.lowDataMode);
-		pc.ontrack = (event) => {
-			if (this.closed) return;
-			if (!this.remoteStream) this.remoteStream = new MediaStream();
-			if (event.streams && event.streams[0]) event.streams[0].getTracks().forEach((track) => {
-				if (!this.remoteStream.getTracks().some((t) => t.id === track.id)) this.remoteStream.addTrack(track);
-			});
-			else if (event.track) {
-				if (!this.remoteStream.getTracks().some((t) => t.id === event.track.id)) this.remoteStream.addTrack(event.track);
-			}
-			this.callbacks.onRemoteStream(new MediaStream(this.remoteStream.getTracks()));
-		};
-		const localCandidatesSub = this.role === "caller" ? "callerCandidates" : "calleeCandidates";
-		pc.onicecandidate = (event) => {
-			if (this.closed || !event.candidate) return;
-			const uid = firebaseAuth.currentUser?.uid;
-			if (!uid) return;
-			const candJson = event.candidate.toJSON();
-			if (!candJson.candidate) return;
-			const payload = {
-				candidate: candJson.candidate.slice(0, 2048),
-				sdpMid: candJson.sdpMid ?? null,
-				sdpMLineIndex: typeof candJson.sdpMLineIndex === "number" ? candJson.sdpMLineIndex : null,
-				usernameFragment: candJson.usernameFragment ?? null,
-				senderId: uid,
-				createdAt: Date.now()
-			};
-			addDoc(collection(firebaseDb, "calls", this.callId, localCandidatesSub), payload).catch(() => {});
-		};
-		const handleStateTransition = () => {
-			if (this.closed || !this.pc) return;
-			const iceState = this.pc.iceConnectionState;
-			const connState = this.pc.connectionState;
-			if (iceState === "connected" || iceState === "completed" || connState === "connected") {
-				if (this.reconnectTimer !== null) {
-					window.clearTimeout(this.reconnectTimer);
-					this.reconnectTimer = null;
-				}
-				this.iceRestartAttempted = false;
-				this.callbacks.onConnectionStateChange?.("connected");
-			} else if (iceState === "disconnected" || connState === "disconnected") {
-				this.callbacks.onConnectionStateChange?.("reconnecting");
-				if (this.reconnectTimer === null) this.reconnectTimer = window.setTimeout(() => {
-					this.reconnectTimer = null;
-					if (this.closed || !this.pc) return;
-					if (this.pc.iceConnectionState === "disconnected" && !this.iceRestartAttempted && typeof this.pc.restartIce === "function") {
-						this.iceRestartAttempted = true;
-						try {
-							this.pc.restartIce();
-						} catch {}
-					}
-				}, 4500);
-			} else if (iceState === "failed" || connState === "failed") {
-				if (!this.iceRestartAttempted && typeof this.pc.restartIce === "function") {
-					this.iceRestartAttempted = true;
-					this.callbacks.onConnectionStateChange?.("reconnecting");
-					try {
-						this.pc.restartIce();
-					} catch {}
-					if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
-					this.reconnectTimer = window.setTimeout(() => {
-						this.reconnectTimer = null;
-						if (this.closed || !this.pc) return;
-						const curIce = this.pc.iceConnectionState;
-						const curConn = this.pc.connectionState;
-						if (curIce === "failed" || curConn === "failed") this.callbacks.onConnectionStateChange?.("failed");
-					}, 3500);
-					return;
-				}
-				this.callbacks.onConnectionStateChange?.("failed");
-			} else if (iceState === "checking" || connState === "connecting") this.callbacks.onConnectionStateChange?.("connecting");
-		};
-		pc.oniceconnectionstatechange = handleStateTransition;
-		pc.onconnectionstatechange = handleStateTransition;
-		return pc;
-	}
-	async enqueueOrAddRemoteCandidate(candidateInit) {
-		if (this.closed || !this.pc) return;
-		if (!this.remoteDescriptionApplied || !this.pc.remoteDescription) {
-			this.pendingRemoteCandidates.push(candidateInit);
-			return;
-		}
-		try {
-			await this.pc.addIceCandidate(new RTCIceCandidate(candidateInit));
-		} catch {}
-	}
-	async flushPendingRemoteCandidates() {
-		if (this.closed || !this.pc || !this.pc.remoteDescription) return;
-		const queued = this.pendingRemoteCandidates.splice(0);
-		for (const cand of queued) try {
-			await this.pc.addIceCandidate(new RTCIceCandidate(cand));
-		} catch {}
-	}
-	subscribeRemoteCandidates() {
-		const remoteCandidatesSub = this.role === "caller" ? "calleeCandidates" : "callerCandidates";
-		const remoteCol = collection(firebaseDb, "calls", this.callId, remoteCandidatesSub);
-		this.unsubRemoteCandidates = onSnapshot(remoteCol, (snapshot) => {
-			if (this.closed) return;
-			for (const change of snapshot.docChanges()) {
-				if (change.type !== "added") continue;
-				const data = change.doc.data();
-				if (!data.candidate) continue;
-				this.enqueueOrAddRemoteCandidate({
-					candidate: data.candidate,
-					sdpMid: data.sdpMid ?? void 0,
-					sdpMLineIndex: typeof data.sdpMLineIndex === "number" ? data.sdpMLineIndex : void 0,
-					usernameFragment: data.usernameFragment ?? void 0
-				});
-			}
-		}, () => {});
-	}
-	notifyRemoteEndedOnce(status) {
-		if (this.remoteEndedNotified) return;
-		this.remoteEndedNotified = true;
-		this.callbacks.onRemoteEnded(status);
-	}
-	/**
-	* Caller flow: creates SDP offer, writes `/calls/{callId}` to Firestore,
-	* and listens for callee's SDP answer + ICE candidates + hangup/reject.
-	*/
-	async startOutgoingCall(params) {
-		if (isBrowserOffline()) {
-			this.callbacks.onConnectionStateChange?.("failed");
-			throw new Error("[check_online] No internet connection.");
-		}
-		const activeUser = firebaseAuth.currentUser || await waitForFirebaseAuthReady$1(4e3);
-		const uid = activeUser?.uid || params.caller.id;
-		if (!activeUser) {
-			this.callbacks.onConnectionStateChange?.("failed");
-			throw new Error("[wait_auth] Sign-in session not ready.");
-		}
-		const pc = this.ensurePeerConnection(params.localStream);
-		this.callbacks.onConnectionStateChange?.("connecting");
-		let rawOffer;
-		try {
-			rawOffer = await pc.createOffer({
-				offerToReceiveAudio: true,
-				offerToReceiveVideo: this.callType === "video"
-			});
-		} catch (err) {
-			const msg = `[create_offer] ${err instanceof Error ? err.message : String(err)}`;
-			this.callbacks.onError?.(msg);
-			throw new Error(msg);
-		}
-		let appliedOffer = {
-			type: "offer",
-			sdp: optimizeCallSdpForSpeech(rawOffer.sdp || "")
-		};
-		try {
-			await pc.setLocalDescription(appliedOffer);
-		} catch {
-			try {
-				appliedOffer = rawOffer;
-				await pc.setLocalDescription(rawOffer);
-			} catch (err) {
-				const msg = `[set_local_desc] ${err instanceof Error ? err.message : String(err)}`;
-				this.callbacks.onError?.(msg);
-				throw new Error(msg);
-			}
-		}
-		const offer = appliedOffer;
-		const now = Date.now();
-		const callDoc = {
-			id: this.callId,
-			callerId: uid,
-			calleeId: params.calleeId,
-			participantIds: [uid, params.calleeId],
-			callerName: (params.caller.name || "SUR User").slice(0, 60),
-			callerPhone: (params.caller.phone || "").slice(0, 24),
-			callerAvatar: sanitizeAvatarForSignal(params.caller.avatar),
-			callType: this.callType,
-			status: "ringing",
-			offer: {
-				type: "offer",
-				sdp: offer.sdp || ""
-			},
-			createdAt: now,
-			updatedAt: now
-		};
-		if (!(await checkRecipientAllowsDelivery(params.calleeId)).allowed) {
-			const msg = "[recipient_check] Call could not be completed.";
-			this.callbacks.onConnectionStateChange?.("failed");
-			throw new Error(msg);
-		}
-		getDocs(query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))).then((snap) => {
-			for (const d of snap.docs) {
-				if (d.id === this.callId) continue;
-				const prev = d.data();
-				if (prev.status === "ringing" || now - (prev.updatedAt || 0) > STALE_CLEANUP_AGE_MS) cleanupCallDocument(d.id);
-			}
-		}).catch(() => {});
-		const callRef = doc(firebaseDb, "calls", this.callId);
-		await withNetworkTimeout(setDoc(callRef, callDoc), 15e3, "Call setup");
-		sendHighPriorityPushBestEffort({
-			type: "call",
-			targetUserId: params.calleeId,
-			data: {
-				callId: this.callId,
-				callerId: uid,
-				callerName: callDoc.callerName,
-				callerPhone: callDoc.callerPhone || "",
-				callType: this.callType,
-				callerAvatar: callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http") ? callDoc.callerAvatar.slice(0, 480) : ""
-			}
-		});
-		this.subscribeRemoteCandidates();
-		let answerHandled = false;
-		this.unsubCallDoc = onSnapshot(callRef, async (snap) => {
-			if (this.closed) return;
-			if (!snap.exists()) {
-				this.notifyRemoteEndedOnce("ended");
-				return;
-			}
-			const data = snap.data();
-			const status = data.status;
-			if (status && !isCallDocActiveStatus(status)) {
-				this.notifyRemoteEndedOnce(status);
-				return;
-			}
-			if (!answerHandled && data.answer?.sdp && this.pc && !this.pc.currentRemoteDescription) {
-				answerHandled = true;
-				try {
-					await this.pc.setRemoteDescription(new RTCSessionDescription({
-						type: "answer",
-						sdp: data.answer.sdp
-					}));
-					this.remoteDescriptionApplied = true;
-					await this.flushPendingRemoteCandidates();
-					this.callbacks.onRemoteAccepted?.();
-				} catch (err) {
-					this.callbacks.onError?.(err instanceof Error ? err.message : "Failed to apply call answer");
-				}
-			}
-		}, (err) => {
-			this.callbacks.onError?.(err?.message || "Call signaling error");
-		});
-		return this.callId;
-	}
-	/**
-	* Callee pre-accept watch: monitors the incoming call doc while ringing so if
-	* the caller cancels before the callee answers, the incoming screen closes immediately.
-	*/
-	watchIncomingWhileRinging() {
-		const callRef = doc(firebaseDb, "calls", this.callId);
-		this.unsubCallDoc = onSnapshot(callRef, (snap) => {
-			if (this.closed) return;
-			if (!snap.exists()) {
-				this.notifyRemoteEndedOnce("ended");
-				return;
-			}
-			const data = snap.data();
-			if (data.status && !isCallDocActiveStatus(data.status)) this.notifyRemoteEndedOnce(data.status);
-		}, () => {});
-	}
-	/**
-	* Callee accept flow: reads caller's SDP offer, sets remote description,
-	* creates SDP answer, updates `/calls/{callId}`, and exchanges ICE candidates.
-	*/
-	async acceptIncomingCall(localStream) {
-		if (isBrowserOffline()) {
-			const msg = "[check_online] No internet connection.";
-			this.callbacks.onError?.(msg);
-			this.callbacks.onConnectionStateChange?.("failed");
-			throw new Error(msg);
-		}
-		if (!(firebaseAuth.currentUser || await waitForFirebaseAuthReady$1(4e3))) {
-			const msg = "[wait_auth] Sign-in session not ready on cold start.";
-			this.callbacks.onError?.(msg);
-			this.callbacks.onConnectionStateChange?.("failed");
-			throw new Error(msg);
-		}
-		const callRef = doc(firebaseDb, "calls", this.callId);
-		let snap;
-		try {
-			snap = await withNetworkTimeout(getDoc(callRef), 12e3, "Call answer");
-		} catch (err) {
-			const msg = `[get_call_doc] ${err instanceof Error ? err.message : String(err)}`;
-			this.callbacks.onError?.(msg);
-			throw new Error(msg);
-		}
-		if (!snap.exists()) {
-			this.callbacks.onError?.("[call_missing] Call document was removed or expired.");
-			this.notifyRemoteEndedOnce("ended");
-			return;
-		}
-		const data = snap.data();
-		if (data.status && !isCallDocActiveStatus(data.status)) {
-			const msg = `[check_status] Call already ${data.status}.`;
-			this.callbacks.onError?.(msg);
-			this.notifyRemoteEndedOnce(data.status);
-			return;
-		}
-		if (!data.offer?.sdp) {
-			const msg = "[check_offer] Missing caller SDP offer.";
-			this.callbacks.onError?.(msg);
-			throw new Error(msg);
-		}
-		const pc = this.ensurePeerConnection(localStream);
-		this.callbacks.onConnectionStateChange?.("connecting");
-		if (!this.remoteDescriptionApplied || !pc.remoteDescription) try {
-			await pc.setRemoteDescription(new RTCSessionDescription({
-				type: "offer",
-				sdp: data.offer.sdp
-			}));
-			this.remoteDescriptionApplied = true;
-		} catch (err) {
-			const msg = `[set_remote_desc] ${err instanceof Error ? err.message : String(err)}`;
-			this.callbacks.onError?.(msg);
-			throw new Error(msg);
-		}
-		let rawAnswer;
-		try {
-			rawAnswer = await pc.createAnswer();
-		} catch (err) {
-			const msg = `[create_answer] ${err instanceof Error ? err.message : String(err)}`;
-			this.callbacks.onError?.(msg);
-			throw new Error(msg);
-		}
-		let appliedAnswer = {
-			type: "answer",
-			sdp: optimizeCallSdpForSpeech(rawAnswer.sdp || "")
-		};
-		try {
-			await pc.setLocalDescription(appliedAnswer);
-		} catch {
-			try {
-				appliedAnswer = rawAnswer;
-				await pc.setLocalDescription(rawAnswer);
-			} catch (err) {
-				const msg = `[set_local_desc] ${err instanceof Error ? err.message : String(err)}`;
-				this.callbacks.onError?.(msg);
-				throw new Error(msg);
-			}
-		}
-		const answer = appliedAnswer;
-		try {
-			await withNetworkTimeout(updateDoc(callRef, {
-				status: "accepted",
-				answer: {
-					type: "answer",
-					sdp: answer.sdp || ""
-				},
-				updatedAt: Date.now()
-			}), 12e3, "Accept call");
-		} catch (err) {
-			const msg = `[update_accepted] ${err instanceof Error ? err.message : String(err)}`;
-			this.callbacks.onError?.(msg);
-			throw new Error(msg);
-		}
-		try {
-			this.subscribeRemoteCandidates();
-			await this.flushPendingRemoteCandidates();
-		} catch (err) {
-			const msg = `[ice_subscribe] ${err instanceof Error ? err.message : String(err)}`;
-			this.callbacks.onError?.(msg);
-			throw new Error(msg);
-		}
-		if (!this.unsubCallDoc) this.watchIncomingWhileRinging();
-	}
-	/**
-	* Seamlessly replaces the outgoing audio or video track (e.g., camera flip or mic re-acquire)
-	* on an active RTCPeerConnection without dropping the call.
-	*/
-	async replaceLocalStreamTracks(newStream) {
-		if (this.closed || !this.pc) return;
-		const senders = this.pc.getSenders();
-		const newAudio = newStream.getAudioTracks()[0] || null;
-		const newVideo = newStream.getVideoTracks()[0] || null;
-		const audioSender = senders.find((s) => s.track?.kind === "audio");
-		if (audioSender && newAudio) try {
-			await audioSender.replaceTrack(newAudio);
-		} catch {}
-		else if (!audioSender && newAudio) try {
-			this.pc.addTrack(newAudio, newStream);
-		} catch {}
-		if (this.callType === "video") {
-			const videoSender = senders.find((s) => s.track?.kind === "video");
-			if (videoSender && newVideo) try {
-				await videoSender.replaceTrack(newVideo);
-			} catch {}
-			else if (!videoSender && newVideo) try {
-				this.pc.addTrack(newVideo, newStream);
-			} catch {}
-		}
-		await applyAdaptiveRtcBitrates(this.pc, this.lowDataMode);
-	}
-	/**
-	* Re-applies bitrate targets when network quality changes mid-call.
-	*/
-	async updateNetworkQuality(lowDataMode) {
-		this.lowDataMode = lowDataMode;
-		if (this.closed || !this.pc) return;
-		await applyAdaptiveRtcBitrates(this.pc, lowDataMode);
-	}
-	/**
-	* Cleanly closes RTCPeerConnection and Firestore listeners, optionally updating
-	* Firestore call status so the other phone hangs up immediately.
-	*/
-	async close(signalTerminalStatus) {
-		if (this.closed) return;
-		this.closed = true;
-		if (this.reconnectTimer !== null) {
-			window.clearTimeout(this.reconnectTimer);
-			this.reconnectTimer = null;
-		}
-		if (this.unsubCallDoc) {
-			try {
-				this.unsubCallDoc();
-			} catch {}
-			this.unsubCallDoc = null;
-		}
-		if (this.unsubRemoteCandidates) {
-			try {
-				this.unsubRemoteCandidates();
-			} catch {}
-			this.unsubRemoteCandidates = null;
-		}
-		if (this.pc) {
-			try {
-				this.pc.ontrack = null;
-				this.pc.onicecandidate = null;
-				this.pc.oniceconnectionstatechange = null;
-				this.pc.onconnectionstatechange = null;
-				this.pc.close();
-			} catch {}
-			this.pc = null;
-		}
-		if (this.remoteStream) {
-			this.remoteStream.getTracks().forEach((t) => {
-				try {
-					t.stop();
-				} catch {}
-			});
-			this.remoteStream = null;
-		}
-		this.pendingRemoteCandidates = [];
-		this.callbacks.onConnectionStateChange?.("closed");
-		if (signalTerminalStatus) await endCallSignal(this.callId, signalTerminalStatus, this.role === "caller");
-	}
-};
 // src/utils/quietHours.ts
 function parseTimeToMinutes(value, fallbackMinutes) {
 	if (!value || !/^\d{1,2}:\d{2}$/.test(value.trim())) return fallbackMinutes;
@@ -86367,206 +87227,8 @@ function isQuietHoursActive(prefs, now = /* @__PURE__ */ new Date()) {
 	if (startMin < endMin) return currentMin >= startMin && currentMin < endMin;
 	return currentMin >= startMin || currentMin < endMin;
 }
-// src/utils/notifications.ts
-function getSurBackPlugin() {
-	if (typeof window === "undefined") return null;
-	return window.Capacitor?.Plugins?.SurBack || null;
-}
-function hasNativeMessageNotification() {
-	return Boolean(getSurBackPlugin()?.showMessageNotification);
-}
-function isAppBackgrounded() {
-	if (typeof document === "undefined") return false;
-	if (document.visibilityState === "hidden") return true;
-	if (typeof document.hasFocus === "function" && !document.hasFocus()) return true;
-	return false;
-}
-async function requestAppNotificationPermissions() {
-	const nativePlugin = getSurBackPlugin();
-	if (nativePlugin?.requestNotificationPermission) {
-		try {
-			await nativePlugin.requestNotificationPermission();
-		} catch {}
-		return;
-	}
-	if (typeof window !== "undefined" && "Notification" in window) try {
-		if (Notification.permission === "default") await Notification.requestPermission();
-	} catch {}
-}
-function formatIncomingMessagePreview(msg, t) {
-	if (msg.isPrivate) return t.chatRoom.newMessageNotification;
-	if (msg.type === "voice") return msg.durationSec ? `${t.chats.voiceMessagePreview} · ${msg.durationSec}s` : t.chats.voiceMessagePreview;
-	if (msg.type === "image") return msg.text?.trim() ? `${t.chatRoom.photoLabel}: ${msg.text.trim()}` : t.chatRoom.photoLabel;
-	if (msg.type === "video") return msg.text?.trim() ? `${t.chatRoom.videoLabel}: ${msg.text.trim()}` : t.chatRoom.videoLabel;
-	if (msg.type === "file") return msg.fileName || t.chatRoom.documentLabel;
-	if (msg.type === "location") return t.chatRoom.sharedLocationLabel;
-	if (msg.type === "contact") return msg.text?.trim() || t.chatRoom.attachContacts;
-	if (msg.type === "missed_call") {
-		if (msg.text === "Outgoing Audio Call (Busy)" || msg.text === "Outgoing Video Call (Busy)") return msg.callType === "video" ? t.chatRoom.outgoingVideoCallBusy : t.chatRoom.outgoingAudioCallBusy;
-		if (msg.text === "Declined Audio Call" || msg.text === "Declined Video Call") return msg.callType === "video" ? t.chatRoom.declinedVideoCall : t.chatRoom.declinedAudioCall;
-		return msg.callType === "video" ? t.chatRoom.missedVideoCall : t.chatRoom.missedAudioCall;
-	}
-	return msg.text?.trim() || t.chatRoom.newMessageNotification;
-}
-function dispatchBackgroundMessageNotification(params) {
-	const { senderName, body, peerId, iconUrl, soundEnabled, vibrationEnabled, messageTone = "sur_note", onSelectPeer } = params;
-	const nativePlugin = getSurBackPlugin();
-	if (nativePlugin?.showMessageNotification) {
-		nativePlugin.showMessageNotification({
-			title: senderName || "SUR",
-			body: body || "New message",
-			peerId,
-			sound: soundEnabled,
-			vibrate: vibrationEnabled,
-			messageTone
-		}).catch(() => {});
-		return;
-	}
-	if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") try {
-		const notif = new Notification(senderName || "SUR", {
-			body: body || "New message",
-			icon: iconUrl,
-			badge: iconUrl,
-			tag: `sur_msg_${peerId}`,
-			silent: !soundEnabled
-		});
-		notif.onclick = () => {
-			try {
-				window.focus();
-				onSelectPeer?.(peerId);
-				notif.close();
-			} catch {}
-		};
-	} catch {}
-}
-function clearNativeMessageNotifications(peerId) {
-	const nativePlugin = getSurBackPlugin();
-	if (nativePlugin?.clearMessageNotifications) nativePlugin.clearMessageNotifications(peerId ? { peerId } : void 0).catch(() => {});
-}
-function hasNativeIncomingCallNotification() {
-	return Boolean(getSurBackPlugin()?.showIncomingCallNotification);
-}
-var activeBrowserCallNotifications = /* @__PURE__ */ new Map();
-function showIncomingCallOverlayNotification(params) {
-	const nativePlugin = getSurBackPlugin();
-	if (nativePlugin?.showIncomingCallNotification) {
-		nativePlugin.showIncomingCallNotification({
-			callId: params.callId,
-			callerId: params.callerId,
-			callerName: params.callerName || "SUR User",
-			callerPhone: params.callerPhone || "",
-			callerAvatar: params.iconUrl || "",
-			callType: params.callType,
-			sound: params.soundEnabled,
-			vibrate: params.vibrationEnabled
-		}).catch(() => {});
-		return;
-	}
-	if (typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") try {
-		activeBrowserCallNotifications.get(params.callId)?.close();
-		const notif = new Notification(params.title || params.callerName || "SUR", {
-			body: params.body,
-			icon: params.iconUrl,
-			badge: params.iconUrl,
-			tag: `sur_call_${params.callId}`,
-			requireInteraction: true,
-			silent: true
-		});
-		activeBrowserCallNotifications.set(params.callId, notif);
-		notif.onclose = () => {
-			activeBrowserCallNotifications.delete(params.callId);
-		};
-		notif.onclick = () => {
-			try {
-				window.focus();
-				params.onFocusCall?.();
-				notif.close();
-			} catch {}
-		};
-	} catch {}
-}
-function dismissIncomingCallOverlayNotification(callId) {
-	if (callId) {
-		const notif = activeBrowserCallNotifications.get(callId);
-		if (notif) {
-			try {
-				notif.close();
-			} catch {}
-			activeBrowserCallNotifications.delete(callId);
-		}
-	} else {
-		for (const notif of activeBrowserCallNotifications.values()) try {
-			notif.close();
-		} catch {}
-		activeBrowserCallNotifications.clear();
-	}
-	const nativePlugin = getSurBackPlugin();
-	if (nativePlugin?.dismissIncomingCallNotification) nativePlugin.dismissIncomingCallNotification(callId ? { callId } : void 0).catch(() => {});
-}
-async function syncNativeCallWatchCredentials(opts) {
-	const nativePlugin = getSurBackPlugin();
-	if (!nativePlugin?.syncCallWatchCredentials) return;
-	try {
-		await nativePlugin.syncCallWatchCredentials(opts);
-	} catch {}
-}
-function syncNativeBlockedIds(blockedIds) {
-	const nativePlugin = getSurBackPlugin();
-	if (!nativePlugin?.saveBlockedUsers) return;
-	const csv = blockedIds.map((id) => String(id || "").trim()).filter(Boolean).join(",");
-	nativePlugin.saveBlockedUsers({ blockedIdsCsv: csv }).catch(() => {});
-}
-function clearNativeCallWatchCredentials() {
-	const nativePlugin = getSurBackPlugin();
-	if (!nativePlugin?.clearCallWatchCredentials) return;
-	nativePlugin.clearCallWatchCredentials().catch(() => {});
-}
-async function consumePendingNativeCallAction() {
-	const nativePlugin = getSurBackPlugin();
-	if (!nativePlugin?.consumePendingCallAction) return null;
-	try {
-		const res = await nativePlugin.consumePendingCallAction();
-		if (!res?.hasAction || !res.callId || !res.action) return null;
-		return {
-			action: res.action === "accept" || res.action === "decline" ? res.action : "incoming",
-			callId: res.callId,
-			callerId: res.callerId,
-			callerName: res.callerName,
-			callerPhone: res.callerPhone,
-			callType: res.callType === "video" ? "video" : "audio"
-		};
-	} catch {
-		return null;
-	}
-}
-function notifyNativeAppForeground(foreground) {
-	const nativePlugin = getSurBackPlugin();
-	if (!nativePlugin?.setAppForeground) return;
-	nativePlugin.setAppForeground({ foreground }).catch(() => {});
-}
-async function getNativeFcmTokenDetailed() {
-	const nativePlugin = getSurBackPlugin();
-	if (!nativePlugin?.getFcmToken) return {
-		token: "",
-		error: "no_native_plugin"
-	};
-	try {
-		const res = await nativePlugin.getFcmToken();
-		const token = typeof res?.token === "string" ? res.token.trim() : "";
-		const error = typeof res?.error === "string" && res.error.trim() ? res.error.trim() : void 0;
-		return {
-			token,
-			...error ? { error } : {}
-		};
-	} catch (err) {
-		return {
-			token: "",
-			error: err instanceof Error ? err.message.slice(0, 80) : "get_fcm_threw"
-		};
-	}
-}
 // src/utils/diagnostics.ts
-var SUR_BUILD_NUMBER = "2026.12.23-r3";
+var SUR_BUILD_NUMBER = "2026.12.23-r4";
 var SUR_BUILD_DATE = "2026-12-23";
 var JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
 var LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
@@ -86624,7 +87286,7 @@ function readJsCrashReport() {
 			summary: clip(parsed.summary, 240),
 			details: clip(parsed.details || "", 2e3),
 			timestamp: typeof parsed.timestamp === "number" ? parsed.timestamp : 0,
-			build: clip(parsed.build || "2026.12.23-r3", 48)
+			build: clip(parsed.build || "2026.12.23-r4", 48)
 		};
 	} catch {
 		return null;
@@ -86673,13 +87335,6 @@ function consumeLastCallEndReason() {
 	} catch {
 		return "";
 	}
-}
-function recordNativeBreadcrumb(step) {
-	try {
-		const clean = clip(step, 80);
-		if (!clean) return;
-		getNativeCrashPlugin()?.recordCrashBreadcrumb?.({ step: clean });
-	} catch {}
 }
 // src/assets/images/sur_splash_logo.png
 var sur_splash_logo_default = "/assets/sur_splash_logo-BW0GXA5l.png";
@@ -86791,12 +87446,12 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // src/App.tsx
-var loadStatusTab = () => __vitePreload(() => import("./StatusTab-C23PRJs3.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
-var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-BVpg5pCk.js").then((m) => ({ default: m.SearchContactsTab })), []);
-var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-6FJrNpZt.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
-var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-fkXONald.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
-var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-D1fzKUeS.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
-var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-Gr32nIZp.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
+var loadStatusTab = () => __vitePreload(() => import("./StatusTab-BaZgkCV4.js").then((m) => ({ default: m.StatusTab })), __vite__mapDeps([0,1,2,3,4]));
+var loadSearchContactsTab = () => __vitePreload(() => import("./SearchContactsTab-jXBbp-2d.js").then((m) => ({ default: m.SearchContactsTab })), []);
+var loadChatRoom = () => __vitePreload(() => import("./ChatRoom-ifvpCcCi.js").then((m) => ({ default: m.ChatRoom })), __vite__mapDeps([5,6,2,3,7,8,4]));
+var loadVoiceCallModal = () => __vitePreload(() => import("./VoiceCallModal-DwFi_qjF.js").then((m) => ({ default: m.VoiceCallModal })), __vite__mapDeps([9,10,8,4]));
+var loadProfileModal = () => __vitePreload(() => import("./ProfileModal-9SOrVX8p.js").then((m) => ({ default: m.ProfileModal })), __vite__mapDeps([11,6,1,2,10,4]));
+var loadAppLockScreen = () => __vitePreload(() => import("./AppLockScreen-Dsz_TqDG.js").then((m) => ({ default: m.AppLockScreen })), __vite__mapDeps([12,7]));
 var StatusTab = (0, import_react.lazy)(loadStatusTab);
 var SearchContactsTab = (0, import_react.lazy)(loadSearchContactsTab);
 var ChatRoom = (0, import_react.lazy)(loadChatRoom);
@@ -87023,58 +87678,7 @@ function App() {
 			callType,
 			direction: "outgoing"
 		});
-		if (typeof BroadcastChannel !== "undefined") try {
-			const ch = new BroadcastChannel("sur_call_signal_v1");
-			ch.postMessage({
-				type: "call:start",
-				caller: currentSession.user,
-				calleeId: targetPeer.id,
-				callType
-			});
-			ch.close();
-		} catch {}
 	}, [showCallBlockedNotice]);
-	(0, import_react.useEffect)(() => {
-		const triggerIncomingCall = (caller, callType) => {
-			const currentSession = sessionRef.current;
-			if (!currentSession || !caller?.id || caller.id === currentSession.user.id) return;
-			if (isAppLockedRef.current || callStateRef.current) return;
-			if (new Set(prefsRef.current?.hiddenConversationIds || []).has(caller.id)) return;
-			const whoCanCall = prefsRef.current?.whoCanCallMe || "everyone";
-			if (whoCanCall === "nobody") return;
-			if (whoCanCall === "contacts" && !contactsRef.current.some((c) => c.user.id === caller.id)) return;
-			setCallState({
-				peer: caller,
-				callType,
-				direction: "incoming"
-			});
-		};
-		let channel = null;
-		if (typeof BroadcastChannel !== "undefined") try {
-			channel = new BroadcastChannel("sur_call_signal_v1");
-			channel.onmessage = (ev) => {
-				const data = ev.data;
-				if (!data || data.type !== "call:start" || !data.caller) return;
-				const myId = sessionRef.current?.user.id;
-				if (data.calleeId && myId && data.calleeId !== myId) return;
-				triggerIncomingCall(data.caller, data.callType === "video" ? "video" : "audio");
-			};
-		} catch {
-			channel = null;
-		}
-		const handleIncomingEvent = (ev) => {
-			const detail = ev.detail;
-			if (!detail?.peer) return;
-			triggerIncomingCall(detail.peer, detail.callType === "video" ? "video" : "audio");
-		};
-		window.addEventListener("sur:incoming-call", handleIncomingEvent);
-		return () => {
-			window.removeEventListener("sur:incoming-call", handleIncomingEvent);
-			try {
-				channel?.close();
-			} catch {}
-		};
-	}, []);
 	(0, import_react.useEffect)(() => {
 		ensureGlobalBackListener();
 		return subscribeRootBackToast(setShowExitToast);
@@ -88059,7 +88663,7 @@ function App() {
 						};
 						callStateRef.current = updated;
 						setCallState(updated);
-					} else window.dispatchEvent(new CustomEvent("sur:auto-accept-call", { detail: { callId: payload.callId } }));
+					} else surCallEngine.acceptIncoming();
 				} else if (needsTypeUpdate) {
 					const updated = {
 						...callStateRef.current,
@@ -89068,11 +89672,11 @@ function App() {
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
-						onClick: () => {
+						onClick: async () => {
 							const w = callWaiting;
 							callWaitingRef.current = null;
 							setCallWaiting(null);
-							window.dispatchEvent(new CustomEvent("sur:force-end-call-for-waiting"));
+							await surCallEngine.endCall("ended", "call_waiting_switch");
 							const nextState = {
 								peer: w.caller,
 								callType: w.callType,
@@ -89084,7 +89688,7 @@ function App() {
 							callStateRef.current = nextState;
 							setTimeout(() => {
 								setCallState(nextState);
-							}, 80);
+							}, 100);
 						},
 						className: "shrink-0 inline-flex items-center gap-1 rounded-xl bg-emerald-500 hover:bg-emerald-600 active:scale-95 text-white text-[11.5px] font-semibold px-2.5 py-1.5 transition",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneIncoming, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: t.callModal.endAndAnswer })]
@@ -89386,4 +89990,4 @@ var ErrorBoundary = class extends import_react.Component {
 // src/main.tsx
 installGlobalCrashHandlers();
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ErrorBoundary, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}) }));
-export { normalizePatternSequence as $, EyeOff as $t, GROUP_PHOTO_CHANGED_EVENT as A, Video as At, markMediaDownloadedOnDevice as B, PhoneOutgoing as Bt, PatternLockGrid as C, SUPPORTED_LANGUAGES as Ct, CountryPickerModal as D, formatCountryPhoneError as Dt, useBackHandler as E, COUNTRY_CODES as Et, isStandaloneNative as F, ShieldCheck as Ft, getCustomWallpaperMeta as G, MessageSquare as Gt, shouldAutoDownloadMedia as H, PhoneMissed as Ht, OUTBOUND_TRANSLATE_STORAGE_KEY as I, Search as It, saveCustomWallpaper as J, KeyRound as Jt, getCustomWallpaperUrl as K, MapPin as Kt, calculateRealCacheBytes as L, Plus as Lt, getGroupPhoto as M, UserPlus as Mt, floral_botanical_bg_1796906071837_default as N, UserCheck as Nt, require_jsx_runtime as O, validatePhoneForCountry as Ot, floral_blossom_bg_1796906072221_default as P, Trash2 as Pt, isValidPattern as Q, Eye as Qt, clearSurCache as R, Pin as Rt, supportsNativeAudioSourceTranscription as S, LANGUAGE_LABELS as St, setNativeSecureScreen as T, getLocaleForLanguage as Tt, CUSTOM_WALLPAPER_EVENT as U, PhoneIncoming as Ut, sessionMediaCache as V, PhoneOff as Vt, clearAllPeerCustomWallpapers as W, Mic as Wt, hashAppLockSecret as X, Globe as Xt, clearLocalAppLock as Y, Image$1 as Yt, isValidAppLockPin as Z, FileText as Zt, getRememberedVoiceTranscript as _, initDeviceSessionIdentity as _t, isQuietHoursActive as a, Bell as an, playCallDeclinedTone as at, startLiveSpeechCapture as b, getVisibleAvatar as bt, buildAdaptiveVideoConstraints as c, createLucideIcon as cn, startCallRingback as ct, getAdaptiveVoiceBitrate as d, triggerVibration as dt, Delete as en, saveLocalAppLock as et, subscribeNetworkQuality as f, getCustomToneMeta as ft, estimateSpeechDurationSec as g, getDeviceSessionId as gt, isRecipientBlockedError as h, getCurrentDeviceInfo as ht, dismissIncomingCallOverlayNotification as i, Camera as in, playCallBusyTone as it, compressGroupPhotoFile as j, Users as jt, authService as k, X$1 as kt, buildCallAudioConstraints as l, require_react as ln, startOutgoingDialTone as lt, dbService as m, saveCustomTone as mt, SUR_BUILD_NUMBER as n, ChevronDown as nn, MESSAGE_TONE_IDS as nt, SurWebRtcCallSession as o, BellOff as on, playMessageSound as ot, BLOCKED_USERS_CHANGED_EVENT as p, preloadCustomTones as pt, getCustomWallpaperUrlSync as q, Lock as qt, recordNativeBreadcrumb as r, Check as rn, RINGTONE_IDS as rt, acquireCleanVoiceRecordingStream as s, ArrowLeft as sn, playRingtonePreview as st, SUR_BUILD_DATE as t, Copy as tn, verifyAppLockSecret as tt, enforceCallAudioTrackProcessing as u, stopAllAppSounds as ut, rememberVoiceTranscript as v, isSessionOnline as vt, Avatar as w, TRANSLATIONS as wt, stopLocalSpeechPlayback as x, isTargetOnlineVisible as xt, speakTranslatedVoiceLocally as y, canViewLastSeen as yt, hasDownloadedMediaOnDevice as z, Phone as zt };
+export { RINGTONE_IDS as $, Check as $t, markMediaDownloadedOnDevice as A, Trash2 as At, hashAppLockSecret as B, Mic as Bt, getGroupPhoto as C, formatCountryPhoneError as Ct, calculateRealCacheBytes as D, Users as Dt, OUTBOUND_TRANSLATE_STORAGE_KEY as E, Video as Et, getCustomWallpaperMeta as F, Phone as Ft, verifyAppLockSecret as G, Image$1 as Gt, isValidPattern as H, MapPin as Ht, getCustomWallpaperUrl as I, PhoneOutgoing as It, dismissIncomingCallOverlayNotification as J, Eye as Jt, surCallEngine as K, Globe as Kt, getCustomWallpaperUrlSync as L, PhoneOff as Lt, shouldAutoDownloadMedia as M, Search as Mt, CUSTOM_WALLPAPER_EVENT as N, Plus as Nt, clearSurCache as O, UserPlus as Ot, clearAllPeerCustomWallpapers as P, Pin as Pt, MESSAGE_TONE_IDS as Q, ChevronDown as Qt, saveCustomWallpaper as R, PhoneMissed as Rt, compressGroupPhotoFile as S, COUNTRY_CODES as St, floral_blossom_bg_1796906072221_default as T, X$1 as Tt, normalizePatternSequence as U, Lock as Ut, isValidAppLockPin as V, MessageSquare as Vt, saveLocalAppLock as W, KeyRound as Wt, getAdaptiveVoiceBitrate as X, Delete as Xt, acquireCleanVoiceRecordingStream as Y, EyeOff as Yt, subscribeNetworkQuality as Z, Copy as Zt, useBackHandler as _, isTargetOnlineVisible as _t, dbService as a, require_react as an, startOutgoingDialTone as at, authService as b, TRANSLATIONS as bt, getRememberedVoiceTranscript as c, getCustomToneMeta as ct, startLiveSpeechCapture as d, getCurrentDeviceInfo as dt, Camera as en, playCallBusyTone as et, stopLocalSpeechPlayback as f, getDeviceSessionId as ft, setNativeSecureScreen as g, getVisibleAvatar as gt, Avatar as h, canViewLastSeen as ht, BLOCKED_USERS_CHANGED_EVENT as i, createLucideIcon as in, startCallRingback as it, sessionMediaCache as j, ShieldCheck as jt, hasDownloadedMediaOnDevice as k, UserCheck as kt, rememberVoiceTranscript as l, preloadCustomTones as lt, PatternLockGrid as m, isSessionOnline as mt, SUR_BUILD_NUMBER as n, BellOff as nn, playMessageSound as nt, isRecipientBlockedError as o, stopAllAppSounds as ot, supportsNativeAudioSourceTranscription as p, initDeviceSessionIdentity as pt, isStandaloneNative as q, FileText as qt, isQuietHoursActive as r, ArrowLeft as rn, playRingtonePreview as rt, estimateSpeechDurationSec as s, triggerVibration as st, SUR_BUILD_DATE as t, Bell as tn, playCallDeclinedTone as tt, speakTranslatedVoiceLocally as u, saveCustomTone as ut, CountryPickerModal as v, LANGUAGE_LABELS as vt, floral_botanical_bg_1796906071837_default as w, validatePhoneForCountry as wt, GROUP_PHOTO_CHANGED_EVENT as x, getLocaleForLanguage as xt, require_jsx_runtime as y, SUPPORTED_LANGUAGES as yt, clearLocalAppLock as z, PhoneIncoming as zt };

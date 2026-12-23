@@ -1,5 +1,6 @@
 import { stopAllAppSounds } from "./sound";
 import { setLocalSessionNonce } from "./deviceSession";
+import { surCallEngine } from "../services/callEngine";
 
 export interface SessionCleanupOptions {
   broadcastCallEnd?: boolean;
@@ -7,7 +8,7 @@ export interface SessionCleanupOptions {
 }
 
 /**
- * Cleanly terminates audio/ringtones, ongoing call signals, push/local notifications,
+ * Cleanly terminates audio/ringtones, ongoing call engine sessions, push/local notifications,
  * and local session nonces whenever a phone is logged out (manual or displaced by another phone).
  */
 export function cleanupSessionResourcesOnLogout(
@@ -18,15 +19,9 @@ export function cleanupSessionResourcesOnLogout(
   // 1. Silence all active ringtones, ringbacks, notification sounds, vibration & speech synthesis
   stopAllAppSounds();
 
-  // 2. Broadcast call termination so any open call UI or peer tab stops cleanly
-  if (broadcastCallEnd && typeof BroadcastChannel !== "undefined") {
-    try {
-      const ch = new BroadcastChannel("sur_call_signal_v1");
-      ch.postMessage({ type: "call:end", reason: "session_ended" });
-      ch.close();
-    } catch {
-      // Ignore BroadcastChannel restriction
-    }
+  // 2. End any active CallEngine session cleanly
+  if (broadcastCallEnd) {
+    void surCallEngine.endCall("ended", "session_ended");
   }
 
   // 3. Cleanly unregister native Capacitor push/local notification listeners & delivered alerts on Android

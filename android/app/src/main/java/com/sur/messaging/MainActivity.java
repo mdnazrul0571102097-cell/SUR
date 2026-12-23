@@ -48,6 +48,7 @@ public class MainActivity extends BridgeActivity {
             } catch (Throwable ignored) {
                 // Keep default if WebView settings are restricted
             }
+            SurCallEngine.attachWebViewOverlay(this, getBridge().getWebView());
         }
 
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -82,6 +83,9 @@ public class MainActivity extends BridgeActivity {
             applyCallLockScreenMode(true);
         }
         SurBackPlugin.ensureCallServiceOnResume(this);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            SurCallEngine.attachWebViewOverlay(this, getBridge().getWebView());
+        }
     }
 
     @Override
@@ -215,7 +219,7 @@ public class MainActivity extends BridgeActivity {
             && !isFinishing()
             && !isDestroyed()
             && !SurBackPlugin.isPermissionRequestInFlight()
-            && SurBackPlugin.isVideoCallActive()
+            && SurCallEngine.isConnectedVideoCall()
             && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
         ) {
             try {

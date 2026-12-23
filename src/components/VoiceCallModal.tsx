@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Bluetooth,
   Maximize2,
@@ -29,26 +36,19 @@ import {
   startOutgoingDialTone,
   stopAllAppSounds,
 } from "../utils/sound";
-import {
-  buildAdaptiveVideoConstraints,
-  buildCallAudioConstraints,
-  enforceCallAudioTrackProcessing,
-  isWeakNetworkConnection,
-  subscribeNetworkQuality,
-} from "../utils/audioClarity";
+import { subscribeNetworkQuality } from "../utils/audioClarity";
 import { dismissIncomingCallOverlayNotification } from "../utils/notifications";
-import { recordNativeBreadcrumb } from "../utils/diagnostics";
-import { firebaseAuth } from "../services/firebaseClient";
 import {
-  SurWebRtcCallSession,
-  type WebRtcConnectionState,
-} from "../services/webrtcCallService";
+  surCallEngine,
+  type AudioOutputMode,
+  type CallEngineSnapshot,
+} from "../services/callEngine";
 import type { CallRingtoneId, LanguageCode, User } from "../types/chat";
 
 export type CallDirection = "outgoing" | "incoming";
 export type CallPhase = "incoming" | "outgoing" | "active";
 export type BeautyFilterId = "natural" | "bright" | "smooth" | "warm_glow";
-export type AudioOutputMode = "earpiece" | "speaker" | "bluetooth";
+export type { AudioOutputMode };
 
 interface AudioDeviceOption {
   deviceId: string;
@@ -81,14 +81,6 @@ interface VoiceCallModalProps {
   onOpenPeerChat?: () => void;
 }
 
-const DEMO_AUTO_ANSWER_IDS = new Set([
-  "user_tariq_bd",
-  "user_khalid_sa",
-  "user_priya_in",
-  "user_omar_ae",
-  "user_fatima_pk",
-]);
-
 const FILTER_STYLES: Record<
   BeautyFilterId,
   { cssFilter: string; overlayClass: string; swatchClass: string }
@@ -114,119 +106,6 @@ const FILTER_STYLES: Record<
     swatchClass: "bg-gradient-to-br from-amber-200 via-orange-200 to-rose-200",
   },
 };
-
-interface NativeAudioRouteResponse {
-  ok?: boolean;
-  mode?: AudioOutputMode;
-  rolledBack?: boolean;
-  error?: string;
-  debounced?: boolean;
-  deferred?: boolean;
-}
-
-function getSurBackNativePlugin(): {
-  setCallActive?: (opts: { active: boolean; isVideo?: boolean }) => Promise<{ ok?: boolean; route?: AudioOutputMode } | void> | void;
-  setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<NativeAudioRouteResponse | void> | void;
-  requestCallPermissions?: (opts: { video: boolean }) => Promise<{
-    granted?: boolean;
-    audioGranted?: boolean;
-    cameraGranted?: boolean;
-  }>;
-  requestBluetoothPermission?: () => Promise<{ granted?: boolean }>;
-} | null {
-  try {
-    const cap = (
-      window as unknown as {
-        Capacitor?: {
-          Plugins?: {
-            SurBack?: {
-              setCallActive?: (opts: { active: boolean; isVideo?: boolean }) => Promise<{ ok?: boolean; route?: AudioOutputMode } | void> | void;
-              setAudioOutputMode?: (opts: { mode: AudioOutputMode }) => Promise<NativeAudioRouteResponse | void> | void;
-              requestCallPermissions?: (opts: { video: boolean }) => Promise<{
-                granted?: boolean;
-                audioGranted?: boolean;
-                cameraGranted?: boolean;
-              }>;
-              requestBluetoothPermission?: () => Promise<{ granted?: boolean }>;
-            };
-          };
-        };
-      }
-    ).Capacitor;
-    return cap?.Plugins?.SurBack ?? null;
-  } catch {
-    return null;
-  }
-}
-
-async function notifyNativeCallActive(
-  active: boolean,
-  isVideo = false
-): Promise<AudioOutputMode | null> {
-  try {
-    const res = await getSurBackNativePlugin()?.setCallActive?.({ active, isVideo });
-    if (res && typeof res === "object" && "route" in res && res.route) {
-      return res.route;
-    }
-  } catch {
-    // Ignore outside Android Capacitor
-  }
-  return null;
-}
-
-async function notifyNativeAudioOutput(
-  mode: AudioOutputMode
-): Promise<{ ok: boolean; mode: AudioOutputMode; rolledBack?: boolean; error?: string }> {
-  try {
-    const res = await getSurBackNativePlugin()?.setAudioOutputMode?.({ mode });
-    if (res && typeof res === "object") {
-      const appliedMode = (res.mode || mode) as AudioOutputMode;
-      return {
-        ok: res.ok !== false,
-        mode: appliedMode,
-        rolledBack: Boolean(res.rolledBack),
-        error: res.error,
-      };
-    }
-  } catch {
-    return { ok: false, mode: "earpiece", rolledBack: true, error: "bridge_error" };
-  }
-  return { ok: true, mode };
-}
-
-async function ensureNativeCallPermissions(
-  needVideo: boolean
-): Promise<{ granted: boolean; audioGranted: boolean; cameraGranted: boolean }> {
-  try {
-    const plugin = getSurBackNativePlugin();
-    if (plugin?.requestCallPermissions) {
-      const res = await plugin.requestCallPermissions({ video: needVideo });
-      const audioGranted = res?.audioGranted ?? res?.granted ?? true;
-      const cameraGranted = !needVideo || (res?.cameraGranted ?? res?.granted ?? true);
-      return {
-        granted: Boolean(audioGranted && cameraGranted),
-        audioGranted: Boolean(audioGranted),
-        cameraGranted: Boolean(cameraGranted),
-      };
-    }
-  } catch {
-    // WebView getUserMedia fallback handles browser permissions directly
-  }
-  return { granted: true, audioGranted: true, cameraGranted: true };
-}
-
-async function requestNativeBluetoothPermission(): Promise<boolean> {
-  try {
-    const plugin = getSurBackNativePlugin();
-    if (plugin?.requestBluetoothPermission) {
-      const res = await plugin.requestBluetoothPermission();
-      return Boolean(res?.granted ?? true);
-    }
-  } catch {
-    // Ignore outside Android 12+
-  }
-  return true;
-}
 
 function formatCallDuration(totalSeconds: number): string {
   const mins = Math.floor(totalSeconds / 60);
@@ -254,17 +133,12 @@ export function VoiceCallModal({
   onOpenPeerChat,
 }: VoiceCallModalProps) {
   const t = TRANSLATIONS[language];
-  const [phase, setPhase] = useState<CallPhase>(
-    direction === "incoming" ? "incoming" : "outgoing"
+  const [engineSnap, setEngineSnap] = useState<CallEngineSnapshot>(() =>
+    surCallEngine.getSnapshot()
   );
-  const [muted, setMuted] = useState(false);
-  const [cameraOff, setCameraOff] = useState(false);
-  const [facingMode, setFacingMode] = useState<"user" | "environment">("user");
+
   const [beautyFilter, setBeautyFilter] = useState<BeautyFilterId>("natural");
   const [filterTrayOpen, setFilterTrayOpen] = useState(false);
-  const [audioOutput, setAudioOutput] = useState<AudioOutputMode>(
-    callType === "video" ? "speaker" : "earpiece"
-  );
   const [audioDevices, setAudioDevices] = useState<AudioDeviceOption[]>([]);
   const [selectedSinkId, setSelectedSinkId] = useState<string>("");
   const [audioSheetOpen, setAudioSheetOpen] = useState(false);
@@ -273,14 +147,12 @@ export function VoiceCallModal({
   const [swappedVideo, setSwappedVideo] = useState(false);
   const [ringElapsed, setRingElapsed] = useState(0);
   const [callSeconds, setCallSeconds] = useState(0);
-  const [hasLiveVideo, setHasLiveVideo] = useState(false);
-  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
-  const [rtcState, setRtcState] = useState<WebRtcConnectionState>("idle");
-  const [permissionNotice, setPermissionNotice] = useState<string>("");
+  const [localErrorNotice, setLocalErrorNotice] = useState<string>("");
+  const [remoteEndNotice, setRemoteEndNotice] = useState<string>("");
   const [videoControlsVisible, setVideoControlsVisible] = useState(true);
   const [controlsActivityTick, setControlsActivityTick] = useState(0);
+  const [selfCorner, setSelfCorner] = useState<"tr" | "tl" | "br" | "bl">("tr");
 
-  // Draggable floating PiP window position
   const [pipPos, setPipPos] = useState<{ x: number; y: number }>(() => {
     if (typeof window === "undefined") return { x: 16, y: 88 };
     return {
@@ -297,13 +169,6 @@ export function VoiceCallModal({
     moved: boolean;
   } | null>(null);
 
-  // Draggable in-call corner self-view offset
-  const [selfCorner, setSelfCorner] = useState<"tr" | "tl" | "br" | "bl">("tr");
-
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const remoteStreamRef = useRef<MediaStream | null>(null);
-  const rtcSessionRef = useRef<SurWebRtcCallSession | null>(null);
-  const audioCleanupRef = useRef<(() => void) | null>(null);
   const mainSelfVideoRef = useRef<HTMLVideoElement | null>(null);
   const cornerSelfVideoRef = useRef<HTMLVideoElement | null>(null);
   const pipSelfVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -311,48 +176,60 @@ export function VoiceCallModal({
   const remoteCornerVideoRef = useRef<HTMLVideoElement | null>(null);
   const remotePipVideoRef = useRef<HTMLVideoElement | null>(null);
   const audioSinkElRef = useRef<HTMLAudioElement | null>(null);
+  const cornerBoxRef = useRef<HTMLDivElement | null>(null);
+
   const mountedRef = useRef(true);
-  const phaseRef = useRef(phase);
-  phaseRef.current = phase;
-  const mutedRef = useRef(muted);
-  mutedRef.current = muted;
-  const cameraOffRef = useRef(cameraOff);
-  cameraOffRef.current = cameraOff;
+  const closedOnceRef = useRef(false);
+  const autoAcceptedForCallRef = useRef<string | null>(null);
+  const handledRemoteEndRef = useRef<string | null>(null);
+
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const onCallIdReadyRef = useRef(onCallIdReady);
   onCallIdReadyRef.current = onCallIdReady;
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
-  const audioOutputRef = useRef(audioOutput);
-  audioOutputRef.current = audioOutput;
   const autoAcceptRef = useRef(autoAccept);
   autoAcceptRef.current = autoAccept;
   const callSoundEnabledRef = useRef(callSoundEnabled);
   callSoundEnabledRef.current = callSoundEnabled;
-  const autoAcceptedForCallRef = useRef<string | null>(null);
-  const acceptingRef = useRef(false);
-  const isNativeAndroidRef = useRef<boolean>(Boolean(getSurBackNativePlugin()));
-  const lastNativeRouteSyncRef = useRef<{ route: AudioOutputMode; callActive: boolean } | null>(
-    null
-  );
-  const lastAudioOutputTapAtRef = useRef<number>(0);
-  const nativeCallActiveSentRef = useRef<boolean>(false);
-  const terminalCleanupTriggeredRef = useRef(false);
-  const mediaAcquirePromiseRef = useRef<Promise<MediaStream | null> | null>(null);
-  const callEndReasonRef = useRef<string>("");
-  const [remoteEndNotice, setRemoteEndNotice] = useState("");
-  const [callEndReason, setCallEndReason] = useState("");
+
+  // Derive stable CallPhase from single CallEngine state machine
+  const phase: CallPhase = useMemo(() => {
+    if (
+      engineSnap.state === "connected" ||
+      engineSnap.remoteAccepted ||
+      (engineSnap.direction === "incoming" && engineSnap.state === "connecting")
+    ) {
+      return "active";
+    }
+    if (engineSnap.state === "incoming") return "incoming";
+    if (engineSnap.state === "outgoing" || engineSnap.state === "connecting") {
+      return "outgoing";
+    }
+    return direction === "incoming" ? "incoming" : "outgoing";
+  }, [direction, engineSnap.direction, engineSnap.remoteAccepted, engineSnap.state]);
+
+  const phaseRef = useRef<CallPhase>(phase);
+  phaseRef.current = phase;
 
   const isVideo = callType === "video";
   const isVideoRef = useRef<boolean>(isVideo);
   isVideoRef.current = isVideo;
-  const videoUpgradeDoneRef = useRef<boolean>(false);
-  const isDemoOrGroupPeer = Boolean(
-    peer &&
-      (DEMO_AUTO_ANSWER_IDS.has(peer.id) ||
-        (typeof peer.id === "string" && peer.id.startsWith("grp_")))
-  );
+
+  const muted = engineSnap.muted;
+  const cameraOff = engineSnap.cameraOff;
+  const facingMode = engineSnap.facingMode;
+  const hasLiveVideo = engineSnap.hasLiveVideo;
+  const hasRemoteVideo = engineSnap.hasRemoteVideo;
+  const audioOutput = engineSnap.audioOutput;
+  const audioOutputRef = useRef<AudioOutputMode>(audioOutput);
+  audioOutputRef.current = audioOutput;
+  const rtcState = engineSnap.rtcState;
+  const isDemoOrGroupPeer = engineSnap.isDemoOrGroup;
+  const effectiveCallId = engineSnap.callId || callId || "";
+  const permissionNotice = localErrorNotice || engineSnap.errorNotice;
+
   const bluetoothDevices = useMemo(
     () => audioDevices.filter((d) => d.isBluetooth),
     [audioDevices]
@@ -376,6 +253,20 @@ export function VoiceCallModal({
       t.callModal.quickReply4,
     ],
     [t.callModal]
+  );
+
+  const emitCloseOnce = useCallback(
+    (
+      endedAsMissed = false,
+      endedAsDeclined = false,
+      endedAsBusy = false,
+      endReason?: string
+    ) => {
+      if (closedOnceRef.current) return;
+      closedOnceRef.current = true;
+      onCloseRef.current(endedAsMissed, endedAsDeclined, endedAsBusy, endReason);
+    },
+    []
   );
 
   const attachLocalStreamToVideos = useCallback((stream: MediaStream | null) => {
@@ -452,51 +343,6 @@ export function VoiceCallModal({
     []
   );
 
-  const stopAllMediaResources = useCallback(() => {
-    if (audioCleanupRef.current) {
-      try {
-        audioCleanupRef.current();
-      } catch {
-        // Ignore cleanup errors
-      }
-      audioCleanupRef.current = null;
-    }
-    const stream = localStreamRef.current;
-    if (stream) {
-      stream.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {
-          // Ignore track stop errors
-        }
-      });
-      localStreamRef.current = null;
-    }
-    const remote = remoteStreamRef.current;
-    if (remote) {
-      remote.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {
-          // Ignore
-        }
-      });
-      remoteStreamRef.current = null;
-    }
-    attachLocalStreamToVideos(null);
-    attachRemoteStreamToElements(null);
-    setHasLiveVideo(false);
-    setHasRemoteVideo(false);
-    if (typeof document !== "undefined" && document.pictureInPictureElement) {
-      document.exitPictureInPicture().catch(() => {});
-    }
-    if (nativeCallActiveSentRef.current) {
-      nativeCallActiveSentRef.current = false;
-      recordNativeBreadcrumb("call_end");
-      void notifyNativeCallActive(false);
-    }
-  }, [attachLocalStreamToVideos, attachRemoteStreamToElements]);
-
   const refreshAudioOutputs = useCallback(async () => {
     if (
       typeof navigator === "undefined" ||
@@ -538,280 +384,35 @@ export function VoiceCallModal({
     }
   }, []);
 
-  const acquireMedia = useCallback(
-    async (opts: {
-      wantVideo: boolean;
-      facing: "user" | "environment";
-      wantAudio: boolean;
-    }): Promise<MediaStream | null> => {
-      if (!opts.wantVideo && !opts.wantAudio) {
-        return null;
-      }
-      if (mediaAcquirePromiseRef.current) {
-        const inFlight = await mediaAcquirePromiseRef.current;
-        if (inFlight) {
-          const hasNeededAudio = !opts.wantAudio || inFlight.getAudioTracks().length > 0;
-          const hasNeededVideo = !opts.wantVideo || inFlight.getVideoTracks().length > 0;
-          if (hasNeededAudio && hasNeededVideo) {
-            return inFlight;
-          }
-        }
-      }
-      const runAcquire = async (): Promise<MediaStream | null> => {
-      if (
-        typeof navigator === "undefined" ||
-        !navigator.mediaDevices?.getUserMedia
-      ) {
-        setPermissionNotice(t.callModal.cameraUnavailable);
-        return null;
-      }
+  // Subscribe to singleton CallEngine snapshots
+  useEffect(() => {
+    return surCallEngine.subscribe((snap) => {
+      setEngineSnap(snap);
+    });
+  }, []);
 
-      setPermissionNotice("");
-
-      // Request Android runtime mic/camera permissions cleanly before WebView getUserMedia
-      const nativePerms = await ensureNativeCallPermissions(opts.wantVideo);
-      if (!mountedRef.current) return null;
-      if (opts.wantAudio && !nativePerms.audioGranted) {
-        setPermissionNotice(t.callModal.permissionDenied);
-        return null;
-      }
-      if (opts.wantVideo && !nativePerms.cameraGranted && !opts.wantAudio) {
-        setPermissionNotice(t.callModal.cameraUnavailable);
-        return null;
-      }
-      const effectiveWantVideo = opts.wantVideo && nativePerms.cameraGranted;
-      if (opts.wantVideo && !nativePerms.cameraGranted && opts.wantAudio) {
-        setPermissionNotice(t.callModal.cameraUnavailable);
-      }
-
-      if (audioCleanupRef.current) {
-        try {
-          audioCleanupRef.current();
-        } catch {
-          // Ignore
-        }
-        audioCleanupRef.current = null;
-      }
-      const existing = localStreamRef.current;
-      if (existing) {
-        existing.getTracks().forEach((tr) => tr.stop());
-        localStreamRef.current = null;
-      }
-
-      const audioConstraint: boolean | MediaTrackConstraints = opts.wantAudio
-        ? buildCallAudioConstraints()
-        : false;
-
-      const fallbackAudioConstraint: boolean | MediaTrackConstraints = opts.wantAudio
-        ? {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-          }
-        : false;
-
-      const videoConstraint: boolean | MediaTrackConstraints = effectiveWantVideo
-        ? buildAdaptiveVideoConstraints(opts.facing, lowDataMode)
-        : false;
-
-      let rawStream: MediaStream | null = null;
-      try {
-        rawStream = await navigator.mediaDevices.getUserMedia({
-          video: videoConstraint,
-          audio: audioConstraint,
-        });
-      } catch (firstErr) {
-        // Fallback 1: softer 640x480 facingMode, then generic video:true before ever falling back to audio-only
-        if (effectiveWantVideo) {
-          try {
-            rawStream = await navigator.mediaDevices.getUserMedia({
-              video: {
-                facingMode: { ideal: opts.facing },
-                width: { ideal: 640 },
-                height: { ideal: 480 },
-              },
-              audio: fallbackAudioConstraint,
-            });
-          } catch {
-          try {
-            rawStream = await navigator.mediaDevices.getUserMedia({
-              video: true,
-              audio: fallbackAudioConstraint,
-            });
-          } catch {
-            // Fallback 2: clear noise-suppressed audio-only if camera denied or missing
-            if (opts.wantAudio) {
-              try {
-                rawStream = await navigator.mediaDevices.getUserMedia({
-                  video: false,
-                  audio: fallbackAudioConstraint,
-                });
-                if (mountedRef.current) {
-                  setPermissionNotice(t.callModal.cameraUnavailable);
-                }
-              } catch {
-                try {
-                  rawStream = await navigator.mediaDevices.getUserMedia({
-                    video: false,
-                    audio: true,
-                  });
-                  if (mountedRef.current) {
-                    setPermissionNotice(t.callModal.cameraUnavailable);
-                  }
-                } catch {
-                  if (mountedRef.current) {
-                    const errName =
-                      firstErr instanceof DOMException ? firstErr.name : "";
-                    setPermissionNotice(
-                      errName === "NotAllowedError"
-                        ? t.callModal.permissionDenied
-                        : t.callModal.cameraUnavailable
-                    );
-                  }
-                  return null;
-                }
-              }
-            } else {
-              if (mountedRef.current) {
-                const errName =
-                  firstErr instanceof DOMException ? firstErr.name : "";
-                setPermissionNotice(
-                  errName === "NotAllowedError"
-                    ? t.callModal.permissionDenied
-                    : t.callModal.cameraUnavailable
-                );
-              }
-              return null;
-            }
-          }
-          }
-        } else {
-          // Audio-only call fallback: relax strict constraints before reporting permission error
-          try {
-            rawStream = await navigator.mediaDevices.getUserMedia({
-              video: false,
-              audio: fallbackAudioConstraint,
-            });
-          } catch {
-            try {
-              rawStream = await navigator.mediaDevices.getUserMedia({
-                video: false,
-                audio: true,
-              });
-            } catch {
-              if (mountedRef.current) {
-                setPermissionNotice(t.callModal.permissionDenied);
-              }
-              return null;
-            }
-          }
-        }
-      }
-
-      if (!mountedRef.current) {
-        rawStream?.getTracks().forEach((tr) => tr.stop());
-        return null;
-      }
-
-      if (rawStream) {
-        enforceCallAudioTrackProcessing(rawStream);
-        // Use Android/Chromium native hardware-processed MediaStream directly for WebRTC calls.
-        // Avoids extra Web Audio AudioContext + MediaStreamDestination DSP pipelines that crash
-        // Android WebView audio renderers during MODE_IN_COMMUNICATION audio calls.
-        audioCleanupRef.current = () => {
-          rawStream?.getTracks().forEach((tr) => {
-            try {
-              tr.stop();
-            } catch {
-              // Ignore
-            }
-          });
-        };
-        const stream = rawStream;
-
-        // Preserve current mute / cameraOff states on newly acquired stream
-        stream.getAudioTracks().forEach((tr) => {
-          tr.enabled = !mutedRef.current;
-        });
-        stream.getVideoTracks().forEach((tr) => {
-          tr.enabled = !cameraOffRef.current;
-        });
-        localStreamRef.current = stream;
-        const videoTracks = stream.getVideoTracks();
-        setHasLiveVideo(videoTracks.length > 0 && videoTracks[0].readyState === "live");
-        attachLocalStreamToVideos(stream);
-
-        // Seamlessly swap tracks on active WebRTC peer connection (e.g. camera flip or retry)
-        if (rtcSessionRef.current) {
-          void rtcSessionRef.current.replaceLocalStreamTracks(stream);
-        }
-
-        void refreshAudioOutputs();
-        return stream;
-      }
-      return null;
-      };
-      const promise = runAcquire();
-      mediaAcquirePromiseRef.current = promise;
-      try {
-        return await promise;
-      } finally {
-        if (mediaAcquirePromiseRef.current === promise) {
-          mediaAcquirePromiseRef.current = null;
-        }
-      }
-    },
-    [
-      attachLocalStreamToVideos,
-      lowDataMode,
-      refreshAudioOutputs,
-      t.callModal.cameraUnavailable,
-      t.callModal.permissionDenied,
-    ]
-  );
-
-  // Dynamically adapt video call bandwidth & WebRTC bitrates when mobile network weakens
+  // Keep adaptive low-data bitrate synced to CallEngine
   useEffect(() => {
     if (!peer) return;
+    surCallEngine.updateLowDataMode(lowDataMode);
     return subscribeNetworkQuality(() => {
-      void rtcSessionRef.current?.updateNetworkQuality(lowDataMode);
-      if (!isVideo) return;
-      const stream = localStreamRef.current;
-      const videoTrack = stream?.getVideoTracks()?.[0];
-      if (!videoTrack || typeof videoTrack.applyConstraints !== "function") return;
-      videoTrack
-        .applyConstraints(buildAdaptiveVideoConstraints(facingMode, lowDataMode))
-        .catch(() => {});
+      surCallEngine.updateLowDataMode(lowDataMode);
     });
-  }, [peer, isVideo, facingMode, lowDataMode]);
+  }, [peer, lowDataMode]);
 
-  // Reset, acquire media, and start/watch Peer-to-Peer WebRTC + Firebase signaling when a call starts
+  // Initialize outgoing or incoming call through unified CallEngine
   useEffect(() => {
     mountedRef.current = true;
-    lastNativeRouteSyncRef.current = null;
-    nativeCallActiveSentRef.current = false;
-    terminalCleanupTriggeredRef.current = false;
-    videoUpgradeDoneRef.current = false;
+    closedOnceRef.current = false;
+    handledRemoteEndRef.current = null;
+    autoAcceptedForCallRef.current = null;
+
     if (!peer) {
-      void rtcSessionRef.current?.close();
-      rtcSessionRef.current = null;
-      stopAllMediaResources();
+      void surCallEngine.endCall(undefined, "no_peer");
       return;
     }
 
     let cancelled = false;
-    const initialPhase: CallPhase =
-      direction === "incoming" ? "incoming" : "outgoing";
-    const initialCallType: "audio" | "video" = isVideoRef.current ? "video" : "audio";
-    const initialAudioMode: AudioOutputMode =
-      initialCallType === "video" ? "speaker" : "earpiece";
-    recordNativeBreadcrumb("call_tap");
-
-    setPhase(initialPhase);
-    setMuted(false);
-    setCameraOff(false);
-    setFacingMode("user");
     setBeautyFilter("natural");
     setFilterTrayOpen(false);
     setAudioSheetOpen(false);
@@ -820,260 +421,46 @@ export function VoiceCallModal({
     setSwappedVideo(false);
     setRingElapsed(0);
     setCallSeconds(0);
-    setHasRemoteVideo(false);
-    setRtcState("idle");
-    setPermissionNotice("");
-    setCallEndReason("");
-    callEndReasonRef.current = "";
+    setLocalErrorNotice("");
+    setRemoteEndNotice("");
     setVideoControlsVisible(true);
     setControlsActivityTick(0);
-    setAudioOutput(initialAudioMode);
-    // Do NOT gate on synchronous firebaseAuth.currentUser here — on cold-start lock-screen
-    // Answer, Auth restores asynchronously (waitForFirebaseAuthReady handles it inside WebRTC).
-    const isRealFirebasePeer =
-      !DEMO_AUTO_ANSWER_IDS.has(peer.id) &&
-      !(typeof peer.id === "string" && peer.id.startsWith("grp_"));
 
-    const handleIncomingRemoteStream = (remoteStream: MediaStream) => {
-      if (cancelled || !mountedRef.current) return;
-      remoteStreamRef.current = remoteStream;
-      const syncRemoteVideoFlag = () => {
-        if (!mountedRef.current) return;
-        const live = remoteStream
-          .getVideoTracks()
-          .some((tr) => tr.readyState === "live" && !tr.muted);
-        const anyLive = remoteStream
-          .getVideoTracks()
-          .some((tr) => tr.readyState === "live");
-        setHasRemoteVideo(live || anyLive);
-        attachRemoteStreamToElements(remoteStream);
-      };
-      syncRemoteVideoFlag();
-      remoteStream.getVideoTracks().forEach((tr) => {
-        tr.onunmute = syncRemoteVideoFlag;
-        tr.onmute = () => {
-          if (mountedRef.current) {
-            const stillLive = remoteStream
-              .getVideoTracks()
-              .some((v) => v.readyState === "live");
-            setHasRemoteVideo(stillLive);
-          }
-        };
-        tr.onended = () => {
-          if (mountedRef.current) {
-            const stillLive = remoteStream
-              .getVideoTracks()
-              .some((v) => v.readyState === "live");
-            setHasRemoteVideo(stillLive);
-          }
-        };
-      });
-    };
-
-    // For incoming Firebase calls, attach the Firestore watcher IMMEDIATELY (before camera preview)
-    // so rapid Accept or rapid caller hangup never races with getUserMedia
-    if (isRealFirebasePeer && initialPhase === "incoming" && callId) {
-      const incomingRtcSession = new SurWebRtcCallSession({
-        callId,
-        role: "callee",
-        callType: initialCallType,
-        lowDataMode,
-        callbacks: {
-          onRemoteStream: handleIncomingRemoteStream,
-          onRemoteEnded: () => {
-            if (cancelled || !mountedRef.current) return;
-            dismissIncomingCallOverlayNotification(callId);
-            void rtcSessionRef.current?.close();
-            rtcSessionRef.current = null;
-            stopAllMediaResources();
-            onCloseRef.current(false);
-          },
-          onConnectionStateChange: (state) => {
-            if (mountedRef.current) setRtcState(state);
-          },
-          onError: (msg) => {
-            if (mountedRef.current) {
-              const reason = msg || "Incoming call error";
-              callEndReasonRef.current = reason;
-              setCallEndReason(reason);
-              setPermissionNotice(reason);
-              setRtcState("failed");
-            }
-          },
-        },
-      });
-      rtcSessionRef.current = incomingRtcSession;
-      incomingRtcSession.watchIncomingWhileRinging();
-    }
-
-    const initializeCall = async () => {
-      // Request runtime permissions once BEFORE acquiring media or touching Android audio mode
-      if (initialPhase !== "incoming") {
-        const prePerms = await ensureNativeCallPermissions(initialCallType === "video");
-        if (cancelled || !mountedRef.current) return;
-        if (!prePerms.audioGranted) {
-          setPermissionNotice(t.callModal.permissionDenied);
+    const startCallFlow = async () => {
+      if (direction === "incoming") {
+        await surCallEngine.prepareIncoming({
+          callId,
+          caller: peer,
+          callType: isVideoRef.current ? "video" : "audio",
+          lowDataMode,
+          autoAccept: autoAcceptRef.current,
+          cameraUnavailableText: t.callModal.cameraUnavailable,
+        });
+      } else {
+        const createdId = await surCallEngine.startOutgoing({
+          callId,
+          caller: currentUserRef.current,
+          callee: peer,
+          callType: isVideoRef.current ? "video" : "audio",
+          lowDataMode,
+          permissionDeniedText: t.callModal.permissionDenied,
+          cameraUnavailableText: t.callModal.cameraUnavailable,
+        });
+        if (!cancelled && mountedRef.current && createdId) {
+          onCallIdReadyRef.current?.(createdId);
+        }
+        if (!cancelled && mountedRef.current && !createdId) {
           window.setTimeout(() => {
-            if (!cancelled && mountedRef.current && !terminalCleanupTriggeredRef.current) {
-              terminalCleanupTriggeredRef.current = true;
-              stopAllAppSounds();
-              stopAllMediaResources();
-              onCloseRef.current(false, false, false);
+            if (!cancelled && mountedRef.current && !closedOnceRef.current) {
+              void surCallEngine.endCall(undefined, "start_failed");
+              emitCloseOnce(false, false, false);
             }
           }, 1600);
-          return;
-        }
-      }
-
-      // Camera ON immediately for Incoming Video Call (self-preview before Accept)
-      // and Outgoing Video Call (self-preview while ringing).
-      // Incoming Audio Call (or autoAccept launch from notification) acquires mic+cam directly inside handleAcceptCall.
-      const shouldAcquireNow =
-        !(initialPhase === "incoming" && autoAcceptRef.current) &&
-        (initialCallType === "video" || initialPhase !== "incoming");
-      let acquiredStream: MediaStream | null = null;
-      if (shouldAcquireNow && (initialPhase !== "incoming" || phaseRef.current === "incoming")) {
-        recordNativeBreadcrumb("gum_start");
-        acquiredStream = await acquireMedia({
-          wantVideo: initialCallType === "video",
-          facing: "user",
-          wantAudio: initialPhase !== "incoming",
-        });
-        if (acquiredStream) {
-          recordNativeBreadcrumb("gum_ok");
-        }
-      }
-
-      if (cancelled || !mountedRef.current) return;
-      if (initialPhase !== "incoming" && acquiredStream) {
-        // Engage MODE_IN_COMMUNICATION AFTER WebView has safely opened the mic/camera stream
-        // to avoid OEM Android 12-16 AudioRecord/HAL native crashes when placing calls.
-        recordNativeBreadcrumb("set_call_active_start");
-        const nativeRoute = await notifyNativeCallActive(true, initialCallType === "video");
-        nativeCallActiveSentRef.current = true;
-        recordNativeBreadcrumb("set_call_active_ok");
-        if (cancelled || !mountedRef.current) return;
-        const effectiveRoute = nativeRoute || audioOutputRef.current;
-        if (nativeRoute && nativeRoute !== audioOutputRef.current) {
-          setAudioOutput(nativeRoute);
-        }
-        lastNativeRouteSyncRef.current = {
-          route: effectiveRoute,
-          callActive: true,
-        };
-      }
-
-      if (cancelled || !mountedRef.current) return;
-      if (initialPhase === "outgoing" && !acquiredStream) {
-        setPermissionNotice((prev) => prev || t.callModal.permissionDenied);
-        if (nativeCallActiveSentRef.current) {
-          nativeCallActiveSentRef.current = false;
-          await notifyNativeCallActive(false);
-        }
-        window.setTimeout(() => {
-          if (!cancelled && mountedRef.current && !terminalCleanupTriggeredRef.current) {
-            terminalCleanupTriggeredRef.current = true;
-            stopAllAppSounds();
-            stopAllMediaResources();
-            onCloseRef.current(false, false, false);
-          }
-        }, 1600);
-        return;
-      }
-      if (!isRealFirebasePeer) return;
-
-      if (initialPhase === "outgoing") {
-        const offerStream = acquiredStream || new MediaStream();
-        const rtcSession = new SurWebRtcCallSession({
-          role: "caller",
-          callType: initialCallType,
-          lowDataMode,
-          callbacks: {
-            onRemoteStream: handleIncomingRemoteStream,
-            onRemoteAccepted: () => {
-              if (cancelled || !mountedRef.current) return;
-              stopAllAppSounds();
-              setPhase("active");
-            },
-            onRemoteEnded: (status) => {
-              if (cancelled || !mountedRef.current) return;
-              dismissIncomingCallOverlayNotification(rtcSession.callId);
-              void rtcSessionRef.current?.close();
-              rtcSessionRef.current = null;
-              stopAllMediaResources();
-              if (status === "busy") {
-                setRemoteEndNotice(t.callModal.callBusy);
-                playCallBusyTone(callSoundEnabledRef.current);
-                setTimeout(() => {
-                  if (mountedRef.current) {
-                    setRemoteEndNotice("");
-                    onCloseRef.current(false, false, true);
-                  }
-                }, 1250);
-                return;
-              }
-              if (status === "rejected") {
-                setRemoteEndNotice(
-                  isVideoRef.current
-                    ? t.chatRoom.declinedVideoCall
-                    : t.chatRoom.declinedAudioCall
-                );
-                playCallDeclinedTone(callSoundEnabledRef.current);
-                setTimeout(() => {
-                  if (mountedRef.current) {
-                    setRemoteEndNotice("");
-                    onCloseRef.current(false, false, false);
-                  }
-                }, 950);
-                return;
-              }
-              onCloseRef.current(status === "missed", false, false);
-            },
-            onConnectionStateChange: (state) => {
-              if (mountedRef.current) setRtcState(state);
-            },
-            onError: (msg) => {
-              if (mountedRef.current) {
-                const reason = msg || "Outgoing call error";
-                callEndReasonRef.current = reason;
-                setCallEndReason(reason);
-                setPermissionNotice(reason);
-                setRtcState("failed");
-              }
-            },
-          },
-        });
-        rtcSessionRef.current = rtcSession;
-        onCallIdReadyRef.current?.(rtcSession.callId);
-
-        try {
-          recordNativeBreadcrumb("webrtc_offer_start");
-          await rtcSession.startOutgoingCall({
-            caller: currentUserRef.current,
-            calleeId: peer.id,
-            localStream: offerStream,
-          });
-        } catch (err) {
-          if (mountedRef.current) {
-            const reason = err instanceof Error ? err.message : "Could not place call";
-            callEndReasonRef.current = reason;
-            setCallEndReason(reason);
-            setPermissionNotice(reason);
-            setRtcState("failed");
-          }
         }
       }
     };
 
-    void initializeCall().catch((err) => {
-      if (!cancelled && mountedRef.current) {
-        const reason = err instanceof Error ? err.message : "Call setup error";
-        callEndReasonRef.current = reason;
-        setCallEndReason(reason);
-        setPermissionNotice(reason);
-        setRtcState("failed");
-      }
-    });
+    void startCallFlow();
 
     const handleDeviceChange = () => {
       void refreshAudioOutputs();
@@ -1087,121 +474,187 @@ export function VoiceCallModal({
         "devicechange",
         handleDeviceChange
       );
-      if (rtcSessionRef.current) {
-        void rtcSessionRef.current.close("ended");
-        rtcSessionRef.current = null;
+      if (!closedOnceRef.current) {
+        void surCallEngine.endCall("ended", "unmount");
       }
-      stopAllMediaResources();
     };
-    // Intentionally keyed on peer.id, direction, callId so callType updates (audio -> video)
-    // NEVER unmount or hang up an active/incoming call.
+    // Keyed strictly by peer.id, direction, callId so audio->video updates never tear down the active call
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [peer?.id, direction, callId]);
 
-  // Smoothly acquire video tracks if an incoming/active call upgrades from audio -> video
-  // without restarting or dropping the WebRTC session.
+  // Handle remote hangup / decline / busy signaled via CallEngine
   useEffect(() => {
-    if (!peer || !isVideo || videoUpgradeDoneRef.current) return;
-    if (cameraOffRef.current) return;
-    const stream = localStreamRef.current;
-    const hasVideoTrack = Boolean(stream && stream.getVideoTracks().length > 0);
-    if (hasVideoTrack) {
-      videoUpgradeDoneRef.current = true;
-      return;
-    }
-    if (phase === "incoming" && autoAcceptRef.current) return;
-    if (acceptingRef.current) return;
-    videoUpgradeDoneRef.current = true;
-    void (async () => {
-      recordNativeBreadcrumb("gum_start");
-      const upgraded = await acquireMedia({
-        wantVideo: true,
-        facing: facingMode,
-        wantAudio: phaseRef.current !== "incoming",
-      });
-      if (upgraded) {
-        recordNativeBreadcrumb("gum_ok");
-      }
-      if (
-        mountedRef.current &&
-        phaseRef.current !== "incoming" &&
-        nativeCallActiveSentRef.current &&
-        audioOutputRef.current === "earpiece"
-      ) {
-        const routeRes = await notifyNativeAudioOutput("speaker");
-        if (mountedRef.current && routeRes.ok && !routeRes.rolledBack) {
-          lastNativeRouteSyncRef.current = {
-            route: routeRes.mode,
-            callActive: true,
-          };
-          setAudioOutput(routeRes.mode);
+    const status = engineSnap.remoteEndStatus;
+    if (!peer || !status) return;
+    const key = `${effectiveCallId}_${status}`;
+    if (handledRemoteEndRef.current === key) return;
+    handledRemoteEndRef.current = key;
+
+    dismissIncomingCallOverlayNotification(effectiveCallId);
+    stopAllAppSounds();
+
+    if (status === "busy") {
+      setRemoteEndNotice(t.callModal.callBusy);
+      playCallBusyTone(callSoundEnabledRef.current);
+      const timer = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setRemoteEndNotice("");
+          emitCloseOnce(false, false, true);
         }
-      }
-    })();
-  }, [peer, isVideo, phase, facingMode, acquireMedia]);
+      }, 1250);
+      return () => window.clearTimeout(timer);
+    }
 
-  // Cleanly return to chat screen when a call reaches terminal failure instead of freezing or crashing
-  useEffect(() => {
-    if (!peer || rtcState !== "failed" || remoteEndNotice) return;
-    const timer = window.setTimeout(() => {
-      if (!mountedRef.current || terminalCleanupTriggeredRef.current) return;
-      terminalCleanupTriggeredRef.current = true;
-      dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
-      stopAllAppSounds();
-      if (rtcSessionRef.current) {
-        void rtcSessionRef.current.close("ended");
-        rtcSessionRef.current = null;
-      }
-      stopAllMediaResources();
-      onCloseRef.current(
-        phaseRef.current === "outgoing",
-        false,
-        false,
-        callEndReasonRef.current || callEndReason || "Call connection failed"
+    if (status === "rejected") {
+      setRemoteEndNotice(
+        isVideoRef.current
+          ? t.chatRoom.declinedVideoCall
+          : t.chatRoom.declinedAudioCall
       );
-    }, 3200);
-    return () => window.clearTimeout(timer);
-  }, [peer, rtcState, remoteEndNotice, callId, callEndReason, stopAllMediaResources]);
+      playCallDeclinedTone(callSoundEnabledRef.current);
+      const timer = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setRemoteEndNotice("");
+          emitCloseOnce(false, false, false);
+        }
+      }, 950);
+      return () => window.clearTimeout(timer);
+    }
 
-  // Re-attach live Local & Remote MediaStreams whenever layout swaps between full-screen, corner PiP, or minimized PiP
-  useEffect(() => {
-    if (localStreamRef.current) {
-      attachLocalStreamToVideos(localStreamRef.current);
-    }
-    if (remoteStreamRef.current) {
-      attachRemoteStreamToElements(remoteStreamRef.current);
-    }
+    emitCloseOnce(status === "missed", false, false);
   }, [
-    phase,
-    minimized,
-    swappedVideo,
-    cameraOff,
-    hasLiveVideo,
-    hasRemoteVideo,
-    attachLocalStreamToVideos,
-    attachRemoteStreamToElements,
+    effectiveCallId,
+    emitCloseOnce,
+    engineSnap.remoteEndStatus,
+    peer,
+    t.callModal.callBusy,
+    t.chatRoom.declinedAudioCall,
+    t.chatRoom.declinedVideoCall,
   ]);
 
-  // Sync Mute state directly to live microphone tracks
+  // Cleanly close on terminal connection failure instead of freezing
   useEffect(() => {
-    const stream = localStreamRef.current;
-    if (!stream) return;
-    stream.getAudioTracks().forEach((tr) => {
-      tr.enabled = !muted;
-    });
-  }, [muted]);
+    if (!peer || rtcState !== "failed" || remoteEndNotice || engineSnap.remoteEndStatus) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      if (!mountedRef.current || closedOnceRef.current) return;
+      const reason =
+        engineSnap.endReason ||
+        engineSnap.errorNotice ||
+        "Call connection failed";
+      const wasOutgoing = phaseRef.current === "outgoing";
+      void surCallEngine.endCall("ended", reason);
+      emitCloseOnce(wasOutgoing, false, false, reason);
+    }, 3200);
+    return () => window.clearTimeout(timer);
+  }, [
+    emitCloseOnce,
+    engineSnap.endReason,
+    engineSnap.errorNotice,
+    engineSnap.remoteEndStatus,
+    peer,
+    remoteEndNotice,
+    rtcState,
+  ]);
 
-  // Sync Camera Off state directly to live video tracks
+  // Web-browser fallback stream bindings (no-op when native SurfaceViewRenderer is used)
   useEffect(() => {
-    const stream = localStreamRef.current;
-    if (!stream) return;
-    stream.getVideoTracks().forEach((tr) => {
-      tr.enabled = !cameraOff;
-    });
-  }, [cameraOff]);
+    if (engineSnap.isNative) {
+      attachLocalStreamToVideos(null);
+      attachRemoteStreamToElements(null);
+      return;
+    }
+    attachLocalStreamToVideos(engineSnap.localStream);
+    attachRemoteStreamToElements(engineSnap.remoteStream);
+  }, [
+    attachLocalStreamToVideos,
+    attachRemoteStreamToElements,
+    cameraOff,
+    engineSnap.isNative,
+    engineSnap.localStream,
+    engineSnap.remoteStream,
+    hasLiveVideo,
+    hasRemoteVideo,
+    minimized,
+    phase,
+    swappedVideo,
+  ]);
 
-  // Keep <audio> element volume balanced whenever audioOutput changes.
-  // Native Android routing is invoked directly (and awaited with rollback) in handleSelectAudioOutput.
+  // Sync native Android behind-WebView video SurfaceViewRenderers
+  const showSelfFullScreen =
+    phase === "incoming" || phase === "outgoing" || swappedVideo;
+
+  const nativeMainVideoVisible = Boolean(
+    engineSnap.isNative &&
+      isVideo &&
+      !minimized &&
+      (showSelfFullScreen
+        ? hasLiveVideo && !cameraOff
+        : phase === "active" && hasRemoteVideo)
+  );
+
+  const nativeCornerVideoVisible = Boolean(
+    engineSnap.isNative &&
+      isVideo &&
+      !minimized &&
+      phase === "active" &&
+      nativeMainVideoVisible &&
+      (swappedVideo ? hasRemoteVideo : hasLiveVideo && !cameraOff)
+  );
+
+  useLayoutEffect(() => {
+    if (!engineSnap.isNative || !isVideo || !peer) {
+      surCallEngine.syncVideoLayout({
+        visible: false,
+        minimized: false,
+        swapped: false,
+        pipLeftPx: 0,
+        pipTopPx: 0,
+        pipWidthPx: 0,
+        pipHeightPx: 0,
+      });
+      return;
+    }
+
+    const syncNow = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = cornerBoxRef.current?.getBoundingClientRect();
+      const hasCorner = Boolean(
+        nativeCornerVideoVisible && rect && rect.width > 0 && rect.height > 0
+      );
+      surCallEngine.syncVideoLayout({
+        visible: nativeMainVideoVisible,
+        minimized: false,
+        swapped: swappedVideo,
+        pipLeftPx: hasCorner && rect ? Math.round(rect.left * dpr) : 0,
+        pipTopPx: hasCorner && rect ? Math.round(rect.top * dpr) : 0,
+        pipWidthPx: hasCorner && rect ? Math.round(rect.width * dpr) : 0,
+        pipHeightPx: hasCorner && rect ? Math.round(rect.height * dpr) : 0,
+      });
+    };
+
+    syncNow();
+    window.addEventListener("resize", syncNow);
+    return () => {
+      window.removeEventListener("resize", syncNow);
+    };
+  }, [
+    cameraOff,
+    engineSnap.isNative,
+    hasLiveVideo,
+    hasRemoteVideo,
+    isVideo,
+    minimized,
+    nativeCornerVideoVisible,
+    nativeMainVideoVisible,
+    peer,
+    phase,
+    selfCorner,
+    swappedVideo,
+  ]);
+
+  // Keep <audio> element volume balanced for web fallback
   useEffect(() => {
     if (!peer || phase === "incoming") return;
     if (audioSinkElRef.current) {
@@ -1218,16 +671,6 @@ export function VoiceCallModal({
     return () => window.clearInterval(timer);
   }, [peer, phase]);
 
-  // Auto-connect ONLY seeded offline demo contacts so real 2-phone calls wait for actual Answer
-  useEffect(() => {
-    if (!peer || phase !== "outgoing") return;
-    if (!DEMO_AUTO_ANSWER_IDS.has(peer.id)) return;
-    const connectTimer = window.setTimeout(() => {
-      setPhase("active");
-    }, 2600);
-    return () => window.clearTimeout(connectTimer);
-  }, [peer, phase]);
-
   // Active call duration timer (MM:SS)
   useEffect(() => {
     if (!peer || phase !== "active") return;
@@ -1237,13 +680,14 @@ export function VoiceCallModal({
     return () => window.clearInterval(timer);
   }, [peer, phase]);
 
-  // Play loud SUR ringtone + vibration ONLY on receiver (incoming);
-  // play soft classic telephone dial tone ("tuuut... tuuut...") ONLY on caller (outgoing) with NO vibration.
+  // Single safe ringback/dialtone player synced to CallEngine state (never native ToneGenerator)
   useEffect(() => {
     if (
       !peer ||
       phase === "active" ||
-      (phase === "outgoing" && rtcState === "connected") ||
+      engineSnap.remoteAccepted ||
+      engineSnap.state === "connecting" && engineSnap.direction === "incoming" ||
+      rtcState === "connected" ||
       ringElapsed >= CALL_RING_TIMEOUT_SEC
     ) {
       return;
@@ -1254,11 +698,19 @@ export function VoiceCallModal({
     }
     if (suppressIncomingRingback) return;
     if (!callSoundEnabled && !vibrationEnabled) return;
-    return startCallRingback(callRingtone, callSoundEnabled, vibrationEnabled, callId);
+    return startCallRingback(
+      callRingtone,
+      callSoundEnabled,
+      vibrationEnabled,
+      effectiveCallId
+    );
   }, [
     peer,
-    callId,
+    effectiveCallId,
     phase,
+    engineSnap.remoteAccepted,
+    engineSnap.state,
+    engineSnap.direction,
     rtcState,
     ringElapsed >= CALL_RING_TIMEOUT_SEC,
     callRingtone,
@@ -1271,14 +723,9 @@ export function VoiceCallModal({
   useEffect(() => {
     if (!peer || phase === "active" || ringElapsed < CALL_RING_TIMEOUT_SEC) return;
     const callerTimedOut = phase === "outgoing";
-    dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
-    if (rtcSessionRef.current) {
-      void rtcSessionRef.current.close(callerTimedOut ? "missed" : "ended");
-      rtcSessionRef.current = null;
-    }
-    stopAllMediaResources();
-    onCloseRef.current(callerTimedOut);
-  }, [peer, phase, ringElapsed, callId, stopAllMediaResources]);
+    void surCallEngine.endCall(callerTimedOut ? "missed" : "ended", "ring_timeout");
+    emitCloseOnce(callerTimedOut);
+  }, [emitCloseOnce, peer, phase, ringElapsed]);
 
   const isVideoConnectingOrRinging =
     phase === "incoming" ||
@@ -1298,7 +745,7 @@ export function VoiceCallModal({
     !audioSheetOpen &&
     !quickReplyOpen;
 
-  // Auto-hide bottom video call control bar 3.5s after active call connects; keep visible while ringing/connecting/reconnecting/sheets open
+  // Auto-hide bottom video call control bar 3.5s after active call connects
   useEffect(() => {
     if (!canAutoHideVideoControls) {
       setVideoControlsVisible(true);
@@ -1311,75 +758,41 @@ export function VoiceCallModal({
     return () => window.clearTimeout(hideTimer);
   }, [canAutoHideVideoControls, videoControlsVisible, controlsActivityTick]);
 
-  // Auto-minimize into floating PiP when user presses Home / switches away from app
+  // On web browsers only, auto-minimize into floating PiP when switching tabs while connected.
+  // Never minimize during native Android lock-screen unlock or incoming/connecting transitions.
   useEffect(() => {
-    if (!peer || phase === "incoming" || appLocked) return;
+    if (!peer || phase !== "active" || appLocked || engineSnap.isNative) return;
     const handleVisibility = () => {
-      if (document.hidden && !acceptingRef.current) {
+      if (document.hidden) {
         setMinimized(true);
-        const videoEl =
-          remoteMainVideoRef.current ||
-          cornerSelfVideoRef.current ||
-          mainSelfVideoRef.current ||
-          pipSelfVideoRef.current;
-        if (
-          isVideo &&
-          videoEl &&
-          !cameraOff &&
-          document.pictureInPictureEnabled &&
-          !document.pictureInPictureElement &&
-          typeof videoEl.requestPictureInPicture === "function"
-        ) {
-          videoEl.requestPictureInPicture().catch(() => {});
-        }
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
-  }, [peer, phase, isVideo, cameraOff]);
+  }, [peer, phase, appLocked, engineSnap.isNative]);
 
-  // Listen for cross-tab remote call accept/end signals (kept for same-device tab testing & logout cleanup)
+  const handleAcceptCall = useCallback(async () => {
+    setQuickReplyOpen(false);
+    setLocalErrorNotice("");
+    await surCallEngine.acceptIncoming({
+      permissionDeniedText: t.callModal.permissionDenied,
+      cameraUnavailableText: t.callModal.cameraUnavailable,
+    });
+  }, [t.callModal.cameraUnavailable, t.callModal.permissionDenied]);
+
+  // Auto-accept when launched from native Android Lock-Screen / Heads-Up Answer button
   useEffect(() => {
-    if (!peer || typeof BroadcastChannel === "undefined") return;
-    let channel: BroadcastChannel | null = null;
-    try {
-      channel = new BroadcastChannel("sur_call_signal_v1");
-      channel.onmessage = (ev) => {
-        const data = ev.data as { type?: string; peerId?: string; reason?: string } | null;
-        if (!data) return;
-        if (data.type === "call:accept" && phase === "outgoing" && isDemoOrGroupPeer) {
-          setPhase("active");
-        } else if (data.type === "call:end") {
-          if (rtcSessionRef.current) {
-            void rtcSessionRef.current.close("ended");
-            rtcSessionRef.current = null;
-          }
-          stopAllMediaResources();
-          onCloseRef.current(false);
-        }
-      };
-    } catch {
-      channel = null;
-    }
-    return () => {
-      try {
-        channel?.close();
-      } catch {
-        // Ignore
+    if (!peer || !autoAccept || engineSnap.state !== "incoming") return;
+    const key = effectiveCallId || peer.id;
+    if (autoAcceptedForCallRef.current === key) return;
+    autoAcceptedForCallRef.current = key;
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current) {
+        void handleAcceptCall();
       }
-    };
-  }, [peer, phase, isDemoOrGroupPeer, stopAllMediaResources]);
-
-  const broadcastSignal = useCallback((type: "call:accept" | "call:end") => {
-    if (typeof BroadcastChannel === "undefined") return;
-    try {
-      const ch = new BroadcastChannel("sur_call_signal_v1");
-      ch.postMessage({ type, peerId: peer?.id });
-      ch.close();
-    } catch {
-      // Ignore
-    }
-  }, [peer?.id]);
+    }, engineSnap.isNative ? 120 : 0);
+    return () => window.clearTimeout(timer);
+  }, [autoAccept, effectiveCallId, engineSnap.isNative, engineSnap.state, handleAcceptCall, peer]);
 
   const handleEndCall = useCallback(() => {
     const wasMissed = phase === "outgoing";
@@ -1390,353 +803,92 @@ export function VoiceCallModal({
         : phase === "outgoing"
           ? "missed"
           : "ended";
-    dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
-    stopAllAppSounds();
-    if (rtcSessionRef.current) {
-      void rtcSessionRef.current.close(terminalStatus);
-      rtcSessionRef.current = null;
-    }
-    broadcastSignal("call:end");
-    stopAllMediaResources();
-    onClose(wasMissed, wasDeclined);
-  }, [broadcastSignal, callId, onClose, phase, stopAllMediaResources]);
+    void surCallEngine.endCall(terminalStatus, "user_hangup");
+    emitCloseOnce(wasMissed, wasDeclined);
+  }, [emitCloseOnce, phase]);
 
-  const handleAcceptCall = useCallback(async () => {
-    if (acceptingRef.current) return;
-    acceptingRef.current = true;
-    try {
-      setQuickReplyOpen(false);
-      setPhase("active");
-      broadcastSignal("call:accept");
-      dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
-
-      // Stop ringtone synchronously before opening mic/switching Android audio mode.
-      stopAllAppSounds();
-      if (!mountedRef.current) return;
-
-      // Ensure microphone (+ camera for video calls) is live BEFORE switching Android audio mode.
-      // When cold-starting from outside the app on Android 12+, wait briefly once if media fails during Activity transition.
-      let stream = localStreamRef.current;
-      const hasAudio = Boolean(stream && stream.getAudioTracks().length > 0);
-      const needsVideoNow = isVideo && !cameraOffRef.current;
-      const hasVideoNow = Boolean(stream && stream.getVideoTracks().length > 0);
-      if (!hasAudio || (needsVideoNow && !hasVideoNow)) {
-        recordNativeBreadcrumb("gum_start");
-        stream = await acquireMedia({
-          wantVideo: needsVideoNow,
-          facing: facingMode,
-          wantAudio: true,
-        });
-        if (!stream && mountedRef.current) {
-          await new Promise((r) => window.setTimeout(r, 380));
-          if (mountedRef.current) {
-            stream = await acquireMedia({
-              wantVideo: needsVideoNow,
-              facing: facingMode,
-              wantAudio: true,
-            });
-          }
-        }
-        if (stream) {
-          recordNativeBreadcrumb("gum_ok");
-        }
-      } else if (stream) {
-        enforceCallAudioTrackProcessing(stream);
-      }
-
-      if (!mountedRef.current) return;
-      recordNativeBreadcrumb("set_call_active_start");
-      const nativeRoute = await notifyNativeCallActive(true, isVideo);
-      nativeCallActiveSentRef.current = true;
-      recordNativeBreadcrumb("set_call_active_ok");
-      if (!mountedRef.current) return;
-      const effectiveRoute = nativeRoute || audioOutputRef.current;
-      if (nativeRoute && nativeRoute !== audioOutputRef.current) {
-        setAudioOutput(nativeRoute);
-      }
-      lastNativeRouteSyncRef.current = {
-        route: effectiveRoute,
-        callActive: true,
-      };
-
-      if (!mountedRef.current) return;
-      if (!rtcSessionRef.current && callId && peer && !isDemoOrGroupPeer) {
-        rtcSessionRef.current = new SurWebRtcCallSession({
-          callId,
-          role: "callee",
-          callType,
-          lowDataMode,
-          callbacks: {
-            onRemoteStream: (rs) => {
-              if (!mountedRef.current) return;
-              remoteStreamRef.current = rs;
-              const live = rs.getVideoTracks().some((tr) => tr.readyState === "live");
-              setHasRemoteVideo(live);
-              attachRemoteStreamToElements(rs);
-            },
-            onRemoteEnded: () => {
-              if (!mountedRef.current) return;
-              dismissIncomingCallOverlayNotification(callId);
-              void rtcSessionRef.current?.close();
-              rtcSessionRef.current = null;
-              stopAllMediaResources();
-              onCloseRef.current(false);
-            },
-            onConnectionStateChange: (state) => {
-              if (mountedRef.current) setRtcState(state);
-            },
-            onError: (msg) => {
-              if (mountedRef.current) {
-                const reason = msg || "Incoming call error";
-                callEndReasonRef.current = reason;
-                setCallEndReason(reason);
-                setPermissionNotice(reason);
-                setRtcState("failed");
-              }
-            },
-          },
-        });
-      }
-      if (rtcSessionRef.current) {
-        try {
-          recordNativeBreadcrumb("webrtc_accept_start");
-          await rtcSessionRef.current.acceptIncomingCall(
-            stream || new MediaStream()
-          );
-        } catch (firstErr) {
-          // Retry once on transient cold-start Firestore/WebRTC race
-          if (mountedRef.current && rtcSessionRef.current) {
-            await new Promise((r) => window.setTimeout(r, 350));
-            try {
-              recordNativeBreadcrumb("webrtc_accept_start");
-              await rtcSessionRef.current.acceptIncomingCall(
-                stream || new MediaStream()
-              );
-            } catch (retryErr) {
-              if (mountedRef.current) {
-                const err = retryErr || firstErr;
-                const reason =
-                  err instanceof Error ? err.message : "Could not accept incoming call";
-                callEndReasonRef.current = reason;
-                setCallEndReason(reason);
-                setPermissionNotice(reason);
-                setRtcState("failed");
-              }
-            }
-          }
-        }
-      } else if (!isDemoOrGroupPeer) {
-        const reason = "[no_session] Missing callId for incoming call.";
-        callEndReasonRef.current = reason;
-        setCallEndReason(reason);
-        setPermissionNotice(reason);
-        setRtcState("failed");
-      }
-    } finally {
-      acceptingRef.current = false;
-    }
-  }, [
-    acquireMedia,
-    attachRemoteStreamToElements,
-    broadcastSignal,
-    callId,
-    callType,
-    facingMode,
-    isDemoOrGroupPeer,
-    isVideo,
-    lowDataMode,
-    peer,
-    stopAllMediaResources,
-  ]);
-
-  // Auto-accept immediately when launched from native Android Full-Screen / Heads-Up Answer button
-  useEffect(() => {
-    if (!peer || !autoAccept || phase !== "incoming") return;
-    const key = callId || peer.id;
-    if (autoAcceptedForCallRef.current === key) return;
-    const delayMs = isNativeAndroidRef.current ? 180 : 0;
-    const timer = window.setTimeout(() => {
-      if (autoAcceptedForCallRef.current === key) return;
-      if (mountedRef.current && phaseRef.current === "incoming") {
-        autoAcceptedForCallRef.current = key;
-        void handleAcceptCall();
-      }
-    }, delayMs);
-    return () => window.clearTimeout(timer);
-  }, [peer, autoAccept, phase, callId, handleAcceptCall]);
-
-  // Cleanly end active call when user accepts a Call Waiting call via "End & Answer"
-  useEffect(() => {
-    const onForceEndForWaiting = () => {
-      dismissIncomingCallOverlayNotification(callId || rtcSessionRef.current?.callId);
-      stopAllAppSounds();
-      if (rtcSessionRef.current) {
-        void rtcSessionRef.current.close("ended");
-        rtcSessionRef.current = null;
-      }
-      broadcastSignal("call:end");
-      stopAllMediaResources();
-    };
-    window.addEventListener("sur:force-end-call-for-waiting", onForceEndForWaiting);
-    return () => {
-      window.removeEventListener("sur:force-end-call-for-waiting", onForceEndForWaiting);
-    };
-  }, [broadcastSignal, callId, stopAllMediaResources]);
-
-  useEffect(() => {
-    const onAutoAccept = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ callId?: string }>).detail;
-      if (detail?.callId && callId && detail.callId !== callId) return;
-      if (phaseRef.current === "incoming" && !acceptingRef.current) {
-        void handleAcceptCall();
-      }
-    };
-    window.addEventListener("sur:auto-accept-call", onAutoAccept);
-    return () => window.removeEventListener("sur:auto-accept-call", onAutoAccept);
-  }, [callId, handleAcceptCall]);
+  const handleToggleMute = useCallback(() => {
+    surCallEngine.setMuted(!muted);
+  }, [muted]);
 
   const handleFlipCamera = useCallback(async () => {
     if (!isVideo) return;
-    const nextFacing = facingMode === "user" ? "environment" : "user";
-    setFacingMode(nextFacing);
-    setCameraOff(false);
-    await acquireMedia({
-      wantVideo: true,
-      facing: nextFacing,
-      wantAudio: phase !== "incoming",
-    });
-  }, [acquireMedia, facingMode, isVideo, phase]);
+    await surCallEngine.flipCamera();
+  }, [isVideo]);
 
   const handleToggleCameraOff = useCallback(async () => {
     if (!isVideo) return;
-    if (cameraOff) {
-      setCameraOff(false);
-      if (!localStreamRef.current || localStreamRef.current.getVideoTracks().length === 0) {
-        await acquireMedia({
-          wantVideo: true,
-          facing: facingMode,
-          wantAudio: phase !== "incoming",
-        });
-      }
-    } else {
-      setCameraOff(true);
-    }
-  }, [acquireMedia, cameraOff, facingMode, isVideo, phase]);
+    await surCallEngine.setCameraOff(!cameraOff);
+  }, [cameraOff, isVideo]);
 
   const handleSelectAudioOutput = useCallback(
     async (mode: AudioOutputMode, deviceId?: string) => {
-      const now = Date.now();
-      if (now - lastAudioOutputTapAtRef.current < 280) {
-        return;
-      }
-      lastAudioOutputTapAtRef.current = now;
-      const previousMode = audioOutputRef.current;
-
-      if (isNativeAndroidRef.current) {
-        if (mode === "bluetooth") {
-          const btGranted = await requestNativeBluetoothPermission();
-          if (!btGranted) {
-            if (mountedRef.current) {
-              setPermissionNotice("Bluetooth permission required — kept previous audio output");
-            }
-            setAudioSheetOpen(false);
-            return;
-          }
-        }
-        setAudioOutput(mode);
-        if (deviceId) {
-          setSelectedSinkId(deviceId);
-        } else if (mode !== "bluetooth") {
-          setSelectedSinkId("");
-        }
-        setAudioSheetOpen(false);
-
-        if (nativeCallActiveSentRef.current) {
-          const result = await notifyNativeAudioOutput(mode);
-          if (!mountedRef.current) return;
-          if (!result.ok || result.rolledBack) {
-            const restoredMode = result.mode || previousMode;
-            lastNativeRouteSyncRef.current = {
-              route: restoredMode,
-              callActive: true,
-            };
-            setAudioOutput(restoredMode);
-            setPermissionNotice(
-              result.error === "bluetooth_permission_missing"
-                ? "Bluetooth permission required — kept previous audio output"
-                : result.error === "bluetooth_device_unavailable"
-                  ? "No Bluetooth audio device connected — kept previous audio output"
-                  : `Audio switch failed (${result.error || "rollback"}) — kept ${restoredMode}`
-            );
-          } else {
-            lastNativeRouteSyncRef.current = {
-              route: result.mode,
-              callActive: true,
-            };
-            if (result.mode !== mode) {
-              setAudioOutput(result.mode);
-            }
-            setPermissionNotice("");
-          }
-        }
-      } else {
-        setAudioOutput(mode);
-        if (deviceId) {
-          setSelectedSinkId(deviceId);
+      if (deviceId) {
+        setSelectedSinkId(deviceId);
+        if (!engineSnap.isNative) {
           void applySinkId(deviceId);
-        } else if (mode !== "bluetooth") {
-          setSelectedSinkId("");
+        }
+      } else if (mode !== "bluetooth") {
+        setSelectedSinkId("");
+        if (!engineSnap.isNative) {
           void applySinkId("");
         }
-        setAudioSheetOpen(false);
+      }
+      setAudioSheetOpen(false);
+
+      const res = await surCallEngine.setAudioOutput(mode);
+      if (!mountedRef.current) return;
+
+      if (!res.ok) {
+        setLocalErrorNotice(
+          res.error === "bluetooth_permission_missing"
+            ? "Bluetooth permission required — kept previous audio output"
+            : res.error === "bluetooth_device_unavailable"
+              ? "No Bluetooth audio device connected — kept previous audio output"
+              : `Audio switch failed (${res.error || "rollback"}) — kept ${res.mode}`
+        );
+      } else {
+        setLocalErrorNotice("");
       }
 
-      window.setTimeout(() => {
-        const el = audioSinkElRef.current;
-        if (
-          mountedRef.current &&
-          phaseRef.current !== "incoming" &&
-          el &&
-          el.srcObject &&
-          el.paused
-        ) {
-          el.play().catch(() => {});
-        }
-      }, 140);
+      if (!engineSnap.isNative) {
+        window.setTimeout(() => {
+          const el = audioSinkElRef.current;
+          if (
+            mountedRef.current &&
+            phaseRef.current !== "incoming" &&
+            el &&
+            el.srcObject &&
+            el.paused
+          ) {
+            el.play().catch(() => {});
+          }
+        }, 120);
+      }
     },
-    [applySinkId]
+    [applySinkId, engineSnap.isNative]
   );
 
   const handleQuickReplySelect = useCallback(
     async (text: string) => {
       setQuickReplyOpen(false);
-      if (rtcSessionRef.current) {
-        void rtcSessionRef.current.close("rejected");
-        rtcSessionRef.current = null;
-      }
-      broadcastSignal("call:end");
-      stopAllMediaResources();
+      await surCallEngine.endCall("rejected", "quick_reply");
       if (onDeclineWithMessage) {
         await onDeclineWithMessage(text);
       }
-      onClose(false, true);
+      emitCloseOnce(false, true);
     },
-    [broadcastSignal, onClose, onDeclineWithMessage, stopAllMediaResources]
+    [emitCloseOnce, onDeclineWithMessage]
   );
 
   const handleOpenChatFromIncoming = useCallback(() => {
     setQuickReplyOpen(false);
-    if (rtcSessionRef.current) {
-      void rtcSessionRef.current.close("rejected");
-      rtcSessionRef.current = null;
-    }
-    broadcastSignal("call:end");
-    stopAllMediaResources();
-    onClose(false, true);
+    void surCallEngine.endCall("rejected", "open_chat");
+    emitCloseOnce(false, true);
     onOpenPeerChat?.();
-  }, [broadcastSignal, onClose, onOpenPeerChat, stopAllMediaResources]);
+  }, [emitCloseOnce, onOpenPeerChat]);
 
-  // Android Back button: minimize during active call, or close sheets / decline while ringing
+  // Android Back button: minimize during active unlocked call, or close sheets / end call
   useBackHandler(
     Boolean(peer) && !minimized,
     () => {
@@ -1852,8 +1004,7 @@ export function VoiceCallModal({
         >
           {isVideo ? (
             <div className="relative w-full h-full flex flex-col justify-between">
-              {/* Live remote peer video (when active) or filtered self camera video inside floating PiP */}
-              {phase === "active" && hasRemoteVideo ? (
+              {!engineSnap.isNative && phase === "active" && hasRemoteVideo ? (
                 <video
                   ref={remotePipVideoRef}
                   autoPlay
@@ -1861,7 +1012,7 @@ export function VoiceCallModal({
                   muted
                   className="absolute inset-0 w-full h-full object-cover"
                 />
-              ) : hasLiveVideo && !cameraOff ? (
+              ) : !engineSnap.isNative && hasLiveVideo && !cameraOff ? (
                 <>
                   <video
                     ref={pipSelfVideoRef}
@@ -1902,7 +1053,7 @@ export function VoiceCallModal({
               <div className="relative z-10 flex items-center justify-around px-1.5 py-2 bg-gradient-to-t from-black/85 via-black/50 to-transparent">
                 <button
                   type="button"
-                  onClick={() => setMuted((v) => !v)}
+                  onClick={handleToggleMute}
                   aria-label={t.callModal.mute}
                   className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                     muted ? "bg-white text-slate-900" : "bg-white/20 text-white"
@@ -1912,7 +1063,7 @@ export function VoiceCallModal({
                 </button>
                 <button
                   type="button"
-                  onClick={handleToggleCameraOff}
+                  onClick={() => void handleToggleCameraOff()}
                   aria-label={t.callModal.cameraOff}
                   className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors ${
                     cameraOff ? "bg-white text-slate-900" : "bg-white/20 text-white"
@@ -1964,7 +1115,7 @@ export function VoiceCallModal({
               <div className="flex items-center justify-between gap-2 pt-0.5">
                 <button
                   type="button"
-                  onClick={() => setMuted((v) => !v)}
+                  onClick={handleToggleMute}
                   aria-label={t.callModal.mute}
                   className={`flex-1 h-8 rounded-full flex items-center justify-center transition-colors ${
                     muted ? "bg-white text-[#167BE0]" : "bg-white/20 text-white"
@@ -1975,7 +1126,7 @@ export function VoiceCallModal({
                 <button
                   type="button"
                   onClick={() =>
-                    handleSelectAudioOutput(
+                    void handleSelectAudioOutput(
                       audioOutput === "speaker" ? "earpiece" : "speaker"
                     )
                   }
@@ -2126,10 +1277,10 @@ export function VoiceCallModal({
               <button
                 type="button"
                 onClick={() =>
-                  void acquireMedia({
+                  void surCallEngine.retryMediaPermission({
                     wantVideo: false,
-                    facing: "user",
-                    wantAudio: true,
+                    permissionDeniedText: t.callModal.permissionDenied,
+                    cameraUnavailableText: t.callModal.cameraUnavailable,
                   })
                 }
                 className="underline font-semibold whitespace-nowrap"
@@ -2158,7 +1309,7 @@ export function VoiceCallModal({
                 </span>
               </button>
 
-              {/* Center Translucent Message Button (exact screenshot match) */}
+              {/* Center Translucent Message Button */}
               <button
                 type="button"
                 onClick={() => setQuickReplyOpen(true)}
@@ -2171,7 +1322,7 @@ export function VoiceCallModal({
               {/* Green Accept */}
               <button
                 type="button"
-                onClick={handleAcceptCall}
+                onClick={() => void handleAcceptCall()}
                 className="flex flex-col items-center gap-2.5 min-w-[72px] active:scale-95 transition-transform"
               >
                 <span className="w-16 h-16 rounded-full bg-[#22C55E] hover:bg-emerald-500 text-white flex items-center justify-center shadow-[0_10px_24px_rgba(34,197,94,0.42)]">
@@ -2186,7 +1337,7 @@ export function VoiceCallModal({
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setMuted((v) => !v)}
+                onClick={handleToggleMute}
                 className="flex flex-col items-center gap-1.5 min-w-[60px] active:scale-95 transition-transform"
               >
                 <span
@@ -2206,7 +1357,7 @@ export function VoiceCallModal({
               <button
                 type="button"
                 onClick={() =>
-                  handleSelectAudioOutput(
+                  void handleSelectAudioOutput(
                     audioOutput === "speaker" ? "earpiece" : "speaker"
                   )
                 }
@@ -2327,7 +1478,7 @@ export function VoiceCallModal({
               <div className="p-3 space-y-1.5">
                 <button
                   type="button"
-                  onClick={() => handleSelectAudioOutput("earpiece")}
+                  onClick={() => void handleSelectAudioOutput("earpiece")}
                   className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                     audioOutput === "earpiece"
                       ? "bg-blue-50 text-[#167BE0]"
@@ -2341,7 +1492,7 @@ export function VoiceCallModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleSelectAudioOutput("speaker")}
+                  onClick={() => void handleSelectAudioOutput("speaker")}
                   className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                     audioOutput === "speaker"
                       ? "bg-blue-50 text-[#167BE0]"
@@ -2359,7 +1510,7 @@ export function VoiceCallModal({
                       key={dev.deviceId}
                       type="button"
                       onClick={() =>
-                        handleSelectAudioOutput("bluetooth", dev.deviceId)
+                        void handleSelectAudioOutput("bluetooth", dev.deviceId)
                       }
                       className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                         audioOutput === "bluetooth" && selectedSinkId === dev.deviceId
@@ -2376,7 +1527,7 @@ export function VoiceCallModal({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => handleSelectAudioOutput("bluetooth")}
+                    onClick={() => void handleSelectAudioOutput("bluetooth")}
                     className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                       audioOutput === "bluetooth"
                         ? "bg-blue-50 text-[#167BE0]"
@@ -2400,8 +1551,6 @@ export function VoiceCallModal({
   // =========================================================================
   // 3. VIDEO CALL FULL-SCREEN UI (Incoming Preview, Outgoing Preview, Active)
   // =========================================================================
-  const showSelfFullScreen =
-    phase === "incoming" || phase === "outgoing" || swappedVideo;
   const isVideoBarHidden = canAutoHideVideoControls && !videoControlsVisible;
 
   const handleVideoControlsActivity = () => {
@@ -2427,7 +1576,9 @@ export function VoiceCallModal({
       onClick={handleVideoSurfaceClick}
       className={`fixed inset-0 ${
         appLocked ? "z-[120]" : "z-50"
-      } bg-slate-950 text-white flex flex-col justify-between overflow-hidden select-none`}
+      } ${
+        nativeMainVideoVisible ? "bg-transparent" : "bg-slate-950"
+      } text-white flex flex-col justify-between overflow-hidden select-none`}
     >
       <audio
         ref={audioSinkElRef}
@@ -2439,27 +1590,39 @@ export function VoiceCallModal({
       />
 
       {/* MAIN FULL-SCREEN VIDEO CANVAS */}
-      <div className="absolute inset-0 bg-slate-950">
+      <div
+        className={`absolute inset-0 ${
+          nativeMainVideoVisible ? "bg-transparent" : "bg-slate-950"
+        }`}
+      >
         {showSelfFullScreen ? (
           hasLiveVideo && !cameraOff ? (
-            <>
-              <video
-                ref={mainSelfVideoRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedMetadata={(e) => {
-                  void e.currentTarget.play().catch(() => {});
-                }}
-                style={{ filter: activeFilterStyle.cssFilter }}
-                className={`w-full h-full object-cover ${mirrorClass}`}
-              />
-              {activeFilterStyle.overlayClass && (
+            engineSnap.isNative ? (
+              activeFilterStyle.overlayClass ? (
                 <div
                   className={`absolute inset-0 pointer-events-none ${activeFilterStyle.overlayClass}`}
                 />
-              )}
-            </>
+              ) : null
+            ) : (
+              <>
+                <video
+                  ref={mainSelfVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  onLoadedMetadata={(e) => {
+                    void e.currentTarget.play().catch(() => {});
+                  }}
+                  style={{ filter: activeFilterStyle.cssFilter }}
+                  className={`w-full h-full object-cover ${mirrorClass}`}
+                />
+                {activeFilterStyle.overlayClass && (
+                  <div
+                    className={`absolute inset-0 pointer-events-none ${activeFilterStyle.overlayClass}`}
+                  />
+                )}
+              </>
+            )
           ) : (
             <div className="w-full h-full bg-[linear-gradient(180deg,#1268C4_0%,#0F172A_100%)] flex flex-col items-center justify-center gap-4">
               <div className="p-2 rounded-full bg-white/15">
@@ -2472,20 +1635,21 @@ export function VoiceCallModal({
               )}
             </div>
           )
-        ) : hasRemoteVideo ? (
-          /* Active Call Live Peer Video Stream */
-          <div className="relative w-full h-full overflow-hidden bg-[#0E1726]">
-            <video
-              ref={remoteMainVideoRef}
-              autoPlay
-              playsInline
-              muted
-              onLoadedMetadata={(e) => {
-                void e.currentTarget.play().catch(() => {});
-              }}
-              className="w-full h-full object-cover"
-            />
-          </div>
+        ) : phase === "active" && hasRemoteVideo ? (
+          engineSnap.isNative ? null : (
+            <div className="relative w-full h-full overflow-hidden bg-[#0E1726]">
+              <video
+                ref={remoteMainVideoRef}
+                autoPlay
+                playsInline
+                muted
+                onLoadedMetadata={(e) => {
+                  void e.currentTarget.play().catch(() => {});
+                }}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )
         ) : (
           /* Active Call Peer Full-Screen Stage (Fallback when remote camera is off or connecting) */
           <div className="relative w-full h-full overflow-hidden bg-[#0E1726] flex items-center justify-center">
@@ -2542,7 +1706,6 @@ export function VoiceCallModal({
       {/* TOP BAR */}
       <div className="relative z-20 px-4 pt-4 pt-safe">
         {phase === "incoming" ? (
-          /* Incoming Video Call Top Header: Caller Photo, Name, Number, SUR VIDEO CALL / Incoming video call... */
           <div className="w-full max-w-lg mx-auto">
             <div className="flex items-start justify-between gap-3">
               <div className="w-11 shrink-0" />
@@ -2591,7 +1754,6 @@ export function VoiceCallModal({
             </div>
           </div>
         ) : (
-          /* Outgoing & Active Video Call Top Header: Minimize + Peer & MM:SS Timer + Flip Camera & Bluetooth */
           <div className="w-full max-w-3xl mx-auto flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               {!appLocked && (
@@ -2672,10 +1834,10 @@ export function VoiceCallModal({
             <button
               type="button"
               onClick={() =>
-                void acquireMedia({
+                void surCallEngine.retryMediaPermission({
                   wantVideo: true,
-                  facing: facingMode,
-                  wantAudio: phase !== "incoming",
+                  permissionDeniedText: t.callModal.permissionDenied,
+                  cameraUnavailableText: t.callModal.cameraUnavailable,
                 })
               }
               className="inline-flex items-center gap-1 text-sky-300 font-semibold whitespace-nowrap"
@@ -2690,23 +1852,28 @@ export function VoiceCallModal({
       {/* ACTIVE VIDEO CALL CORNER SELF-VIEW (PiP Box) */}
       {phase === "active" && (
         <div
+          ref={cornerBoxRef}
           data-keep-controls="true"
           onClick={() => setSwappedVideo((v) => !v)}
           onDoubleClick={cycleSelfCorner}
-          className={`absolute ${cornerPositionClass} z-20 w-28 h-40 sm:w-32 sm:h-44 rounded-2xl overflow-hidden border-2 border-white/40 shadow-[0_12px_32px_rgba(0,0,0,0.45)] bg-slate-900 cursor-pointer active:scale-95 transition-transform`}
+          className={`absolute ${cornerPositionClass} z-20 w-28 h-40 sm:w-32 sm:h-44 rounded-2xl overflow-hidden border-2 border-white/40 shadow-[0_12px_32px_rgba(0,0,0,0.45)] ${
+            nativeCornerVideoVisible ? "bg-transparent" : "bg-slate-900"
+          } cursor-pointer active:scale-95 transition-transform`}
         >
           {swappedVideo ? (
             hasRemoteVideo ? (
-              <video
-                ref={remoteCornerVideoRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedMetadata={(e) => {
-                  void e.currentTarget.play().catch(() => {});
-                }}
-                className="w-full h-full object-cover"
-              />
+              engineSnap.isNative ? null : (
+                <video
+                  ref={remoteCornerVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  onLoadedMetadata={(e) => {
+                    void e.currentTarget.play().catch(() => {});
+                  }}
+                  className="w-full h-full object-cover"
+                />
+              )
             ) : (
               <div className="w-full h-full bg-[#1268C4] flex flex-col items-center justify-center p-2 text-center">
                 <Avatar name={peer.name} src={peer.avatar} size="md" />
@@ -2716,24 +1883,32 @@ export function VoiceCallModal({
               </div>
             )
           ) : hasLiveVideo && !cameraOff ? (
-            <>
-              <video
-                ref={cornerSelfVideoRef}
-                autoPlay
-                playsInline
-                muted
-                onLoadedMetadata={(e) => {
-                  void e.currentTarget.play().catch(() => {});
-                }}
-                style={{ filter: activeFilterStyle.cssFilter }}
-                className={`w-full h-full object-cover ${mirrorClass}`}
-              />
-              {activeFilterStyle.overlayClass && (
+            engineSnap.isNative ? (
+              activeFilterStyle.overlayClass ? (
                 <div
                   className={`absolute inset-0 pointer-events-none ${activeFilterStyle.overlayClass}`}
                 />
-              )}
-            </>
+              ) : null
+            ) : (
+              <>
+                <video
+                  ref={cornerSelfVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  onLoadedMetadata={(e) => {
+                    void e.currentTarget.play().catch(() => {});
+                  }}
+                  style={{ filter: activeFilterStyle.cssFilter }}
+                  className={`w-full h-full object-cover ${mirrorClass}`}
+                />
+                {activeFilterStyle.overlayClass && (
+                  <div
+                    className={`absolute inset-0 pointer-events-none ${activeFilterStyle.overlayClass}`}
+                  />
+                )}
+              </>
+            )
           ) : (
             <div className="w-full h-full bg-slate-800 flex flex-col items-center justify-center gap-1.5 text-slate-300">
               <VideoOff className="w-6 h-6" />
@@ -2747,7 +1922,6 @@ export function VoiceCallModal({
 
       {/* BOTTOM CONTROLS + BEAUTY FILTER TRAY */}
       <div className="relative z-20 px-4 pb-6 pb-safe">
-        {/* Beauty & Glow Filter Selector Tray */}
         {filterTrayOpen && (
           <div className="w-full max-w-md mx-auto mb-4 rounded-2xl bg-black/65 backdrop-blur-md border border-white/15 p-2.5">
             <div className="grid grid-cols-4 gap-2">
@@ -2781,7 +1955,6 @@ export function VoiceCallModal({
         )}
 
         {phase === "incoming" ? (
-          /* Incoming Video Call Bottom Bar: Decline, Message, Accept */
           <div className="w-full max-w-sm mx-auto flex items-center justify-between px-2">
             <button
               type="button"
@@ -2807,7 +1980,7 @@ export function VoiceCallModal({
 
             <button
               type="button"
-              onClick={handleAcceptCall}
+              onClick={() => void handleAcceptCall()}
               className="flex flex-col items-center gap-2 min-w-[72px] active:scale-95 transition-transform"
             >
               <span className="w-16 h-16 rounded-full bg-[#22C55E] hover:bg-emerald-500 text-white flex items-center justify-center shadow-[0_10px_24px_rgba(34,197,94,0.45)]">
@@ -2819,7 +1992,6 @@ export function VoiceCallModal({
             </button>
           </div>
         ) : (
-          /* Outgoing & Active Video Call Bottom Bar: Mute, Camera Off, Filter, Speaker, Red End Call */
           <div
             data-keep-controls="true"
             onPointerDown={handleVideoControlsActivity}
@@ -2831,7 +2003,7 @@ export function VoiceCallModal({
           >
             <button
               type="button"
-              onClick={() => setMuted((v) => !v)}
+              onClick={handleToggleMute}
               className="flex flex-col items-center gap-1 min-w-[54px] active:scale-95 transition-transform"
             >
               <span
@@ -2871,7 +2043,6 @@ export function VoiceCallModal({
               </span>
             </button>
 
-            {/* Small Beauty & Glow Filter Button */}
             <button
               type="button"
               onClick={() => setFilterTrayOpen((v) => !v)}
@@ -2894,7 +2065,7 @@ export function VoiceCallModal({
             <button
               type="button"
               onClick={() =>
-                handleSelectAudioOutput(
+                void handleSelectAudioOutput(
                   audioOutput === "speaker" ? "earpiece" : "speaker"
                 )
               }
@@ -2999,7 +2170,7 @@ export function VoiceCallModal({
             <div className="p-3 space-y-1.5">
               <button
                 type="button"
-                onClick={() => handleSelectAudioOutput("earpiece")}
+                onClick={() => void handleSelectAudioOutput("earpiece")}
                 className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                   audioOutput === "earpiece"
                     ? "bg-blue-50 text-[#167BE0]"
@@ -3013,7 +2184,7 @@ export function VoiceCallModal({
               </button>
               <button
                 type="button"
-                onClick={() => handleSelectAudioOutput("speaker")}
+                onClick={() => void handleSelectAudioOutput("speaker")}
                 className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                   audioOutput === "speaker"
                     ? "bg-blue-50 text-[#167BE0]"
@@ -3031,7 +2202,7 @@ export function VoiceCallModal({
                     key={dev.deviceId}
                     type="button"
                     onClick={() =>
-                      handleSelectAudioOutput("bluetooth", dev.deviceId)
+                      void handleSelectAudioOutput("bluetooth", dev.deviceId)
                     }
                     className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                       audioOutput === "bluetooth" && selectedSinkId === dev.deviceId
@@ -3048,7 +2219,7 @@ export function VoiceCallModal({
               ) : (
                 <button
                   type="button"
-                  onClick={() => handleSelectAudioOutput("bluetooth")}
+                  onClick={() => void handleSelectAudioOutput("bluetooth")}
                   className={`w-full px-4 py-3 rounded-2xl flex items-center justify-between text-sm font-semibold ${
                     audioOutput === "bluetooth"
                       ? "bg-blue-50 text-[#167BE0]"

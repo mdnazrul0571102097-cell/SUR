@@ -79,3 +79,9 @@
   user-select: none;
   touch-action: pan-y;
 }
+
+html.sur-native-video-active,
+html.sur-native-video-active body,
+html.sur-native-video-active #root {
+  background-color: transparent !important;
+}
