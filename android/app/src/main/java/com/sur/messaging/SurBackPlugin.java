@@ -203,6 +203,24 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
+    static void dispatchRemoteCallEndToWebView(String callId, String reason) {
+        SurBackPlugin instance = activePluginInstance;
+        if (instance == null || callId == null || callId.isEmpty()) return;
+        try {
+            if (instance.getBridge() != null && instance.getBridge().getWebView() != null) {
+                final String safeCallId = JSONObject.quote(callId);
+                final String safeReason = JSONObject.quote(reason != null ? reason : "");
+                instance.getBridge().getWebView().post(() ->
+                    instance.getBridge().getWebView().evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('surRemoteCallEnd',{detail:{callId:" + safeCallId + ",reason:" + safeReason + "}}));",
+                        null
+                    )
+                );
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void dispatchFcmTokenToWebView(String token) {
         SurBackPlugin instance = activePluginInstance;
         if (instance == null || token == null || token.trim().isEmpty()) return;
@@ -667,6 +685,7 @@ public class SurBackPlugin extends Plugin {
 
     @PluginMethod
     public void getCallEngineState(PluginCall call) {
+        Context ctx = getContext();
         JSObject res = new JSObject();
         res.put("state", SurCallEngine.getStateString());
         res.put("callId", SurCallEngine.getActiveCallId());
@@ -674,6 +693,8 @@ public class SurBackPlugin extends Plugin {
         res.put("requestedRoute", SurCallEngine.getLastRequestedRoute());
         res.put("actualDevice", SurCallEngine.getLastActualDevice());
         res.put("routeDiag", SurCallEngine.getLastRouteDiagnosticSummary());
+        res.put("pushTimingDiag", ctx != null ? SurCrashStore.readPushTimingDiagnostics(ctx) : "");
+        res.put("cameraDiag", ctx != null ? SurCrashStore.readCameraDiagnostics(ctx) : "");
         call.resolve(res);
     }
 

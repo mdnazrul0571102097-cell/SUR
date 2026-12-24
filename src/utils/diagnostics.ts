@@ -1,9 +1,11 @@
-export const SUR_BUILD_NUMBER = "2026.12.23-r8";
+export const SUR_BUILD_NUMBER = "2026.12.23-r9";
 export const SUR_BUILD_DATE = "2026-12-23";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
 const LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
 const LAST_AUDIO_ROUTE_KEY = "sur_last_audio_route_v1";
+const LAST_PUSH_TIMING_KEY = "sur_last_push_timing_v1";
+const LAST_CAMERA_DIAG_KEY = "sur_last_camera_diag_v1";
 
 export interface CrashReport {
   source: string;
@@ -216,3 +218,67 @@ export function getLastAudioRouteDiagnostic(): string {
   }
 }
 
+export interface PushTimingDiagnostic {
+  role?: string;
+  callId?: string;
+  callSentAt?: number;
+  serverPushAt?: number;
+  pushReceivedAt?: number;
+  ringStartedAt?: number;
+}
+
+export function savePushTimingDiagnostic(partial: PushTimingDiagnostic): void {
+  try {
+    const raw = localStorage.getItem(LAST_PUSH_TIMING_KEY);
+    const existing = raw ? (JSON.parse(raw) as PushTimingDiagnostic) : {};
+    const sameCall = !partial.callId || !existing.callId || partial.callId === existing.callId;
+    const merged: PushTimingDiagnostic = sameCall ? { ...existing, ...partial } : { ...partial };
+    localStorage.setItem(LAST_PUSH_TIMING_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getLastPushTimingDiagnosticSummary(): string {
+  try {
+    const raw = localStorage.getItem(LAST_PUSH_TIMING_KEY);
+    if (!raw) return "";
+    const d = JSON.parse(raw) as PushTimingDiagnostic;
+    const parts: string[] = [];
+    if (d.callId) parts.push(`id=${d.callId.slice(-8)}`);
+    if (d.callSentAt) parts.push(`callSentAt=${d.callSentAt}`);
+    if (d.serverPushAt) {
+      const delta = d.callSentAt ? `(+${Math.max(0, d.serverPushAt - d.callSentAt)}ms)` : "";
+      parts.push(`serverPushAt=${d.serverPushAt}${delta}`);
+    }
+    if (d.pushReceivedAt) {
+      const delta = d.serverPushAt ? `(+${Math.max(0, d.pushReceivedAt - d.serverPushAt)}ms)` : "";
+      parts.push(`pushReceivedAt=${d.pushReceivedAt}${delta}`);
+    }
+    if (d.ringStartedAt) {
+      const delta = d.pushReceivedAt ? `(+${Math.max(0, d.ringStartedAt - d.pushReceivedAt)}ms)` : "";
+      parts.push(`ringStartedAt=${d.ringStartedAt}${delta}`);
+    }
+    return parts.join(" | ");
+  } catch {
+    return "";
+  }
+}
+
+export function saveCameraDiagnostic(summary: string): void {
+  try {
+    const clean = clip(summary, 360);
+    if (!clean) return;
+    localStorage.setItem(LAST_CAMERA_DIAG_KEY, clean);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getLastCameraDiagnostic(): string {
+  try {
+    return localStorage.getItem(LAST_CAMERA_DIAG_KEY) || "";
+  } catch {
+    return "";
+  }
+}

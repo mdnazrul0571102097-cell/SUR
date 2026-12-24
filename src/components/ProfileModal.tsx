@@ -98,6 +98,8 @@ import {
   SUR_BUILD_DATE,
   SUR_BUILD_NUMBER,
   getLastAudioRouteDiagnostic,
+  getLastCameraDiagnostic,
+  getLastPushTimingDiagnosticSummary,
 } from "../utils/diagnostics";
 import {
   clearLocalAppLock,
@@ -2310,7 +2312,9 @@ export function ProfileModal({
                   const next = !routeDiagOpen;
                   setRouteDiagOpen(next);
                   if (!next) return;
-                  let info = getLastAudioRouteDiagnostic();
+                  let audioInfo = getLastAudioRouteDiagnostic();
+                  let pushInfo = getLastPushTimingDiagnosticSummary();
+                  let camInfo = getLastCameraDiagnostic();
                   try {
                     const cap = (
                       window as unknown as {
@@ -2322,6 +2326,8 @@ export function ProfileModal({
                                 requestedRoute?: string;
                                 actualDevice?: string;
                                 routeDiag?: string;
+                                pushTimingDiag?: string;
+                                cameraDiag?: string;
                               }>;
                             };
                           };
@@ -2330,21 +2336,36 @@ export function ProfileModal({
                     ).Capacitor;
                     const res = await cap?.Plugins?.SurBack?.getCallEngineState?.();
                     if (res?.routeDiag) {
-                      info = res.routeDiag;
+                      audioInfo = res.routeDiag;
                     } else if (res?.requestedRoute || res?.actualDevice) {
-                      info = `req=${res.requestedRoute || res.route || "earpiece"} -> actual=${res.actualDevice || res.route || "none"}`;
+                      audioInfo = `req=${res.requestedRoute || res.route || "earpiece"} -> actual=${res.actualDevice || res.route || "none"}`;
+                    }
+                    if (res?.pushTimingDiag) {
+                      pushInfo = pushInfo
+                        ? `${pushInfo}\nnative: ${res.pushTimingDiag}`
+                        : res.pushTimingDiag;
+                    }
+                    if (res?.cameraDiag) {
+                      camInfo = res.cameraDiag;
                     }
                   } catch {
-                    // Fallback to stored local diagnostic
+                    // Fallback to stored local diagnostics
                   }
-                  setRouteDiagText(info || "No call audio route recorded yet");
+                  const lines = [
+                    audioInfo ? `Audio: ${audioInfo}` : "",
+                    pushInfo ? `Push: ${pushInfo}` : "",
+                    camInfo ? `Camera: ${camInfo}` : "",
+                  ].filter(Boolean);
+                  setRouteDiagText(
+                    lines.length > 0 ? lines.join("\n") : "No call diagnostics recorded yet"
+                  );
                 }}
                 className="text-[11px] text-slate-400 tabular-nums"
               >
                 Build {SUR_BUILD_NUMBER} · {SUR_BUILD_DATE}
               </button>
               {routeDiagOpen && routeDiagText && (
-                <p className="mt-1 text-[10px] text-slate-400 break-words px-3">
+                <p className="mt-1 text-[10px] text-slate-400 break-words whitespace-pre-line px-3">
                   {routeDiagText}
                 </p>
               )}

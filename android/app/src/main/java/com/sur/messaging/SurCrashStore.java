@@ -31,6 +31,8 @@ final class SurCrashStore {
     private static final String KEY_BREADCRUMB = "last_breadcrumb";
     private static final String KEY_BREADCRUMB_TS = "last_breadcrumb_ts";
     private static final String KEY_AUDIO_ROUTE_DIAG = "last_audio_route_diag";
+    private static final String KEY_PUSH_TIMING_DIAG = "last_push_timing_diag";
+    private static final String KEY_CAMERA_DIAG = "last_camera_diag";
 
     private static volatile boolean handlerInstalled = false;
 
@@ -101,6 +103,52 @@ final class SurCrashStore {
         if (ctx == null) return "";
         try {
             String val = prefs(ctx).getString(KEY_AUDIO_ROUTE_DIAG, "");
+            return val != null ? val.trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static void setPushTimingDiagnostics(Context ctx, String diagLine) {
+        if (ctx == null || diagLine == null) return;
+        String clean = diagLine.trim();
+        if (clean.isEmpty()) return;
+        if (clean.length() > 360) clean = clean.substring(0, 360);
+        try {
+            prefs(ctx).edit()
+                .putString(KEY_PUSH_TIMING_DIAG, clean)
+                .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static String readPushTimingDiagnostics(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            String val = prefs(ctx).getString(KEY_PUSH_TIMING_DIAG, "");
+            return val != null ? val.trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static void setCameraDiagnostics(Context ctx, String diagLine) {
+        if (ctx == null || diagLine == null) return;
+        String clean = diagLine.trim();
+        if (clean.isEmpty()) return;
+        if (clean.length() > 360) clean = clean.substring(0, 360);
+        try {
+            prefs(ctx).edit()
+                .putString(KEY_CAMERA_DIAG, clean)
+                .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static String readCameraDiagnostics(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            String val = prefs(ctx).getString(KEY_CAMERA_DIAG, "");
             return val != null ? val.trim() : "";
         } catch (Throwable ignored) {
             return "";

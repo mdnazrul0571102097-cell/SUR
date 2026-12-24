@@ -602,7 +602,10 @@ export default async function handler(
     }
   }
 
-  const pushType = body.type === "call" || body.type === "message" ? body.type : null;
+  const pushType =
+    body.type === "call" || body.type === "message" || body.type === "call_cancel"
+      ? body.type
+      : null;
   if (!pushType) {
     sendJson(res, 400, { error: "Invalid push payload." });
     return;
@@ -627,20 +630,36 @@ export default async function handler(
     }
   }
 
+  const isCallSignal = pushType === "call" || pushType === "call_cancel";
+
   try {
     const accessToken = await getGoogleAccessToken(sa);
-    if (await isBlockedByTarget(sa, accessToken, targetUserId, callerUid)) {
+    const [blocked, tokenResult] = await Promise.all([
+      isBlockedByTarget(sa, accessToken, targetUserId, callerUid),
+      fetchTargetFcmToken(sa, accessToken, targetUserId),
+    ]);
+    if (blocked) {
       console.log(`[SUR Push] blocked type=${pushType}`);
       sendJson(res, 200, { ok: false, reason: "blocked" });
       return;
     }
-    const tokenResult = await fetchTargetFcmToken(sa, accessToken, targetUserId);
     if (!tokenResult.token) {
       console.warn(`[SUR Push] no_token type=${pushType} detail=${tokenResult.detail}`);
       sendJson(res, 200, { ok: false, reason: "no_token", detail: tokenResult.detail });
       return;
     }
     const fcmToken = tokenResult.token;
+    const serverPushAt = String(Date.now());
+    safeData.serverPushAt = serverPushAt;
+
+    const androidPayload: Record<string, unknown> = {
+      priority: "HIGH",
+      ttl: isCallSignal ? "30s" : "86400s",
+      direct_boot_ok: true,
+    };
+    if (isCallSignal) {
+      androidPayload.collapse_key = `sur_call_${callerUid}`;
+    }
 
     const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(sa.project_id)}/messages:send`;
     const fcmResp = await fetch(endpoint, {
@@ -653,11 +672,7 @@ export default async function handler(
         message: {
           token: fcmToken,
           data: safeData,
-          android: {
-            priority: "HIGH",
-            ttl: pushType === "call" ? "30s" : "86400s",
-            direct_boot_ok: true,
-          },
+          android: androidPayload,
         },
       }),
       signal: AbortSignal.timeout(8_000),
@@ -688,7 +703,7 @@ export default async function handler(
       return;
     }
     console.log(`[SUR Push] sent_ok type=${pushType}`);
-    sendJson(res, 200, { ok: true });
+    sendJson(res, 200, { ok: true, serverPushAt });
   } catch (err) {
     console.error(
       `[SUR Push] delivery_exception type=${pushType}: ${err instanceof Error ? err.message : "unknown"}`

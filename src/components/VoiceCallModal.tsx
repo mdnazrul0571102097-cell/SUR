@@ -194,21 +194,30 @@ export function VoiceCallModal({
   const callSoundEnabledRef = useRef(callSoundEnabled);
   callSoundEnabledRef.current = callSoundEnabled;
 
+  const isCallConnected = engineSnap.state === "connected";
+  const isConnecting =
+    engineSnap.state === "connecting" ||
+    (direction === "incoming" &&
+      engineSnap.state !== "ended" &&
+      autoAccept &&
+      !isCallConnected);
+
   // Derive stable CallPhase from single CallEngine state machine
   const phase: CallPhase = useMemo(() => {
     if (
       engineSnap.state === "connected" ||
+      engineSnap.state === "connecting" ||
       engineSnap.remoteAccepted ||
-      (engineSnap.direction === "incoming" && engineSnap.state === "connecting")
+      (direction === "incoming" && engineSnap.state !== "ended" && autoAccept)
     ) {
       return "active";
     }
     if (engineSnap.state === "incoming") return "incoming";
-    if (engineSnap.state === "outgoing" || engineSnap.state === "connecting") {
+    if (engineSnap.state === "outgoing") {
       return "outgoing";
     }
     return direction === "incoming" ? "incoming" : "outgoing";
-  }, [direction, engineSnap.direction, engineSnap.remoteAccepted, engineSnap.state]);
+  }, [autoAccept, direction, engineSnap.remoteAccepted, engineSnap.state]);
 
   const phaseRef = useRef<CallPhase>(phase);
   phaseRef.current = phase;
@@ -584,7 +593,10 @@ export function VoiceCallModal({
 
   // Sync native Android behind-WebView video SurfaceViewRenderers
   const showSelfFullScreen =
-    phase === "incoming" || phase === "outgoing" || swappedVideo;
+    phase === "incoming" ||
+    phase === "outgoing" ||
+    (isConnecting && !hasRemoteVideo) ||
+    swappedVideo;
 
   const nativeMainVideoVisible = Boolean(
     engineSnap.isNative &&
@@ -595,7 +607,7 @@ export function VoiceCallModal({
       rtcState !== "failed" &&
       (showSelfFullScreen
         ? hasLiveVideo && !cameraOff
-        : phase === "active" && hasRemoteVideo)
+        : isCallConnected && hasRemoteVideo)
   );
 
   const nativeCornerVideoVisible = Boolean(
@@ -605,7 +617,7 @@ export function VoiceCallModal({
       engineSnap.state !== "idle" &&
       engineSnap.state !== "ended" &&
       rtcState !== "failed" &&
-      phase === "active" &&
+      (isCallConnected || hasRemoteVideo) &&
       nativeMainVideoVisible &&
       (swappedVideo ? hasRemoteVideo : hasLiveVideo && !cameraOff)
   );
@@ -678,14 +690,14 @@ export function VoiceCallModal({
     return () => window.clearInterval(timer);
   }, [peer, phase]);
 
-  // Active call duration timer (MM:SS)
+  // Active call duration timer (MM:SS) — starts only once truly connected
   useEffect(() => {
-    if (!peer || phase !== "active") return;
+    if (!peer || !isCallConnected) return;
     const timer = window.setInterval(() => {
       setCallSeconds((prev) => prev + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [peer, phase]);
+  }, [peer, isCallConnected]);
 
   // Single safe ringback/dialtone player synced to CallEngine state (never native ToneGenerator)
   const hasPeer = Boolean(peer);
@@ -774,7 +786,7 @@ export function VoiceCallModal({
   // On web browsers only, auto-minimize into floating PiP when switching tabs while connected.
   // Never minimize during native Android lock-screen unlock or incoming/connecting transitions.
   useEffect(() => {
-    if (!peer || phase !== "active" || appLocked || engineSnap.isNative) return;
+    if (!peer || !isCallConnected || appLocked || engineSnap.isNative) return;
     const handleVisibility = () => {
       if (document.hidden) {
         setMinimized(true);
@@ -782,7 +794,7 @@ export function VoiceCallModal({
     };
     document.addEventListener("visibilitychange", handleVisibility);
     return () => document.removeEventListener("visibilitychange", handleVisibility);
-  }, [peer, phase, appLocked, engineSnap.isNative]);
+  }, [peer, isCallConnected, appLocked, engineSnap.isNative]);
 
   const handleAcceptCall = useCallback(async () => {
     setQuickReplyOpen(false);
@@ -803,22 +815,28 @@ export function VoiceCallModal({
       if (mountedRef.current) {
         void handleAcceptCall();
       }
-    }, engineSnap.isNative ? 120 : 0);
+    }, 0);
     return () => window.clearTimeout(timer);
-  }, [autoAccept, effectiveCallId, engineSnap.isNative, engineSnap.state, handleAcceptCall, peer]);
+  }, [autoAccept, effectiveCallId, engineSnap.state, handleAcceptCall, peer]);
 
   const handleEndCall = useCallback(() => {
-    const wasMissed = phase === "outgoing";
-    const wasDeclined = phase === "incoming";
-    const terminalStatus =
-      phase === "incoming"
-        ? "rejected"
-        : phase === "outgoing"
-          ? "missed"
-          : "ended";
+    const wasDeclined = engineSnap.state === "incoming";
+    const wasMissed =
+      direction === "outgoing" && !isCallConnected && !engineSnap.remoteAccepted;
+    const terminalStatus = wasDeclined
+      ? "rejected"
+      : wasMissed
+        ? "missed"
+        : "ended";
     void surCallEngine.endCall(terminalStatus, "user_hangup");
     emitCloseOnce(wasMissed, wasDeclined);
-  }, [emitCloseOnce, phase]);
+  }, [
+    direction,
+    emitCloseOnce,
+    engineSnap.remoteAccepted,
+    engineSnap.state,
+    isCallConnected,
+  ]);
 
   const handleToggleMute = useCallback(() => {
     surCallEngine.setMuted(!muted);
@@ -1062,7 +1080,11 @@ export function VoiceCallModal({
               {/* Top gradient bar with timer & Expand button */}
               <div className="relative z-10 flex items-center justify-between px-2 py-1.5 bg-gradient-to-b from-black/75 via-black/40 to-transparent">
                 <span className="text-[11px] font-semibold truncate max-w-[92px] tabular-nums">
-                  {phase === "active" ? formattedTimer : peer.name}
+                  {isConnecting
+                    ? t.callModal.connecting
+                    : isCallConnected
+                      ? formattedTimer
+                      : peer.name}
                 </span>
                 <button
                   type="button"
@@ -1121,11 +1143,13 @@ export function VoiceCallModal({
                     {peer.name}
                   </p>
                   <p className="text-[11px] text-blue-100 tabular-nums leading-tight mt-0.5">
-                    {phase === "active"
-                      ? formattedTimer
-                      : phase === "incoming"
-                        ? t.callModal.incomingCall
-                        : t.callModal.ringing}
+                    {isConnecting
+                      ? t.callModal.connecting
+                      : isCallConnected
+                        ? formattedTimer
+                        : phase === "incoming"
+                          ? t.callModal.incomingCall
+                          : t.callModal.ringing}
                   </p>
                 </div>
                 <button
@@ -1225,11 +1249,13 @@ export function VoiceCallModal({
             <span className="tabular-nums">
               {remoteEndNotice
                 ? remoteEndNotice
-                : phase === "incoming"
-                  ? t.callModal.incomingCall
-                  : phase === "active"
-                    ? formattedTimer
-                    : t.callModal.calling}
+                : isConnecting
+                  ? t.callModal.connecting
+                  : phase === "incoming"
+                    ? t.callModal.incomingCall
+                    : isCallConnected
+                      ? formattedTimer
+                      : t.callModal.calling}
             </span>
           </div>
 
@@ -1291,7 +1317,7 @@ export function VoiceCallModal({
               {peer.phone}
             </p>
           )}
-          {lowDataMode && phase === "active" && (
+          {lowDataMode && isCallConnected && (
             <p className="mt-2 text-xs text-blue-100/80">
               {t.callModal.lowBandwidthAudio}
             </p>
@@ -1699,7 +1725,9 @@ export function VoiceCallModal({
                     {peer.name}
                   </p>
                   <p className="mt-1 text-sm text-sky-200 tabular-nums">
-                    {t.callModal.connected} · {formattedTimer}
+                    {isConnecting
+                      ? t.callModal.connecting
+                      : `${t.callModal.connected} · ${formattedTimer}`}
                   </p>
                 </div>
               </>
@@ -1712,7 +1740,9 @@ export function VoiceCallModal({
                   {peer.name}
                 </p>
                 <p className="mt-1 text-sm text-sky-200 tabular-nums">
-                  {t.callModal.connected} · {formattedTimer}
+                  {isConnecting
+                    ? t.callModal.connecting
+                    : `${t.callModal.connected} · ${formattedTimer}`}
                 </p>
               </div>
             )}
@@ -1797,7 +1827,9 @@ export function VoiceCallModal({
                   {peer.name}
                 </h2>
                 <p className="text-xs text-white/85 tabular-nums flex items-center gap-1.5 mt-0.5">
-                  {phase === "active" ? (
+                  {isConnecting ? (
+                    <span>{t.callModal.connecting}</span>
+                  ) : isCallConnected ? (
                     <span>{formattedTimer}</span>
                   ) : (
                     <>
@@ -1875,7 +1907,7 @@ export function VoiceCallModal({
       </div>
 
       {/* ACTIVE VIDEO CALL CORNER SELF-VIEW (PiP Box) */}
-      {phase === "active" && (
+      {(isCallConnected || hasRemoteVideo) && (
         <div
           ref={cornerBoxRef}
           data-keep-controls="true"

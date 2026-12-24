@@ -25,6 +25,7 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
 
     @Override
     public void onMessageReceived(@NonNull RemoteMessage remoteMessage) {
+        final long pushReceivedAt = System.currentTimeMillis();
         super.onMessageReceived(remoteMessage);
         try {
             SurFirebaseBootstrap.ensureInitialized(this);
@@ -57,7 +58,9 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
 
         try {
             if ("call".equals(type)) {
-                handleIncomingCallPush(data);
+                handleIncomingCallPush(data, pushReceivedAt);
+            } else if ("call_cancel".equals(type)) {
+                handleCallCancelPush(data);
             } else if ("message".equals(type)) {
                 handleIncomingMessagePush(data);
             }
@@ -72,9 +75,21 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
         }
     }
 
-    private void handleIncomingCallPush(Map<String, String> data) {
+    private void handleCallCancelPush(Map<String, String> data) {
         String callId = safe(data.get("callId"));
         if (callId.isEmpty()) return;
+        String reason = safe(data.get("reason"));
+        if (reason.isEmpty()) reason = "caller_cancelled";
+        SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
+        SurCallEngine.endCall(callId, reason);
+        SurBackPlugin.dispatchRemoteCallEndToWebView(callId, reason);
+    }
+
+    private void handleIncomingCallPush(Map<String, String> data, long pushReceivedAt) {
+        String callId = safe(data.get("callId"));
+        if (callId.isEmpty()) return;
+        long callSentAt = parseLongOrZero(data.get("callSentAt"));
+        long serverPushAt = parseLongOrZero(data.get("serverPushAt"));
 
         String callerId = safe(data.get("callerId"));
         String callerName = safe(data.get("callerName"));
@@ -142,7 +157,10 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
             callType,
             callerAvatar,
             sound,
-            vibrate
+            vibrate,
+            callSentAt,
+            serverPushAt,
+            pushReceivedAt
         );
 
         // Watch incoming call status briefly without starting an idle foreground service
@@ -218,5 +236,17 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
 
     private static String safe(String value) {
         return value != null ? value.trim() : "";
+    }
+
+    private static long parseLongOrZero(String value) {
+        if (value == null) return 0L;
+        String clean = value.trim();
+        if (clean.isEmpty()) return 0L;
+        try {
+            long parsed = Long.parseLong(clean);
+            return parsed > 0L ? parsed : 0L;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
     }
 }

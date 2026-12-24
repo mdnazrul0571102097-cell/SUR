@@ -49,6 +49,7 @@ final class SurCallNotificationHelper {
     static final String ACTION_DECLINE_CALL = "com.sur.messaging.ACTION_DECLINE_CALL";
     static final String ACTION_DISMISS_INCOMING_UI = "com.sur.messaging.ACTION_DISMISS_INCOMING_UI";
     static final String ACTION_AVATAR_LOADED = "com.sur.messaging.ACTION_AVATAR_LOADED";
+    static final String ACTION_MAIN_CALL_HANDOFF_READY = "com.sur.messaging.ACTION_MAIN_CALL_HANDOFF_READY";
 
     static final String EXTRA_CALL_ID = "surCallId";
     static final String EXTRA_CALL_ACTION = "surCallAction";
@@ -674,6 +675,36 @@ final class SurCallNotificationHelper {
         boolean playSound,
         boolean vibrate
     ) {
+        showIncomingCallNotification(
+            ctx,
+            callId,
+            callerId,
+            callerName,
+            callerPhone,
+            callType,
+            callerAvatarHint,
+            playSound,
+            vibrate,
+            0L,
+            0L,
+            0L
+        );
+    }
+
+    static void showIncomingCallNotification(
+        Context ctx,
+        String callId,
+        String callerId,
+        String callerName,
+        String callerPhone,
+        String callType,
+        String callerAvatarHint,
+        boolean playSound,
+        boolean vibrate,
+        long callSentAt,
+        long serverPushAt,
+        long pushReceivedAt
+    ) {
         if (ctx == null || callId == null || callId.trim().isEmpty()) return;
         Context appCtx = ctx.getApplicationContext();
         if (callerId != null && !callerId.trim().isEmpty()
@@ -692,6 +723,33 @@ final class SurCallNotificationHelper {
         SurCallPrefs.setActiveIncomingCallId(appCtx, callId);
         wakeScreenBrieflyForCall(appCtx);
         startNativeRingtoneAndVibration(appCtx, playSound, vibrate, callId);
+        long ringStartedAt = System.currentTimeMillis();
+        if (pushReceivedAt > 0L || callSentAt > 0L || serverPushAt > 0L) {
+            String shortId = callId.length() > 8 ? callId.substring(callId.length() - 8) : callId;
+            StringBuilder diag = new StringBuilder();
+            diag.append("id=").append(shortId);
+            if (callSentAt > 0L) diag.append(" | callSentAt=").append(callSentAt);
+            if (serverPushAt > 0L) {
+                diag.append(" | serverPushAt=").append(serverPushAt);
+                if (callSentAt > 0L) {
+                    diag.append("(+").append(Math.max(0L, serverPushAt - callSentAt)).append("ms)");
+                }
+            }
+            if (pushReceivedAt > 0L) {
+                diag.append(" | pushReceivedAt=").append(pushReceivedAt);
+                if (serverPushAt > 0L) {
+                    diag.append("(+").append(Math.max(0L, pushReceivedAt - serverPushAt)).append("ms)");
+                }
+            }
+            diag.append(" | ringStartedAt=").append(ringStartedAt);
+            if (pushReceivedAt > 0L) {
+                diag.append("(+").append(Math.max(0L, ringStartedAt - pushReceivedAt)).append("ms)");
+            }
+            if (callSentAt > 0L) {
+                diag.append(" | total=").append(Math.max(0L, ringStartedAt - callSentAt)).append("ms");
+            }
+            SurCrashStore.setPushTimingDiagnostics(appCtx, diag.toString());
+        }
 
         Bitmap existingAvatar = getCachedCallerAvatar(callId, callerId);
 
@@ -955,12 +1013,14 @@ final class SurCallNotificationHelper {
             String projectId = SurCallPrefs.getProjectId(appCtx);
             if (projectId.isEmpty()) return;
             long deadline = System.currentTimeMillis() + 36_000L;
+            boolean firstCheck = true;
             while (System.currentTimeMillis() < deadline) {
                 try {
-                    Thread.sleep(2_200L);
+                    Thread.sleep(firstCheck ? 500L : 1_100L);
                 } catch (InterruptedException ignored) {
                     return;
                 }
+                firstCheck = false;
                 if (SurBackPlugin.isCallActive()) return;
                 if (SurCallPrefs.isCallHandled(appCtx, cleanCallId)) return;
                 String activeId = SurCallPrefs.getActiveIncomingCallId(appCtx);
@@ -980,15 +1040,17 @@ final class SurCallNotificationHelper {
                     conn = (HttpURLConnection) url.openConnection();
                     conn.setRequestMethod("GET");
                     conn.setRequestProperty("Authorization", "Bearer " + idToken);
-                    conn.setConnectTimeout(5_000);
-                    conn.setReadTimeout(5_000);
+                    conn.setConnectTimeout(4_000);
+                    conn.setReadTimeout(4_000);
                     int code = conn.getResponseCode();
                     if (code == 401) {
                         idToken = ensureValidFirebaseIdToken(appCtx, true);
                         continue;
                     }
                     if (code == 404) {
-                        dismissIncomingCall(appCtx, cleanCallId, false);
+                        dismissIncomingCall(appCtx, cleanCallId, true);
+                        SurCallEngine.endCall(cleanCallId, "remote_missing");
+                        SurBackPlugin.dispatchRemoteCallEndToWebView(cleanCallId, "missed");
                         return;
                     }
                     if (code == 200) {
@@ -999,6 +1061,8 @@ final class SurCallNotificationHelper {
                             String status = fields != null ? readJsonStr(fields, "status") : "";
                             if (!status.isEmpty() && !"ringing".equals(status)) {
                                 dismissIncomingCall(appCtx, cleanCallId, true);
+                                SurCallEngine.endCall(cleanCallId, "remote_" + status);
+                                SurBackPlugin.dispatchRemoteCallEndToWebView(cleanCallId, status);
                                 return;
                             }
                         }

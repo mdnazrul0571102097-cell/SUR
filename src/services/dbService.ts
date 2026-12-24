@@ -2863,13 +2863,10 @@ class SurDatabaseService {
       throw new Error("Network connection failed. Please check your internet and try again.");
     }
 
-    if (!isGroup && receiverId !== uid && !getDemoUserById(receiverId)) {
+    const shouldCheckRecipientGate = !isGroup && receiverId !== uid && !getDemoUserById(receiverId);
+    if (shouldCheckRecipientGate) {
       const localBlocked = readLocalBlockedMap(uid);
       if (localBlocked[receiverId]) {
-        throw createRecipientBlockedError();
-      }
-      const deliveryGate = await checkRecipientAllowsDelivery(receiverId);
-      if (!deliveryGate.allowed) {
         throw createRecipientBlockedError();
       }
     }
@@ -2888,30 +2885,50 @@ class SurDatabaseService {
     }
 
     let myName = firebaseAuth.currentUser?.displayName || "SUR User";
-    try {
-      const mySnap = await withNetworkTimeout(
-        getDoc(doc(firebaseDb, "users", uid)),
-        5_000,
-        "Sender lookup"
-      );
-      if (mySnap.exists()) {
-        myName = (mySnap.data() as User).name || myName;
-      }
-    } catch {
-      // Offline/cache fallback
+    const deliveryGatePromise = shouldCheckRecipientGate
+      ? checkRecipientAllowsDelivery(receiverId)
+      : Promise.resolve({ allowed: true });
+    const senderLookupPromise = withNetworkTimeout(
+      getDoc(doc(firebaseDb, "users", uid)),
+      1_200,
+      "Sender lookup"
+    )
+      .then((mySnap) => {
+        if (mySnap.exists()) {
+          return (mySnap.data() as User).name || myName;
+        }
+        return myName;
+      })
+      .catch(() => myName);
+    const ensureConvPromise = withNetworkTimeout(
+      ensureConversationDoc(convId, uid, receiverId),
+      12_000,
+      "Conversation sync"
+    );
+
+    const [deliveryGate, resolvedName] = await Promise.all([
+      deliveryGatePromise,
+      senderLookupPromise,
+    ]);
+    myName = resolvedName || myName;
+    if (!deliveryGate.allowed) {
+      throw createRecipientBlockedError();
     }
 
     let firestoreFields: Record<string, unknown>;
     let returnExtras: Partial<Message> | undefined;
     try {
-      const built = await builder({
-        uid,
-        myName,
-        convId,
-        msgId,
-        createdAt,
-        isGroup,
-      });
+      const [built] = await Promise.all([
+        builder({
+          uid,
+          myName,
+          convId,
+          msgId,
+          createdAt,
+          isGroup,
+        }),
+        ensureConvPromise,
+      ]);
       firestoreFields = built.firestoreFields;
       returnExtras = built.returnExtras;
     } catch (uploadErr) {
@@ -2921,12 +2938,6 @@ class SurDatabaseService {
     }
 
     try {
-      await withNetworkTimeout(
-        ensureConversationDoc(convId, uid, receiverId),
-        12_000,
-        "Conversation sync"
-      );
-
       const docData: Record<string, unknown> = stripUndefinedDeep({
         id: msgId,
         conversationId: convId,
@@ -2979,15 +2990,8 @@ class SurDatabaseService {
         ...(returnExtras || {}),
       };
 
-      await withNetworkTimeout(
-        updateDoc(doc(firebaseDb, "conversations", convId), {
-          lastMessage: toLastMessageSummary(messageObj),
-          updatedAt: createdAt,
-        }),
-        12_000,
-        "Conversation update"
-      );
-
+      // Dispatch high-priority push immediately as soon as the message exists in Firestore,
+      // running in parallel with lastMessage summary & contacts update.
       if (!isGroup && receiverId !== uid) {
         setDoc(
           doc(firebaseDb, "users", uid, "contacts", receiverId),
@@ -3023,6 +3027,15 @@ class SurDatabaseService {
           });
         }
       }
+
+      await withNetworkTimeout(
+        updateDoc(doc(firebaseDb, "conversations", convId), {
+          lastMessage: toLastMessageSummary(messageObj),
+          updatedAt: createdAt,
+        }),
+        12_000,
+        "Conversation update"
+      );
 
       return messageObj;
     } catch (err) {

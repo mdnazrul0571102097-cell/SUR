@@ -132,6 +132,7 @@ final class SurCallEngine {
     private static volatile boolean hasRemoteVideoFrame = false;
     private static volatile boolean hasLocalVideoFrame = false;
     private static boolean camera1FallbackAttempted = false;
+    private static int cameraRetryAttempt = 0;
     private static volatile boolean remoteDescriptionSet = false;
     private static final List<IceCandidate> queuedRemoteCandidates = new ArrayList<>();
     private static boolean localMediaPausedForRingback = false;
@@ -164,6 +165,9 @@ final class SurCallEngine {
     private static VideoTrack boundPipTrack = null;
     private static VideoTrack boundProbeTrack = null;
     private static VideoTrack boundLocalProbeTrack = null;
+    private static WeakReference<SurfaceViewRenderer> incomingPreviewRendererRef = null;
+    private static SurfaceViewRenderer boundIncomingPreviewRenderer = null;
+    private static VideoTrack boundIncomingPreviewTrack = null;
 
     private static final VideoSink localFrameProbeSink = new VideoSink() {
         @Override
@@ -173,6 +177,7 @@ final class SurCallEngine {
                 hasLocalVideoFrame = true;
                 emitSimple("localVideoState", "hasLocalVideo", true);
                 mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
+                mainHandler.post(SurCallEngine::syncIncomingActivityPreviewOnUiThread);
             }
         }
     };
@@ -314,6 +319,21 @@ final class SurCallEngine {
         obj.put("type", type);
         obj.put("callId", activeCallId);
         obj.put(key, val);
+        emitEvent(obj);
+    }
+
+    private static void emitCameraError(String code, String message) {
+        String safeCode = (code != null && !code.isEmpty()) ? code : "camera_error";
+        String safeMsg = (message != null && !message.isEmpty()) ? message : "Camera unavailable";
+        Context ctx = appContext;
+        if (ctx != null) {
+            SurCrashStore.setCameraDiagnostics(ctx, safeCode + ": " + safeMsg);
+        }
+        JSObject obj = new JSObject();
+        obj.put("type", "cameraError");
+        obj.put("callId", activeCallId);
+        obj.put("code", safeCode);
+        obj.put("message", safeMsg);
         emitEvent(obj);
     }
 
@@ -555,6 +575,111 @@ final class SurCallEngine {
         mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
     }
 
+    static void attachIncomingActivityPreview(Context ctx, String callId, SurfaceViewRenderer renderer) {
+        if (ctx == null || callId == null || callId.trim().isEmpty() || renderer == null) return;
+        final String cleanCallId = callId.trim();
+        final Context safeCtx = ctx.getApplicationContext();
+        final WeakReference<SurfaceViewRenderer> ref = new WeakReference<>(renderer);
+        getEngineHandler().post(() -> {
+            synchronized (ENGINE_LOCK) {
+                if (!activeIsVideo || currentState != State.INCOMING || !cleanCallId.equals(activeCallId)) {
+                    return;
+                }
+                if (!ensureFactoryInitializedLocked(safeCtx) || rootEglBase == null) {
+                    return;
+                }
+                incomingPreviewRendererRef = ref;
+                if (localVideoTrack == null) {
+                    startLocalCameraPreviewOnlyLocked();
+                }
+            }
+            mainHandler.post(SurCallEngine::syncIncomingActivityPreviewOnUiThread);
+        });
+    }
+
+    static void detachIncomingActivityPreview(SurfaceViewRenderer renderer) {
+        Runnable task = () -> {
+            SurfaceViewRenderer target = renderer != null
+                ? renderer
+                : (incomingPreviewRendererRef != null ? incomingPreviewRendererRef.get() : null);
+            if (boundIncomingPreviewTrack != null && target != null) {
+                try {
+                    boundIncomingPreviewTrack.removeSink(target);
+                } catch (Throwable ignored) {
+                }
+            }
+            if (boundIncomingPreviewTrack != null
+                && boundIncomingPreviewRenderer != null
+                && boundIncomingPreviewRenderer != target) {
+                try {
+                    boundIncomingPreviewTrack.removeSink(boundIncomingPreviewRenderer);
+                } catch (Throwable ignored) {
+                }
+            }
+            boundIncomingPreviewTrack = null;
+            boundIncomingPreviewRenderer = null;
+            if (renderer == null
+                || (incomingPreviewRendererRef != null && incomingPreviewRendererRef.get() == renderer)) {
+                incomingPreviewRendererRef = null;
+            }
+            if (target != null) {
+                try {
+                    target.clearImage();
+                } catch (Throwable ignored) {
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            mainHandler.post(task);
+        }
+    }
+
+    private static void syncIncomingActivityPreviewOnUiThread() {
+        try {
+            if (boundIncomingPreviewTrack != null && boundIncomingPreviewRenderer != null) {
+                try {
+                    boundIncomingPreviewTrack.removeSink(boundIncomingPreviewRenderer);
+                } catch (Throwable ignored) {
+                }
+                boundIncomingPreviewTrack = null;
+            }
+            SurfaceViewRenderer target =
+                incomingPreviewRendererRef != null ? incomingPreviewRendererRef.get() : null;
+            if (target == null
+                || !activeIsVideo
+                || currentState != State.INCOMING
+                || localVideoTrack == null
+                || !activeCameraEnabled
+                || rootEglBase == null) {
+                if (boundIncomingPreviewRenderer != null) {
+                    try {
+                        boundIncomingPreviewRenderer.clearImage();
+                        boundIncomingPreviewRenderer.setVisibility(View.GONE);
+                    } catch (Throwable ignored) {
+                    }
+                    boundIncomingPreviewRenderer = null;
+                }
+                return;
+            }
+            if (!Boolean.TRUE.equals(target.getTag())) {
+                target.init(rootEglBase.getEglBaseContext(), null);
+                target.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL);
+                target.setEnableHardwareScaler(true);
+                target.setTag(Boolean.TRUE);
+            }
+            target.setMirror(activeFrontCamera);
+            target.setVisibility(View.VISIBLE);
+            target.requestLayout();
+            localVideoTrack.addSink(target);
+            boundIncomingPreviewRenderer = target;
+            boundIncomingPreviewTrack = localVideoTrack;
+        } catch (Throwable t) {
+            Log.w(TAG, "syncIncomingActivityPreviewOnUiThread error", t);
+        }
+    }
+
     private static void syncRenderersOnUiThread() {
         if (videoOverlayContainer == null || mainRenderer == null || pipRenderer == null) {
             return;
@@ -622,6 +747,7 @@ final class SurCallEngine {
                 boolean selfInMain =
                     currentState == State.INCOMING
                         || currentState == State.OUTGOING
+                        || (currentState == State.CONNECTING && !canShowRemote)
                         || overlaySwapped;
                 if (selfInMain) {
                     if (canShowLocal) {
@@ -695,7 +821,23 @@ final class SurCallEngine {
             }
             if (currentState != State.IDLE) {
                 if (cleanCallId.equals(activeCallId)) {
-                    // Idempotent guard: already preparing/active for the exact same callId
+                    boolean upgradedToVideo = false;
+                    if (isVideo && !activeIsVideo) {
+                        activeIsVideo = true;
+                        desiredAudioRoute = "speaker";
+                        upgradedToVideo = true;
+                    }
+                    if ((upgradedToVideo || isVideo) && currentState == State.INCOMING && localVideoTrack == null) {
+                        getEngineHandler().post(() -> {
+                            synchronized (ENGINE_LOCK) {
+                                if (currentState != State.INCOMING || !cleanCallId.equals(activeCallId) || !activeIsVideo) {
+                                    return;
+                                }
+                                if (!ensureFactoryInitializedLocked(appContext)) return;
+                                startLocalCameraPreviewOnlyLocked();
+                            }
+                        });
+                    }
                     return true;
                 }
                 Log.w(TAG, "Rejected double-start prepareIncomingCall(" + cleanCallId + ") while state=" + currentState);
@@ -712,6 +854,7 @@ final class SurCallEngine {
             hasLocalVideoFrame = false;
             hasRemoteVideoFrame = false;
             camera1FallbackAttempted = false;
+            cameraRetryAttempt = 0;
             remoteDescriptionSet = false;
             queuedRemoteCandidates.clear();
             desiredAudioRoute = isVideo ? "speaker" : "earpiece";
@@ -730,7 +873,7 @@ final class SurCallEngine {
         if (isVideo) {
             getEngineHandler().post(() -> {
                 synchronized (ENGINE_LOCK) {
-                    if (currentState != State.INCOMING || !cleanCallId.equals(activeCallId)) return;
+                    if (currentState != State.INCOMING || !cleanCallId.equals(activeCallId) || !activeIsVideo) return;
                     if (!ensureFactoryInitializedLocked(appContext)) return;
                     startLocalCameraPreviewOnlyLocked();
                 }
@@ -895,6 +1038,7 @@ final class SurCallEngine {
             hasLocalVideoFrame = false;
             hasRemoteVideoFrame = false;
             camera1FallbackAttempted = false;
+            cameraRetryAttempt = 0;
             remoteDescriptionSet = false;
             queuedRemoteCandidates.clear();
             localMediaPausedForRingback = true;
@@ -1508,6 +1652,7 @@ final class SurCallEngine {
                                 activeFrontCamera = isFrontCamera;
                                 emitSimple("cameraSwitched", "isFront", isFrontCamera);
                                 mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
+                                mainHandler.post(SurCallEngine::syncIncomingActivityPreviewOnUiThread);
                             }
 
                             @Override
@@ -1737,13 +1882,21 @@ final class SurCallEngine {
         if (wantVideo) {
             boolean hasCamPerm = ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA)
                 == PackageManager.PERMISSION_GRANTED;
-            if (hasCamPerm) {
+            if (!hasCamPerm) {
+                emitCameraError("camera_permission_denied", "Camera permission denied");
+            } else {
                 if (localVideoTrack == null) {
                     startLocalCameraPreviewOnlyLocked();
                 }
                 if (localVideoTrack != null) {
                     localVideoTrack.setEnabled(activeCameraEnabled);
                     peerConnection.addTrack(localVideoTrack, streamIds);
+                } else {
+                    // Preserve m=video negotiation in SDP while camera retry brings up video frames
+                    try {
+                        peerConnection.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         }
@@ -1752,15 +1905,81 @@ final class SurCallEngine {
     }
 
     private static void startLocalCameraPreviewOnlyLocked() {
+        if (!activeIsVideo) return;
         startLocalCameraPreviewInternalLocked(false);
     }
 
+    private static void bindRetriedVideoTrackToPeerConnectionLocked() {
+        if (localVideoTrack == null || peerConnection == null) return;
+        boolean boundExistingSender = false;
+        try {
+            for (RtpSender sender : peerConnection.getSenders()) {
+                MediaStreamTrack tr = sender.track();
+                if (tr != null && "video".equals(tr.kind())) {
+                    sender.setTrack(localVideoTrack, false);
+                    boundExistingSender = true;
+                    break;
+                }
+            }
+            if (!boundExistingSender) {
+                for (RtpTransceiver tr : peerConnection.getTransceivers()) {
+                    if (tr.getMediaType() == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
+                        RtpSender sender = tr.getSender();
+                        if (sender != null) {
+                            sender.setTrack(localVideoTrack, false);
+                            boundExistingSender = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!boundExistingSender) {
+                peerConnection.addTrack(localVideoTrack, Collections.singletonList("ARDAMS"));
+            }
+            applyAdaptiveBitrateLimitsLocked();
+        } catch (Throwable t) {
+            Log.w(TAG, "bindRetriedVideoTrackToPeerConnectionLocked failed", t);
+        }
+    }
+
+    private static void scheduleCameraRetryLocked(String expectedCallId, String reason) {
+        if (!isCallActive() || !activeIsVideo || !activeCameraEnabled || hasLocalVideoFrame) return;
+        if (expectedCallId == null || !expectedCallId.equals(activeCallId)) return;
+        if (cameraRetryAttempt >= 3) {
+            emitCameraError("camera_retry_exhausted", reason);
+            return;
+        }
+        cameraRetryAttempt += 1;
+        final int attemptNum = cameraRetryAttempt;
+        long delayMs = attemptNum == 1 ? 350L : (attemptNum == 2 ? 700L : 1100L);
+        if (appContext != null) {
+            SurCrashStore.setCameraDiagnostics(appContext, "retry_" + attemptNum + ": " + reason);
+        }
+        getEngineHandler().postDelayed(() -> {
+            synchronized (ENGINE_LOCK) {
+                if (!isCallActive() || !activeIsVideo || !activeCameraEnabled || hasLocalVideoFrame) {
+                    return;
+                }
+                if (!expectedCallId.equals(activeCallId)) return;
+                stopLocalCaptureOnlyLocked();
+                startLocalCameraPreviewInternalLocked(true);
+                if (localVideoTrack != null) {
+                    bindRetriedVideoTrackToPeerConnectionLocked();
+                }
+            }
+        }, delayMs);
+    }
+
     private static void startLocalCameraPreviewInternalLocked(boolean forceCamera1) {
+        if (!activeIsVideo) return;
         if (peerConnectionFactory == null || rootEglBase == null || appContext == null) return;
         if (localVideoTrack != null) return;
         boolean hasCamPerm = ContextCompat.checkSelfPermission(appContext, Manifest.permission.CAMERA)
             == PackageManager.PERMISSION_GRANTED;
-        if (!hasCamPerm) return;
+        if (!hasCamPerm) {
+            emitCameraError("camera_permission_denied", "Camera permission denied");
+            return;
+        }
 
         final boolean tryingCamera2 = !forceCamera1 && Camera2Enumerator.isSupported(appContext);
         final String captureCallId = activeCallId;
@@ -1768,35 +1987,40 @@ final class SurCallEngine {
             new CameraVideoCapturer.CameraEventsHandler() {
                 @Override
                 public void onCameraError(String errorDescription) {
-                    Log.w(TAG, "Camera error (" + (tryingCamera2 ? "Camera2" : "Camera1") + "): " + errorDescription);
-                    if (tryingCamera2 && !camera1FallbackAttempted) {
-                        camera1FallbackAttempted = true;
-                        getEngineHandler().post(() -> {
-                            synchronized (ENGINE_LOCK) {
-                                if (!isCallActive() || !activeIsVideo) return;
-                                if (!captureCallId.equals(activeCallId)) return;
-                                if (hasLocalVideoFrame) return;
+                    String msg = (errorDescription != null && !errorDescription.isEmpty())
+                        ? errorDescription
+                        : "camera_device_error";
+                    Log.w(TAG, "Camera error (" + (tryingCamera2 ? "Camera2" : "Camera1") + "): " + msg);
+                    emitCameraError(tryingCamera2 ? "camera2_error" : "camera1_error", msg);
+                    getEngineHandler().post(() -> {
+                        synchronized (ENGINE_LOCK) {
+                            if (!isCallActive() || !activeIsVideo || !captureCallId.equals(activeCallId)) {
+                                return;
+                            }
+                            if (hasLocalVideoFrame) return;
+                            if (tryingCamera2 && !camera1FallbackAttempted) {
+                                camera1FallbackAttempted = true;
                                 stopLocalCaptureOnlyLocked();
                                 startLocalCameraPreviewInternalLocked(true);
-                                if (localVideoTrack != null && peerConnection != null) {
-                                    for (RtpSender sender : peerConnection.getSenders()) {
-                                        MediaStreamTrack tr = sender.track();
-                                        if (tr != null && "video".equals(tr.kind())) {
-                                            sender.setTrack(localVideoTrack, false);
-                                        }
-                                    }
+                                if (localVideoTrack != null) {
+                                    bindRetriedVideoTrackToPeerConnectionLocked();
                                 }
+                            } else {
+                                scheduleCameraRetryLocked(captureCallId, msg);
                             }
-                        });
-                    }
+                        }
+                    });
                 }
 
                 @Override
-                public void onCameraDisconnected() {}
+                public void onCameraDisconnected() {
+                    emitCameraError("camera_disconnected", "Camera disconnected");
+                }
 
                 @Override
                 public void onCameraFreezed(String errorDescription) {
                     Log.w(TAG, "Camera freezed: " + errorDescription);
+                    emitCameraError("camera_freezed", errorDescription);
                 }
 
                 @Override
@@ -1804,10 +2028,18 @@ final class SurCallEngine {
 
                 @Override
                 public void onFirstFrameAvailable() {
+                    cameraRetryAttempt = 0;
+                    if (appContext != null) {
+                        SurCrashStore.setCameraDiagnostics(
+                            appContext,
+                            "ok_" + (tryingCamera2 ? "cam2" : "cam1") + "_" + (activeFrontCamera ? "front" : "back")
+                        );
+                    }
                     if (!hasLocalVideoFrame) {
                         hasLocalVideoFrame = true;
                         emitSimple("localVideoState", "hasLocalVideo", true);
                         mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
+                        mainHandler.post(SurCallEngine::syncIncomingActivityPreviewOnUiThread);
                     }
                 }
 
@@ -1817,7 +2049,11 @@ final class SurCallEngine {
 
         try {
             CameraCapturerResult cam = createBestCameraCapturer(appContext, activeFrontCamera, forceCamera1, eventsHandler);
-            if (cam == null || cam.capturer == null) return;
+            if (cam == null || cam.capturer == null) {
+                emitCameraError("no_camera_capturer", "No available camera device");
+                scheduleCameraRetryLocked(captureCallId, "no_camera_capturer");
+                return;
+            }
             videoCapturer = cam.capturer;
             activeFrontCamera = cam.isFront;
 
@@ -1839,12 +2075,17 @@ final class SurCallEngine {
             } catch (Throwable ignored) {
             }
             mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
+            mainHandler.post(SurCallEngine::syncIncomingActivityPreviewOnUiThread);
         } catch (Throwable t) {
+            String errMsg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
             Log.w(TAG, "startLocalCameraPreviewInternalLocked failed (forceCamera1=" + forceCamera1 + ")", t);
             stopLocalCaptureOnlyLocked();
             if (!forceCamera1 && !camera1FallbackAttempted) {
                 camera1FallbackAttempted = true;
                 startLocalCameraPreviewInternalLocked(true);
+            } else {
+                emitCameraError(forceCamera1 ? "camera1_start_failed" : "camera2_start_failed", errMsg);
+                scheduleCameraRetryLocked(captureCallId, errMsg);
             }
         }
     }
@@ -1933,6 +2174,8 @@ final class SurCallEngine {
         overlayVisible = false;
         overlayMinimized = false;
         overlaySwapped = false;
+        cameraRetryAttempt = 0;
+        detachIncomingActivityPreview(null);
         mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
 
         stopAndReleaseVideoCaptureLocked();

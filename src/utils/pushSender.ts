@@ -1,5 +1,6 @@
 import { firebaseAuth, isBrowserOffline } from "../services/firebaseClient";
 import { apiUrl, isStandaloneNative } from "./apiUrl";
+import { savePushTimingDiagnostic } from "./diagnostics";
 
 let warnedMissingPushServer = false;
 
@@ -9,6 +10,7 @@ interface PushSendResult {
   blocked?: boolean;
   reason?: string;
   fcmErrorCode?: string;
+  serverPushAt?: string;
   error?: string;
 }
 
@@ -130,7 +132,7 @@ export function reportClientTokenErrorBestEffort(errorCode: string): void {
 }
 
 export function sendHighPriorityPushBestEffort(payload: {
-  type: "message" | "call";
+  type: "message" | "call" | "call_cancel";
   targetUserId: string;
   data: Record<string, string>;
 }): void {
@@ -182,6 +184,17 @@ export function sendHighPriorityPushBestEffort(payload: {
         );
       }
       return { retryable: false };
+    }
+
+    if (payload.type === "call" && resData?.serverPushAt) {
+      const srvMs = Number(resData.serverPushAt);
+      const sentMs = Number(payload.data?.callSentAt || 0);
+      savePushTimingDiagnostic({
+        role: "caller",
+        callId: payload.data?.callId || "",
+        ...(Number.isFinite(sentMs) && sentMs > 0 ? { callSentAt: sentMs } : {}),
+        ...(Number.isFinite(srvMs) && srvMs > 0 ? { serverPushAt: srvMs } : {}),
+      });
     }
 
     return { retryable: false };

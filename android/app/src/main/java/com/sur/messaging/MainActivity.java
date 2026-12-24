@@ -156,13 +156,20 @@ public class MainActivity extends BridgeActivity {
                         + ",callerPhone:" + JSONObject.quote(callerPhone != null ? callerPhone : "")
                         + ",callType:" + JSONObject.quote(cleanCallType)
                         + "}";
-                getBridge().getWebView().post(() ->
+                getBridge().getWebView().post(() -> {
                     getBridge().getWebView().evaluateJavascript(
                         "window.__surPendingCallAction=" + detailJson + ";" +
                         "window.dispatchEvent(new CustomEvent('surIncomingCallAction',{detail:" + detailJson + "}));",
                         null
-                    )
-                );
+                    );
+                    try {
+                        Intent ready = new Intent(SurCallNotificationHelper.ACTION_MAIN_CALL_HANDOFF_READY);
+                        ready.setPackage(getPackageName());
+                        ready.putExtra(SurCallNotificationHelper.EXTRA_CALL_ID, cleanCallId);
+                        sendBroadcast(ready);
+                    } catch (Throwable ignored) {
+                    }
+                });
             }
         }
 

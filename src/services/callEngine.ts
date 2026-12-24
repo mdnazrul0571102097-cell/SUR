@@ -41,7 +41,11 @@ import {
   sendHighPriorityPushBestEffort,
 } from "../utils/pushSender";
 import { stopAllAppSounds } from "../utils/sound";
-import { saveAudioRouteDiagnostic } from "../utils/diagnostics";
+import {
+  saveAudioRouteDiagnostic,
+  saveCameraDiagnostic,
+  savePushTimingDiagnostic,
+} from "../utils/diagnostics";
 import type { User } from "../types/chat";
 
 export type CallEngineState =
@@ -158,6 +162,8 @@ interface NativeSurBackPlugin {
     requestedRoute?: AudioOutputMode;
     actualDevice?: string;
     routeDiag?: string;
+    pushTimingDiag?: string;
+    cameraDiag?: string;
   } | void>;
   requestCallPermissions?: (opts: { video: boolean }) => Promise<{
     granted?: boolean;
@@ -538,12 +544,25 @@ class SurCallEngineController {
       return;
     }
 
+    if (type === "cameraError") {
+      const camMsg = detail.message || detail.code || "Camera unavailable";
+      saveCameraDiagnostic(camMsg);
+      this.patchSnapshot({
+        hasLiveVideo: false,
+        errorNotice: camMsg,
+      });
+      return;
+    }
+
     if (type === "error") {
       const rawMsg = detail.message || detail.code || "Call error";
       const msg =
         detail.code && !rawMsg.includes(detail.code)
           ? `[${detail.code}] ${rawMsg}`
           : rawMsg;
+      if (detail.code && detail.code.includes("camera")) {
+        saveCameraDiagnostic(msg);
+      }
       stopAllAppSounds();
       setWebViewVideoTransparencyClass(false);
       if (
@@ -787,6 +806,12 @@ class SurCallEngineController {
       return null;
     }
 
+    const uid = activeUser.uid || params.caller.id;
+    const callSentAt = Date.now();
+    savePushTimingDiagnostic({ role: "caller", callId, callSentAt });
+    // Run block check in parallel with permissions & WebRTC offer creation (never sequentially after SDP)
+    const deliveryGatePromise = checkRecipientAllowsDelivery(params.callee.id);
+
     if (plugin?.requestCallPermissions) {
       try {
         const perm = await plugin.requestCallPermissions({ video: isVideo });
@@ -800,6 +825,7 @@ class SurCallEngineController {
           return null;
         }
         if (isVideo && perm?.cameraGranted === false) {
+          saveCameraDiagnostic("outgoing_camera_permission_denied");
           this.patchSnapshot({
             hasLiveVideo: false,
             errorNotice: params.cameraUnavailableText,
@@ -810,7 +836,6 @@ class SurCallEngineController {
       }
     }
 
-    const uid = activeUser.uid || params.caller.id;
     let offerSdp = "";
 
     try {
@@ -842,7 +867,18 @@ class SurCallEngineController {
           });
           return null;
         }
-        offerSdp = await sdpPromise;
+        const [resolvedSdp, gate] = await Promise.all([sdpPromise, deliveryGatePromise]);
+        offerSdp = resolvedSdp;
+        if (this.runToken !== token) return null;
+        if (!gate.allowed) {
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: "[recipient_check] Call could not be completed.",
+            endReason: "Call could not be completed",
+          });
+          await this.endCall("ended", "recipient_blocked");
+          return null;
+        }
       } else {
         const stream = await this.acquireWebMedia(
           { wantVideo: isVideo, wantAudio: true, facing: "user" },
@@ -857,22 +893,24 @@ class SurCallEngineController {
           });
           return null;
         }
-        offerSdp = await this.createWebOffer(callId, isVideo, stream);
+        const [createdOffer, gate] = await Promise.all([
+          this.createWebOffer(callId, isVideo, stream),
+          deliveryGatePromise,
+        ]);
+        offerSdp = createdOffer;
+        if (this.runToken !== token) return null;
+        if (!gate.allowed) {
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: "[recipient_check] Call could not be completed.",
+            endReason: "Call could not be completed",
+          });
+          await this.endCall("ended", "recipient_blocked");
+          return null;
+        }
       }
 
       if (this.runToken !== token) return null;
-
-      const gate = await checkRecipientAllowsDelivery(params.callee.id);
-      if (this.runToken !== token) return null;
-      if (!gate.allowed) {
-        this.patchSnapshot({
-          rtcState: "failed",
-          errorNotice: "[recipient_check] Call could not be completed.",
-          endReason: "Call could not be completed",
-        });
-        await this.endCall("ended", "recipient_blocked");
-        return null;
-      }
 
       const now = Date.now();
       const callDoc: CallSignalDoc = {
@@ -924,6 +962,7 @@ class SurCallEngineController {
           callerName: callDoc.callerName,
           callerPhone: callDoc.callerPhone || "",
           callType: params.callType,
+          callSentAt: String(callSentAt),
           callerAvatar:
             callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http")
               ? callDoc.callerAvatar.slice(0, 480)
@@ -1024,6 +1063,23 @@ class SurCallEngineController {
       this.snapshot.state !== "ended"
     ) {
       if (this.snapshot.callId === cleanCallId) {
+        if (isVideo && this.snapshot.callType !== "video") {
+          this.patchSnapshot({
+            callType: "video",
+            audioOutput: "speaker",
+            requestedRoute: "speaker",
+          });
+          const upgradePlugin = getNativePlugin();
+          if (this.snapshot.isNative && !isDemoOrGroup && upgradePlugin?.prepareIncomingCallEngine) {
+            await upgradePlugin
+              .prepareIncomingCallEngine({
+                callId: cleanCallId,
+                isVideo: true,
+                lowDataMode: params.lowDataMode,
+              })
+              .catch(() => {});
+          }
+        }
         return;
       }
       await this.endCall("ended", "replaced_by_new_incoming");
@@ -1154,7 +1210,7 @@ class SurCallEngineController {
       this.patchSnapshot({
         state: "connecting",
         rtcState: isDemoOrGroup ? "connected" : "connecting",
-        remoteAccepted: true,
+        remoteAccepted: isDemoOrGroup,
       });
 
       const plugin = getNativePlugin();
@@ -1171,7 +1227,7 @@ class SurCallEngineController {
           );
         }
         if (this.runToken === token) {
-          this.patchSnapshot({ state: "connected", rtcState: "connected" });
+          this.patchSnapshot({ state: "connected", rtcState: "connected", remoteAccepted: true });
         }
         return true;
       }
@@ -1188,6 +1244,7 @@ class SurCallEngineController {
           return false;
         }
         if (isVideo && perms?.cameraGranted === false) {
+          saveCameraDiagnostic("incoming_camera_permission_denied");
           this.patchSnapshot({
             hasLiveVideo: false,
             errorNotice: camUnavailMsg,
@@ -1548,7 +1605,9 @@ class SurCallEngineController {
     reason = "ended"
   ): Promise<void> {
     const activeCallId = this.snapshot.callId;
+    const activePeerId = this.snapshot.peerId;
     const isCaller = this.snapshot.direction === "outgoing";
+    const wasRemoteAccepted = this.snapshot.remoteAccepted;
     const isDemoOrGroup = this.snapshot.isDemoOrGroup;
     const wasIdle = this.snapshot.state === "idle";
 
@@ -1603,6 +1662,17 @@ class SurCallEngineController {
     }
 
     if (signalTerminalStatus && activeCallId && !isDemoOrGroup) {
+      if (isCaller && !wasRemoteAccepted && activePeerId && activePeerId !== firebaseAuth.currentUser?.uid) {
+        sendHighPriorityPushBestEffort({
+          type: "call_cancel",
+          targetUserId: activePeerId,
+          data: {
+            callId: activeCallId,
+            callerId: firebaseAuth.currentUser?.uid || "",
+            reason,
+          },
+        });
+      }
       await endCallSignal(activeCallId, signalTerminalStatus, isCaller);
     }
   }

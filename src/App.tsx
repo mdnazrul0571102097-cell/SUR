@@ -410,7 +410,7 @@ export default function App() {
         try {
           fresh = await Promise.race<User | null>([
             dbService.getFreshUserProfile(currentSession.token, peer.id),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
+            new Promise<null>((resolve) => setTimeout(() => resolve(null), 450)),
           ]);
         } catch {
           fresh = null;
@@ -1976,9 +1976,26 @@ export default function App() {
       }
       applyNativeCallAction(detail);
     };
+    const handleRemoteCallEnd = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ callId?: string; reason?: string }>).detail;
+      const endedCallId = (detail?.callId || "").trim();
+      if (!endedCallId) return;
+      if (
+        callStateRef.current?.callId === endedCallId ||
+        activeCallIdRef.current === endedCallId
+      ) {
+        void surCallEngine.endCall(undefined, detail?.reason || "remote_cancelled");
+        dismissIncomingCallOverlayNotification(endedCallId);
+        activeCallIdRef.current = null;
+        callStateRef.current = null;
+        setCallState(null);
+      }
+    };
     window.addEventListener("surIncomingCallAction", handleCallActionEvent);
+    window.addEventListener("surRemoteCallEnd", handleRemoteCallEnd);
     return () => {
       window.removeEventListener("surIncomingCallAction", handleCallActionEvent);
+      window.removeEventListener("surRemoteCallEnd", handleRemoteCallEnd);
     };
   }, [sessionUserId, firebaseReady]);
 

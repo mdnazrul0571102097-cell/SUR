@@ -269,6 +269,7 @@ export interface TranslationStrings {
     minimize: string;
     expand: string;
     ringing: string;
+    connecting: string;
     connected: string;
     permissionDenied: string;
     cameraUnavailable: string;
@@ -1054,6 +1055,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       minimize: "Minimize",
       expand: "Full Screen",
       ringing: "Ringing...",
+      connecting: "Connecting...",
       connected: "Connected",
       permissionDenied: "Please allow camera & microphone access",
       cameraUnavailable: "Camera unavailable — audio active",
@@ -1804,6 +1806,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       minimize: "ছোট করুন",
       expand: "বড় করুন",
       ringing: "রিং হচ্ছে...",
+      connecting: "সংযুক্ত হচ্ছে...",
       connected: "সংযুক্ত",
       permissionDenied: "ক্যামেরা ও মাইক্রোফোন পারমিশন দিন",
       cameraUnavailable: "ক্যামেরা পাওয়া যায়নি — অডিও চালু",
@@ -2553,6 +2556,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       minimize: "تصغير",
       expand: "ملء الشاشة",
       ringing: "يرن...",
+      connecting: "جارٍ الاتصال...",
       connected: "متصل",
       permissionDenied: "يرجى السماح بصلاحية الكاميرا والميكروفون",
       cameraUnavailable: "الكاميرا غير متاحة — الصوت يعمل",
@@ -3302,6 +3306,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       minimize: "چھوٹا کریں",
       expand: "بڑا کریں",
       ringing: "گھنٹی بج رہی ہے...",
+      connecting: "کنیکٹ ہو رہا ہے...",
       connected: "منسلک",
       permissionDenied: "کیمرہ اور مائیکروفون کی اجازت دیں",
       cameraUnavailable: "کیمرہ دستیاب نہیں — آڈیو فعال ہے",
@@ -4051,6 +4056,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       minimize: "छोटा करें",
       expand: "फुल स्क्रीन",
       ringing: "रिंग हो रही है...",
+      connecting: "कनेक्ट हो रहा है...",
       connected: "जुड़ा हुआ",
       permissionDenied: "कैमरा और माइक्रोफ़ोन की अनुमति दें",
       cameraUnavailable: "कैमरा उपलब्ध नहीं — ऑडियो चालू है",
@@ -4803,6 +4809,7 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       minimize: "Minimizar",
       expand: "Pantalla completa",
       ringing: "Sonando...",
+      connecting: "Conectando...",
       connected: "Conectado",
       permissionDenied: "Permite acceso a cámara y micrófono",
       cameraUnavailable: "Cámara no disponible — solo audio",

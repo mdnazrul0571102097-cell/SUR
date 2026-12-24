@@ -1,10 +1,11 @@
 package com.sur.messaging;
 
-import android.app.KeyguardManager;
+import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Outline;
@@ -12,6 +13,8 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -24,6 +27,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
+import org.webrtc.SurfaceViewRenderer;
 
 public class IncomingCallActivity extends AppCompatActivity {
     private String callId = "";
@@ -32,11 +36,16 @@ public class IncomingCallActivity extends AppCompatActivity {
     private String callerPhone = "";
     private String callType = "audio";
 
+    private SurfaceViewRenderer videoPreviewRenderer;
     private ImageView avatarImageView;
     private TextView initialTextView;
     private BroadcastReceiver dismissReceiver;
     private BroadcastReceiver avatarReceiver;
+    private BroadcastReceiver handoffReadyReceiver;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable answerFinishFallbackRunnable = null;
     private boolean answerLaunched = false;
+    private boolean declinedByUser = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,24 +138,86 @@ public class IncomingCallActivity extends AppCompatActivity {
     }
 
     private void buildUi() {
-        GradientDrawable bg = new GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            new int[] {
-                Color.parseColor("#1580EA"),
-                Color.parseColor("#167BE0"),
-                Color.parseColor("#1166C2"),
+        releasePreviewRendererIfAny();
+
+        final boolean isVideo = "video".equals(callType);
+        if (isVideo) {
+            getWindow().setStatusBarColor(Color.parseColor("#0F172A"));
+            getWindow().setNavigationBarColor(Color.parseColor("#0F172A"));
+        } else {
+            getWindow().setStatusBarColor(Color.parseColor("#1580EA"));
+            getWindow().setNavigationBarColor(Color.parseColor("#1166C2"));
+        }
+
+        FrameLayout outerHost = new FrameLayout(this);
+
+        if (isVideo) {
+            outerHost.setBackgroundColor(Color.parseColor("#0F172A"));
+
+            SurfaceViewRenderer previewView = new SurfaceViewRenderer(this);
+            previewView.setVisibility(View.GONE);
+            outerHost.addView(
+                previewView,
+                new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            );
+            videoPreviewRenderer = previewView;
+
+            View scrim = new View(this);
+            GradientDrawable scrimBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {
+                    Color.argb(185, 15, 23, 42),
+                    Color.argb(72, 15, 23, 42),
+                    Color.argb(210, 15, 23, 42),
+                }
+            );
+            scrim.setBackground(scrimBg);
+            outerHost.addView(
+                scrim,
+                new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            );
+
+            // Start local camera self-preview ONLY if Camera permission is already granted
+            boolean hasCamPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                == PackageManager.PERMISSION_GRANTED;
+            if (hasCamPerm && !callId.isEmpty()) {
+                SurCallEngine.initContext(this, SurBackPlugin::dispatchCallEngineEventToWebView);
+                SurCallEngine.prepareIncomingCall(this, callId, true, false);
+                SurCallEngine.attachIncomingActivityPreview(this, callId, previewView);
             }
-        );
+        } else {
+            GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {
+                    Color.parseColor("#1580EA"),
+                    Color.parseColor("#167BE0"),
+                    Color.parseColor("#1166C2"),
+                }
+            );
+            outerHost.setBackground(bg);
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackground(bg);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(dp(24), dp(52), dp(24), dp(44));
+        outerHost.addView(
+            root,
+            new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        );
 
         // Top call type label
         TextView typeBadge = new TextView(this);
-        typeBadge.setText("video".equals(callType) ? "SUR VIDEO CALL" : "SUR AUDIO CALL");
+        typeBadge.setText(isVideo ? "SUR VIDEO CALL" : "SUR AUDIO CALL");
         typeBadge.setTextColor(Color.parseColor("#E0F2FE"));
         typeBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         typeBadge.setTypeface(Typeface.DEFAULT_BOLD);
@@ -290,7 +361,7 @@ public class IncomingCallActivity extends AppCompatActivity {
             this::onAnswerTapped
         ));
 
-        setContentView(root);
+        setContentView(outerHost);
         applyCachedAvatarIfAvailable();
     }
 
@@ -362,11 +433,29 @@ public class IncomingCallActivity extends AppCompatActivity {
         return col;
     }
 
+    private void releasePreviewRendererIfAny() {
+        SurfaceViewRenderer renderer = videoPreviewRenderer;
+        videoPreviewRenderer = null;
+        if (renderer != null) {
+            SurCallEngine.detachIncomingActivityPreview(renderer);
+            if (Boolean.TRUE.equals(renderer.getTag())) {
+                try {
+                    renderer.release();
+                } catch (Throwable ignored) {
+                }
+                renderer.setTag(Boolean.FALSE);
+            }
+        }
+    }
+
     private void onAnswerTapped() {
         answerLaunched = true;
         SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
         SurCrashStore.setBreadcrumb(this, "incoming_answer_tap");
+
+        // Detach ONLY the incoming preview VideoSink while keeping camera/localVideoTrack alive for instant Answer
+        releasePreviewRendererIfAny();
 
         Intent launch = new Intent(this, MainActivity.class);
         launch.addFlags(
@@ -387,11 +476,15 @@ public class IncomingCallActivity extends AppCompatActivity {
         try {
             startActivity(launch);
             SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            if (answerFinishFallbackRunnable != null) {
+                mainHandler.removeCallbacks(answerFinishFallbackRunnable);
+            }
+            answerFinishFallbackRunnable = () -> {
                 if (!isFinishing() && !isDestroyed()) {
                     finish();
                 }
-            }, 240L);
+            };
+            mainHandler.postDelayed(answerFinishFallbackRunnable, 850L);
         } catch (Throwable t) {
             answerLaunched = false;
             SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
@@ -400,8 +493,11 @@ public class IncomingCallActivity extends AppCompatActivity {
     }
 
     private void onDeclineTapped() {
+        declinedByUser = true;
+        releasePreviewRendererIfAny();
         SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         SurCallNotificationHelper.declineCallEverywhere(this, callId);
+        SurCallEngine.endCall(callId, "declined");
         finish();
     }
 
@@ -413,12 +509,32 @@ public class IncomingCallActivity extends AppCompatActivity {
                 if (intent == null || answerLaunched) return;
                 String targetCallId = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_ID);
                 if (targetCallId == null || targetCallId.isEmpty() || targetCallId.equals(callId)) {
+                    releasePreviewRendererIfAny();
                     finish();
                 }
             }
         };
         IntentFilter dismissFilter = new IntentFilter(SurCallNotificationHelper.ACTION_DISMISS_INCOMING_UI);
         ContextCompat.registerReceiver(this, dismissReceiver, dismissFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
+
+        handoffReadyReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                if (intent == null || !answerLaunched) return;
+                String targetCallId = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_ID);
+                if (targetCallId == null || targetCallId.isEmpty() || targetCallId.equals(callId)) {
+                    if (answerFinishFallbackRunnable != null) {
+                        mainHandler.removeCallbacks(answerFinishFallbackRunnable);
+                        answerFinishFallbackRunnable = null;
+                    }
+                    if (!isFinishing() && !isDestroyed()) {
+                        finish();
+                    }
+                }
+            }
+        };
+        IntentFilter handoffFilter = new IntentFilter(SurCallNotificationHelper.ACTION_MAIN_CALL_HANDOFF_READY);
+        ContextCompat.registerReceiver(this, handoffReadyReceiver, handoffFilter, ContextCompat.RECEIVER_NOT_EXPORTED);
 
         avatarReceiver = new BroadcastReceiver() {
             @Override
@@ -442,6 +558,13 @@ public class IncomingCallActivity extends AppCompatActivity {
             }
             dismissReceiver = null;
         }
+        if (handoffReadyReceiver != null) {
+            try {
+                unregisterReceiver(handoffReadyReceiver);
+            } catch (Throwable ignored) {
+            }
+            handoffReadyReceiver = null;
+        }
         if (avatarReceiver != null) {
             try {
                 unregisterReceiver(avatarReceiver);
@@ -453,6 +576,14 @@ public class IncomingCallActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (answerFinishFallbackRunnable != null) {
+            mainHandler.removeCallbacks(answerFinishFallbackRunnable);
+            answerFinishFallbackRunnable = null;
+        }
+        releasePreviewRendererIfAny();
+        if (declinedByUser && !answerLaunched && !callId.isEmpty()) {
+            SurCallEngine.endCall(callId, "incoming_destroyed");
+        }
         SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         unregisterReceivers();
         super.onDestroy();
