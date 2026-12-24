@@ -73,7 +73,7 @@ import org.webrtc.audio.JavaAudioDeviceModule;
 final class SurCallEngine {
     private static final String TAG = "SUR_CALL_ENGINE";
     private static final int SUR_BLUE = Color.parseColor("#167BE0");
-    private static final long ROUTE_DEBOUNCE_MS = 280L;
+    private static final long ROUTE_DEBOUNCE_MS = 180L;
 
     enum State {
         IDLE,
@@ -740,6 +740,125 @@ final class SurCallEngine {
     }
 
     /**
+     * Keeps SurCallEngine state machine & audio routing active for non-PeerConnection calls
+     * (e.g. demo or group calls) across outgoing, incoming, connecting, and connected states,
+     * so AudioManager routing and outgoing dialtone never fail with call_not_active.
+     */
+    static void syncExternalCallState(
+        Context ctx,
+        String callId,
+        boolean active,
+        boolean isVideo,
+        String rawPhase
+    ) {
+        final Context safeCtx = ctx != null ? ctx.getApplicationContext() : appContext;
+        final String cleanCallId = callId != null ? callId.trim() : "";
+        final String phase = rawPhase != null ? rawPhase.trim().toLowerCase(Locale.US) : "";
+
+        if (!active) {
+            getEngineHandler().post(() -> {
+                synchronized (ENGINE_LOCK) {
+                    if (peerConnection != null && isCallActive()) {
+                        return;
+                    }
+                    if (currentState != State.IDLE) {
+                        releaseActiveCallResourcesLocked("external_ended");
+                    } else if (audioMediaActive) {
+                        disengageAudioFocusAndModeSync(safeCtx);
+                    }
+                }
+            });
+            return;
+        }
+
+        final State targetState;
+        if ("incoming".equals(phase)) {
+            targetState = State.INCOMING;
+        } else if ("connected".equals(phase)) {
+            targetState = State.CONNECTED;
+        } else if ("connecting".equals(phase)) {
+            targetState = State.CONNECTING;
+        } else {
+            targetState = State.OUTGOING;
+        }
+
+        final boolean shouldPlayDialTone;
+        synchronized (ENGINE_LOCK) {
+            if (safeCtx != null) {
+                appContext = safeCtx;
+            }
+            // Never overwrite an active native PeerConnection call
+            if (peerConnection != null && isCallActive()) {
+                return;
+            }
+            if (currentState == State.ENDED) {
+                releaseActiveCallResourcesLocked("reset_before_external");
+            }
+            if (currentState == State.IDLE) {
+                activeCallId = !cleanCallId.isEmpty()
+                    ? cleanCallId
+                    : ("ext_" + SystemClock.elapsedRealtime());
+                activeRole = (targetState == State.INCOMING) ? "callee" : "caller";
+                activeIsVideo = isVideo;
+                activeMuted = false;
+                activeCameraEnabled = true;
+                activeFrontCamera = true;
+                localMediaPausedForRingback = (targetState == State.OUTGOING);
+                desiredAudioRoute = isVideo ? "speaker" : "earpiece";
+                if (!isVideo && safeCtx != null) {
+                    try {
+                        AudioManager amCheck = (AudioManager) safeCtx.getSystemService(Context.AUDIO_SERVICE);
+                        if (amCheck != null && isBluetoothAudioAvailableOrActive(safeCtx, amCheck)) {
+                            desiredAudioRoute = "bluetooth";
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                transitionStateLocked(targetState, "");
+            } else {
+                if (!cleanCallId.isEmpty() && activeCallId.isEmpty()) {
+                    activeCallId = cleanCallId;
+                }
+                activeIsVideo = isVideo;
+                if (targetState != State.OUTGOING) {
+                    dialToneRequested = false;
+                    localMediaPausedForRingback = false;
+                    SurCallNotificationHelper.stopNativeRingtoneAndVibration();
+                }
+                if (currentState != targetState) {
+                    transitionStateLocked(targetState, "");
+                }
+            }
+            shouldPlayDialTone =
+                dialToneRequested
+                    && currentState == State.OUTGOING
+                    && localMediaPausedForRingback;
+        }
+
+        if (safeCtx == null) return;
+        getAudioRouteHandler().postAtTime(
+            () -> {
+                if (!isCallActive()) return;
+                if (!audioMediaActive) {
+                    engageAudioFocusAndModeSync(safeCtx, activeIsVideo);
+                } else if (currentState == State.CONNECTED) {
+                    schedulePostConnectRouteAssertion();
+                }
+                if (shouldPlayDialTone
+                    && dialToneRequested
+                    && currentState == State.OUTGOING
+                    && localMediaPausedForRingback
+                    && !SurCallNotificationHelper.isDialTonePlaying()) {
+                    SurCallNotificationHelper.startNativeOutgoingDialTone(safeCtx);
+                    schedulePostConnectRouteAssertion();
+                }
+            },
+            AUDIO_ROUTE_TOKEN,
+            SystemClock.uptimeMillis()
+        );
+    }
+
+    /**
      * Starts an outgoing call cleanly:
      *  - Refuses double-start of the same call or overlapping calls
      *  - Attaches audio track (+ camera track BEFORE offer for video calls)
@@ -799,8 +918,12 @@ final class SurCallEngine {
             // Engage AudioFocus + MODE_IN_COMMUNICATION + initial route IMMEDIATELY before camera/PC setup
             // so outgoing dial tone starts on earpiece (audio) or speaker (video) with zero loudspeaker burst.
             engageAudioFocusAndModeSync(appContext, isVideo);
-            if (dialToneRequested && currentState == State.OUTGOING && cleanCallId.equals(activeCallId)) {
+            if (dialToneRequested
+                && currentState == State.OUTGOING
+                && cleanCallId.equals(activeCallId)
+                && !SurCallNotificationHelper.isDialTonePlaying()) {
                 SurCallNotificationHelper.startNativeOutgoingDialTone(appContext);
+                schedulePostConnectRouteAssertion();
             }
 
             final PeerConnection pcForOffer;
@@ -2328,14 +2451,24 @@ final class SurCallEngine {
         dialToneRequested = true;
         getAudioRouteHandler().postAtTime(
             () -> {
-                if (!dialToneRequested || currentState != State.OUTGOING || !localMediaPausedForRingback) {
+                boolean validRingState =
+                    isCallActive()
+                        && (currentState == State.OUTGOING
+                            || (currentState == State.CONNECTING
+                                && "caller".equals(activeRole)
+                                && localMediaPausedForRingback));
+                if (!dialToneRequested || !validRingState) {
                     return;
                 }
                 if (!audioMediaActive) {
                     engageAudioFocusAndModeSync(safeCtx, activeIsVideo);
                 }
-                if (dialToneRequested && currentState == State.OUTGOING && localMediaPausedForRingback) {
+                if (dialToneRequested
+                    && isCallActive()
+                    && (currentState == State.OUTGOING || localMediaPausedForRingback)
+                    && !SurCallNotificationHelper.isDialTonePlaying()) {
                     SurCallNotificationHelper.startNativeOutgoingDialTone(safeCtx);
+                    schedulePostConnectRouteAssertion();
                 }
             },
             AUDIO_ROUTE_TOKEN,
@@ -2688,34 +2821,34 @@ final class SurCallEngine {
                         }
                         settleSleep(55L);
                         actualDev = am.getCommunicationDevice();
-                        if (actualDev == null && speakerDev != null) {
+                        if ((actualDev == null || actualDev.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) && speakerDev != null) {
+                            try {
+                                am.clearCommunicationDevice();
+                            } catch (Throwable ignored) {
+                            }
+                            ensureInCommunicationModeSync(am);
+                            try {
+                                am.setSpeakerphoneOn(true);
+                            } catch (Throwable ignored) {
+                            }
                             try {
                                 boolean retryComm = am.setCommunicationDevice(speakerDev);
                                 if (retryComm) setCommOk = true;
                             } catch (Throwable ignored) {
                             }
-                            settleSleep(50L);
+                            settleSleep(60L);
                             actualDev = am.getCommunicationDevice();
                         }
                         spkOn = am.isSpeakerphoneOn();
                         if (!spkOn) {
                             try {
                                 am.setSpeakerphoneOn(true);
-                                settleSleep(40L);
+                                settleSleep(45L);
                             } catch (Throwable ignored) {
                             }
                             spkOn = am.isSpeakerphoneOn();
                         }
                         actualDev = am.getCommunicationDevice();
-                        if ((actualDev == null || actualDev.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) && speakerDev != null) {
-                            try {
-                                boolean retryComm = am.setCommunicationDevice(speakerDev);
-                                if (retryComm) setCommOk = true;
-                            } catch (Throwable ignored) {
-                            }
-                            settleSleep(45L);
-                            actualDev = am.getCommunicationDevice();
-                        }
                         verifiedRoute = detectActualRoute(am);
                     }
 
@@ -2841,6 +2974,13 @@ final class SurCallEngine {
                     }
                 } catch (Throwable ignored) {
                 }
+                // Clear legacy FORCE_SPEAKER pin proactively before binding earpiece on Android 12/13
+                try {
+                    if (am.isSpeakerphoneOn()) {
+                        am.setSpeakerphoneOn(false);
+                    }
+                } catch (Throwable ignored) {
+                }
 
                 if (earpieceDev != null) {
                     try {
@@ -2865,18 +3005,26 @@ final class SurCallEngine {
                 if (needsFallback) {
                     usedFallback = true;
                     try {
+                        am.clearCommunicationDevice();
+                    } catch (Throwable ignored) {
+                    }
+                    ensureInCommunicationModeSync(am);
+                    try {
                         am.setSpeakerphoneOn(false);
                     } catch (Throwable ignored) {
                     }
                     settleSleep(55L);
                     actualDev = am.getCommunicationDevice();
-                    if ((actualDev == null || actualDev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) && earpieceDev != null) {
+                    if ((actualDev == null
+                            || actualDev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                            || isBluetoothDeviceType(actualDev.getType()))
+                        && earpieceDev != null) {
                         try {
                             boolean retryComm = am.setCommunicationDevice(earpieceDev);
                             if (retryComm) setCommOk = true;
                         } catch (Throwable ignored) {
                         }
-                        settleSleep(55L);
+                        settleSleep(60L);
                         actualDev = am.getCommunicationDevice();
                     }
                     spkOn = am.isSpeakerphoneOn();
@@ -2888,6 +3036,7 @@ final class SurCallEngine {
                         }
                         spkOn = am.isSpeakerphoneOn();
                     }
+                    actualDev = am.getCommunicationDevice();
                     verifiedRoute = detectActualRoute(am);
                 }
 

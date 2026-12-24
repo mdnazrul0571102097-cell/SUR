@@ -688,9 +688,11 @@ export function VoiceCallModal({
   }, [peer, phase]);
 
   // Single safe ringback/dialtone player synced to CallEngine state (never native ToneGenerator)
+  const hasPeer = Boolean(peer);
+  const peerIdKey = peer?.id || "";
   useEffect(() => {
     if (
-      !peer ||
+      !hasPeer ||
       phase === "active" ||
       engineSnap.state === "ended" ||
       engineSnap.state === "idle" ||
@@ -715,7 +717,8 @@ export function VoiceCallModal({
       effectiveCallId
     );
   }, [
-    peer,
+    hasPeer,
+    peerIdKey,
     effectiveCallId,
     phase,
     engineSnap.remoteAccepted,
@@ -857,16 +860,18 @@ export function VoiceCallModal({
       if (!mountedRef.current) return;
 
       if (!res.ok) {
-        const routeInfo = res.actualDevice
-          ? ` (req=${res.requestedRoute || mode}, actual=${res.actualDevice})`
-          : "";
-        setLocalErrorNotice(
-          res.error === "bluetooth_permission_missing"
-            ? "Bluetooth permission required — kept previous audio output"
-            : res.error === "bluetooth_device_unavailable"
-              ? "No Bluetooth audio device connected — kept previous audio output"
-              : `Audio route mismatch (${res.error || "rollback"})${routeInfo}`
-        );
+        if (res.error === "bluetooth_permission_missing") {
+          setLocalErrorNotice(
+            "Bluetooth permission required — kept previous audio output"
+          );
+        } else if (res.error === "bluetooth_device_unavailable") {
+          setLocalErrorNotice(
+            "No Bluetooth audio device connected — kept previous audio output"
+          );
+        } else {
+          // Route mismatch details remain recorded in Diagnostics only, never shown to regular callers
+          setLocalErrorNotice("");
+        }
       } else {
         setLocalErrorNotice("");
       }

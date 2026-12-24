@@ -65,6 +65,8 @@ final class SurCallNotificationHelper {
     private static final Object AVATAR_LOCK = new Object();
     private static Ringtone activeRingtone = null;
     private static AudioTrack activeDialToneTrack = null;
+    private static Thread activeDialToneThread = null;
+    private static volatile boolean dialToneRunning = false;
     private static Vibrator activeVibrator = null;
     private static String activeRingingCallId = "";
     private static boolean activeRingingPlaySound = false;
@@ -286,16 +288,23 @@ final class SurCallNotificationHelper {
         }
     }
 
+    static boolean isDialTonePlaying() {
+        return dialToneRunning && activeDialToneThread != null && activeDialToneThread.isAlive();
+    }
+
     static void startNativeOutgoingDialTone(Context ctx) {
         if (ctx == null) return;
         synchronized (AUDIO_LOCK) {
+            if (dialToneRunning && activeDialToneThread != null && activeDialToneThread.isAlive()) {
+                return;
+            }
             stopNativeRingtoneAndVibrationInternal();
             try {
                 final int sampleRate = 16000;
                 final int toneSamples = (int) (sampleRate * 1.4);
                 final int totalSamples = (int) (sampleRate * 3.8);
                 final int fadeSamples = Math.max(1, (int) (sampleRate * 0.025));
-                short[] pcm = new short[totalSamples];
+                final short[] cyclePcm = new short[totalSamples];
                 double twoPiF1 = (2.0 * Math.PI * 440.0) / sampleRate;
                 double twoPiF2 = (2.0 * Math.PI * 480.0) / sampleRate;
                 for (int i = 0; i < toneSamples; i++) {
@@ -306,10 +315,18 @@ final class SurCallNotificationHelper {
                         int rem = toneSamples - 1 - i;
                         env = 0.5 * (1.0 - Math.cos((Math.PI * rem) / fadeSamples));
                     }
-                    double sample = (Math.sin(twoPiF1 * i) * 0.5 + Math.sin(twoPiF2 * i) * 0.5) * 0.30 * env;
-                    pcm[i] = (short) Math.max(-32767, Math.min(32767, Math.round(sample * 32767.0)));
+                    double sample = (Math.sin(twoPiF1 * i) * 0.5 + Math.sin(twoPiF2 * i) * 0.5) * 0.42 * env;
+                    cyclePcm[i] = (short) Math.max(-32767, Math.min(32767, Math.round(sample * 32767.0)));
                 }
-                int bufBytes = totalSamples * 2;
+
+                int minBufBytes = AudioTrack.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                );
+                int minValid = minBufBytes > 0 ? minBufBytes : (sampleRate / 10) * 2;
+                int bufBytes = Math.max(minValid * 2, (sampleRate / 5) * 2);
+
                 AudioAttributes attrs = new AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -319,22 +336,48 @@ final class SurCallNotificationHelper {
                     .setSampleRate(sampleRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build();
-                AudioTrack track = new AudioTrack(
+                final AudioTrack track = new AudioTrack(
                     attrs,
                     format,
                     bufBytes,
-                    AudioTrack.MODE_STATIC,
+                    AudioTrack.MODE_STREAM,
                     AudioManager.AUDIO_SESSION_ID_GENERATE
                 );
                 if (track.getState() != AudioTrack.STATE_INITIALIZED) {
                     track.release();
                     return;
                 }
-                track.write(pcm, 0, totalSamples);
-                track.setLoopPoints(0, totalSamples, -1);
                 track.play();
                 activeDialToneTrack = track;
+                dialToneRunning = true;
+
+                Thread t = new Thread(() -> {
+                    final int chunkSamples = 320; // 20ms @ 16kHz
+                    int offset = 0;
+                    try {
+                        while (dialToneRunning && !Thread.currentThread().isInterrupted()) {
+                            int count = Math.min(chunkSamples, totalSamples - offset);
+                            if (count <= 0) {
+                                offset = 0;
+                                continue;
+                            }
+                            int written = track.write(cyclePcm, offset, count);
+                            if (written < 0) {
+                                break;
+                            }
+                            offset += count;
+                            if (offset >= totalSamples) {
+                                offset = 0;
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }, "SurDialTone");
+                t.setDaemon(true);
+                activeDialToneThread = t;
+                t.start();
             } catch (Throwable ignored) {
+                dialToneRunning = false;
                 if (activeDialToneTrack != null) {
                     try {
                         activeDialToneTrack.release();
@@ -342,6 +385,7 @@ final class SurCallNotificationHelper {
                     }
                     activeDialToneTrack = null;
                 }
+                activeDialToneThread = null;
             }
         }
     }
@@ -356,6 +400,7 @@ final class SurCallNotificationHelper {
         activeRingingCallId = "";
         activeRingingPlaySound = false;
         activeRingingVibrate = false;
+        dialToneRunning = false;
         if (activeRingtone != null) {
             try {
                 if (activeRingtone.isPlaying()) {
@@ -364,6 +409,14 @@ final class SurCallNotificationHelper {
             } catch (Throwable ignored) {
             }
             activeRingtone = null;
+        }
+        Thread dialThread = activeDialToneThread;
+        activeDialToneThread = null;
+        if (dialThread != null) {
+            try {
+                dialThread.interrupt();
+            } catch (Throwable ignored) {
+            }
         }
         if (activeDialToneTrack != null) {
             try {
@@ -377,6 +430,12 @@ final class SurCallNotificationHelper {
             } catch (Throwable ignored) {
             }
             activeDialToneTrack = null;
+        }
+        if (dialThread != null && dialThread != Thread.currentThread()) {
+            try {
+                dialThread.join(120L);
+            } catch (Throwable ignored) {
+            }
         }
         if (activeVibrator != null) {
             try {

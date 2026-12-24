@@ -465,9 +465,16 @@ public class SurBackPlugin extends Plugin {
     public void setCallActive(PluginCall call) {
         final boolean active = Boolean.TRUE.equals(call.getBoolean("active", false));
         final boolean isVideo = Boolean.TRUE.equals(call.getBoolean("isVideo", false));
-        SurCallNotificationHelper.stopNativeRingtoneAndVibration();
+        final String callId = call.getString("callId", "");
+        final String phase = call.getString("phase", active ? "outgoing" : "ended");
+        if (!active || "connected".equalsIgnoreCase(phase) || "connecting".equalsIgnoreCase(phase)) {
+            SurCallNotificationHelper.stopNativeRingtoneAndVibration();
+        }
         legacyCallActive = active;
         legacyVideoCallActive = active && isVideo;
+
+        SurCallEngine.initContext(getContext(), SurBackPlugin::dispatchCallEngineEventToWebView);
+        SurCallEngine.syncExternalCallState(getContext(), callId, active, isVideo, phase);
 
         final boolean effectiveActive = active || SurCallEngine.isCallActive();
         final android.app.Activity activity = getActivity();
@@ -493,6 +500,7 @@ public class SurBackPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("ok", true);
         res.put("route", SurCallEngine.getCurrentRoute());
+        res.put("state", SurCallEngine.getStateString());
         call.resolve(res);
     }
 

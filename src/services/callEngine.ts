@@ -131,7 +131,9 @@ interface NativeSurBackPlugin {
   setCallActive?: (opts: {
     active: boolean;
     isVideo?: boolean;
-  }) => Promise<{ ok?: boolean; route?: AudioOutputMode } | void>;
+    callId?: string;
+    phase?: "outgoing" | "incoming" | "connecting" | "connected" | "ended";
+  }) => Promise<{ ok?: boolean; route?: AudioOutputMode; state?: string } | void>;
   setAudioOutputMode?: (opts: {
     mode: AudioOutputMode;
   }) => Promise<{
@@ -734,7 +736,9 @@ class SurCallEngineController {
     const plugin = getNativePlugin();
     if (isDemoOrGroup) {
       if (native) {
-        await plugin?.setCallActive?.({ active: true, isVideo }).catch(() => {});
+        await plugin?.setCallActive
+          ?.({ active: true, isVideo, callId, phase: "outgoing" })
+          .catch(() => {});
       } else {
         await this.acquireWebMedia(
           { wantVideo: isVideo, wantAudio: true, facing: "user" },
@@ -747,6 +751,11 @@ class SurCallEngineController {
         this.webDemoTimer = setTimeout(() => {
           if (this.runToken !== token || this.snapshot.state !== "outgoing") return;
           stopAllAppSounds();
+          if (native) {
+            void plugin?.setCallActive
+              ?.({ active: true, isVideo, callId, phase: "connected" })
+              .catch(() => {});
+          }
           this.patchSnapshot({
             state: "connected",
             rtcState: "connected",
@@ -1083,7 +1092,16 @@ class SurCallEngineController {
       );
     }
 
-    if (native && !isDemoOrGroup && plugin?.prepareIncomingCallEngine) {
+    if (native && isDemoOrGroup && plugin?.setCallActive) {
+      await plugin
+        .setCallActive({
+          active: true,
+          isVideo,
+          callId: cleanCallId,
+          phase: "incoming",
+        })
+        .catch(() => {});
+    } else if (native && !isDemoOrGroup && plugin?.prepareIncomingCallEngine) {
       await plugin
         .prepareIncomingCallEngine({
           callId: cleanCallId,
@@ -1142,7 +1160,9 @@ class SurCallEngineController {
       const plugin = getNativePlugin();
       if (isDemoOrGroup) {
         if (this.snapshot.isNative) {
-          await plugin?.setCallActive?.({ active: true, isVideo }).catch(() => {});
+          await plugin?.setCallActive
+            ?.({ active: true, isVideo, callId, phase: "connected" })
+            .catch(() => {});
         } else {
           await this.acquireWebMedia(
             { wantVideo: isVideo, wantAudio: true, facing: "user" },
@@ -1559,7 +1579,14 @@ class SurCallEngineController {
     if (plugin?.endCallEngine) {
       void plugin.endCallEngine({ callId: activeCallId, reason }).catch(() => {});
     } else if (plugin?.setCallActive) {
-      void plugin.setCallActive({ active: false, isVideo: false }).catch(() => {});
+      void plugin
+        .setCallActive({
+          active: false,
+          isVideo: false,
+          callId: activeCallId,
+          phase: "ended",
+        })
+        .catch(() => {});
     }
 
     if (!wasIdle) {
