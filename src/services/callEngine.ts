@@ -43,6 +43,7 @@ import {
 import { stopAllAppSounds } from "../utils/sound";
 import {
   saveAudioRouteDiagnostic,
+  saveCallTimingDiagnostic,
   saveCameraDiagnostic,
   savePushTimingDiagnostic,
 } from "../utils/diagnostics";
@@ -117,6 +118,20 @@ interface NativeSurBackPlugin {
     callId: string;
     sdp: string;
   }) => Promise<void>;
+  applyRemoteOfferEngine?: (opts: {
+    callId: string;
+    sdp: string;
+  }) => Promise<void>;
+  iceRestartEngine?: (opts: {
+    callId: string;
+  }) => Promise<void>;
+  notifyCallUiMounted?: (opts: {
+    callId: string;
+  }) => Promise<void>;
+  signalCallEndedEngine?: (opts: {
+    callId: string;
+    status: string;
+  }) => Promise<void>;
   addRemoteIceCandidateEngine?: (opts: {
     callId: string;
     candidate: string;
@@ -164,6 +179,7 @@ interface NativeSurBackPlugin {
     routeDiag?: string;
     pushTimingDiag?: string;
     cameraDiag?: string;
+    callTimingDiag?: string;
   } | void>;
   requestCallPermissions?: (opts: { video: boolean }) => Promise<{
     granted?: boolean;
@@ -182,6 +198,7 @@ interface NativeEngineEventDetail {
   message?: string;
   sdpType?: "offer" | "answer";
   sdp?: string;
+  isRestart?: boolean;
   candidate?: string;
   sdpMid?: string;
   sdpMLineIndex?: number;
@@ -202,6 +219,12 @@ interface NativeEngineEventDetail {
   routeDiag?: string;
   error?: string;
   isFront?: boolean;
+  role?: string;
+  answerTappedAt?: number;
+  engineStartedAt?: number;
+  remoteDescriptionAt?: number;
+  iceConnectedAt?: number;
+  endedReceivedAt?: number;
 }
 
 const DEMO_AUTO_ANSWER_IDS = new Set([
@@ -317,7 +340,15 @@ class SurCallEngineController {
   private unsubCallDoc: Unsubscribe | null = null;
   private unsubRemoteCandidates: Unsubscribe | null = null;
   private seenRemoteCandidateIds = new Set<string>();
-  private answerApplied = false;
+  private pendingLocalCandidates: IceCandidatePayload[] = [];
+  private callDocSignaled = false;
+  private acceptCommitted = false;
+  private lastAppliedRemoteAnswerSdp = "";
+  private lastAppliedRemoteOfferSdp = "";
+  private connectWatchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  private iceRestartSent = false;
+  private pendingEndedResetTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncCheckInFlight = false;
 
   // Pending SDP resolvers when waiting for SurCallEngine native thread
   private pendingSdpPromise: {
@@ -337,6 +368,7 @@ class SurCallEngineController {
   private webIceRestartAttempted = false;
   private webReconnectTimer: number | null = null;
   private webDemoTimer: ReturnType<typeof setTimeout> | null = null;
+  private recordedAnswerTapCallId = "";
 
   constructor() {
     if (typeof window !== "undefined") {
@@ -346,6 +378,12 @@ class SurCallEngineController {
           this.handleNativeEngineEvent(detail);
         }
       });
+      const resyncOnWake = () => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        void this.syncActiveCallStateFromServer();
+      };
+      window.addEventListener("focus", resyncOnWake);
+      document?.addEventListener?.("visibilitychange", resyncOnWake);
     }
   }
 
@@ -411,9 +449,207 @@ class SurCallEngineController {
     );
   }
 
+  recordAnswerTapped(callId: string, answerTappedAt?: number): void {
+    const cleanId = (callId || "").trim();
+    if (!cleanId) return;
+    const explicit = typeof answerTappedAt === "number" && answerTappedAt > 0;
+    if (!explicit && this.recordedAnswerTapCallId === cleanId) return;
+    this.recordedAnswerTapCallId = cleanId;
+    const ts = explicit ? answerTappedAt : Date.now();
+    saveCallTimingDiagnostic({
+      role: "callee",
+      callId: cleanId,
+      answerTappedAt: ts,
+    });
+  }
+
+  notifyUiMounted(callId?: string): void {
+    const targetId = (callId || this.snapshot.callId || "").trim();
+    void getNativePlugin()?.notifyCallUiMounted?.({ callId: targetId }).catch(() => {});
+  }
+
+  private clearConnectWatchdog(): void {
+    if (this.connectWatchdogTimer !== null) {
+      clearTimeout(this.connectWatchdogTimer);
+      this.connectWatchdogTimer = null;
+    }
+  }
+
+  private startConnectingWatchdog(callId: string, token: number): void {
+    if (this.snapshot.isDemoOrGroup || !callId) return;
+    this.clearConnectWatchdog();
+    const firstWindowMs = 10_000;
+    this.connectWatchdogTimer = setTimeout(() => {
+      this.connectWatchdogTimer = null;
+      if (this.runToken !== token || this.snapshot.callId !== callId) return;
+      if (this.snapshot.state !== "connecting") return;
+
+      if (!this.iceRestartSent) {
+        this.iceRestartSent = true;
+        console.info(`[SUR_CALL_TIMING] 10s connecting timeout -> single ICE restart (${callId})`);
+        void this.performSingleIceRestart(callId, token);
+        this.connectWatchdogTimer = setTimeout(() => {
+          this.connectWatchdogTimer = null;
+          if (this.runToken !== token || this.snapshot.callId !== callId) return;
+          if (this.snapshot.state === "connecting") {
+            console.warn(`[SUR_CALL_TIMING] Final connecting timeout after ICE restart (${callId})`);
+            this.patchSnapshot({
+              rtcState: "failed",
+              errorNotice: "Call connection failed",
+              endReason: "Call connection failed",
+            });
+            setTimeout(() => {
+              if (
+                this.runToken === token &&
+                this.snapshot.callId === callId &&
+                this.snapshot.state !== "ended" &&
+                this.snapshot.state !== "idle"
+              ) {
+                void this.endCall("ended", "Call connection failed");
+              }
+            }, 2200);
+          }
+        }, firstWindowMs);
+      } else {
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: "Call connection failed",
+          endReason: "Call connection failed",
+        });
+        setTimeout(() => {
+          if (
+            this.runToken === token &&
+            this.snapshot.callId === callId &&
+            this.snapshot.state !== "ended" &&
+            this.snapshot.state !== "idle"
+          ) {
+            void this.endCall("ended", "Call connection failed");
+          }
+        }, 2200);
+      }
+    }, firstWindowMs);
+  }
+
+  private async performSingleIceRestart(callId: string, token: number): Promise<void> {
+    if (this.runToken !== token || this.snapshot.callId !== callId) return;
+    const plugin = getNativePlugin();
+    if (this.snapshot.isNative && plugin?.iceRestartEngine) {
+      await plugin.iceRestartEngine({ callId }).catch(() => {});
+      return;
+    }
+    if (!this.webPc) return;
+    try {
+      this.webIceRestartAttempted = true;
+      this.webPc.restartIce?.();
+      if (this.snapshot.direction === "outgoing") {
+        const rawOffer = await this.webPc.createOffer({
+          offerToReceiveAudio: true,
+          offerToReceiveVideo: this.snapshot.callType === "video",
+          iceRestart: true,
+        });
+        if (this.runToken !== token || this.snapshot.callId !== callId || !this.webPc) return;
+        const sdp = optimizeWebSdpForSpeech(rawOffer.sdp || "") || rawOffer.sdp || "";
+        await this.webPc.setLocalDescription({ type: "offer", sdp });
+        if (sdp) {
+          await updateDoc(doc(firebaseDb, "calls", callId), {
+            offer: { type: "offer", sdp },
+            updatedAt: Date.now(),
+          }).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore transient ICE restart errors; watchdog final deadline handles unrecoverable failure
+    }
+  }
+
+  private enqueueOrSendLocalCandidate(
+    callId: string,
+    role: "caller" | "callee",
+    payload: IceCandidatePayload
+  ): void {
+    if (!callId || !payload.candidate) return;
+    if (!this.callDocSignaled) {
+      if (this.pendingLocalCandidates.length < 100) {
+        this.pendingLocalCandidates.push(payload);
+      }
+      return;
+    }
+    const sub = role === "caller" ? "callerCandidates" : "calleeCandidates";
+    void addDoc(collection(firebaseDb, "calls", callId, sub), payload).catch(() => {});
+  }
+
+  private flushPendingLocalCandidates(callId: string, role: "caller" | "callee"): void {
+    this.callDocSignaled = true;
+    if (this.pendingLocalCandidates.length === 0 || !callId) return;
+    const sub = role === "caller" ? "callerCandidates" : "calleeCandidates";
+    const batch = this.pendingLocalCandidates.splice(0);
+    for (const payload of batch) {
+      void addDoc(collection(firebaseDb, "calls", callId, sub), payload).catch(() => {});
+    }
+  }
+
+  private async syncActiveCallStateFromServer(): Promise<void> {
+    const activeId = this.snapshot.callId;
+    const st = this.snapshot.state;
+    if (
+      this.syncCheckInFlight ||
+      !activeId ||
+      this.snapshot.isDemoOrGroup ||
+      st === "idle" ||
+      st === "ended"
+    ) {
+      return;
+    }
+    this.syncCheckInFlight = true;
+    const token = this.runToken;
+    try {
+      const snap = await getDoc(doc(firebaseDb, "calls", activeId));
+      if (this.runToken !== token || this.snapshot.callId !== activeId) return;
+      if (!snap.exists()) {
+        stopAllAppSounds();
+        this.patchSnapshot({ remoteEndStatus: "ended" });
+        await this.endCall(undefined, "remote_deleted_sync");
+        return;
+      }
+      const data = (snap.data() || {}) as Partial<CallSignalDoc>;
+      if (data.status && !isCallDocActiveStatus(data.status)) {
+        stopAllAppSounds();
+        this.patchSnapshot({ remoteEndStatus: data.status });
+        await this.endCall(undefined, `remote_${data.status}_sync`);
+      }
+    } catch {
+      // Ignore offline/transient sync check error
+    } finally {
+      this.syncCheckInFlight = false;
+    }
+  }
+
   private handleNativeEngineEvent(detail: NativeEngineEventDetail): void {
     const type = detail.type;
     if (!type) return;
+
+    if (type === "timing") {
+      saveCallTimingDiagnostic({
+        ...(detail.role ? { role: detail.role } : {}),
+        ...(detail.callId ? { callId: detail.callId } : {}),
+        ...(typeof detail.answerTappedAt === "number" && detail.answerTappedAt > 0
+          ? { answerTappedAt: detail.answerTappedAt }
+          : {}),
+        ...(typeof detail.engineStartedAt === "number" && detail.engineStartedAt > 0
+          ? { engineStartedAt: detail.engineStartedAt }
+          : {}),
+        ...(typeof detail.remoteDescriptionAt === "number" && detail.remoteDescriptionAt > 0
+          ? { remoteDescriptionAt: detail.remoteDescriptionAt }
+          : {}),
+        ...(typeof detail.iceConnectedAt === "number" && detail.iceConnectedAt > 0
+          ? { iceConnectedAt: detail.iceConnectedAt }
+          : {}),
+        ...(typeof detail.endedReceivedAt === "number" && detail.endedReceivedAt > 0
+          ? { endedReceivedAt: detail.endedReceivedAt }
+          : {}),
+      });
+      return;
+    }
 
     if (
       type === "offerCreated" ||
@@ -432,6 +668,27 @@ class SurCallEngineController {
         } else {
           pending.reject(new Error(`Empty SDP from native ${type}`));
         }
+        return;
+      }
+
+      // Renegotiated ICE-restart SDP emitted after initial signaling
+      const activeId = this.snapshot.callId;
+      if (
+        detail.isRestart &&
+        detail.sdp &&
+        detail.sdp.trim() &&
+        activeId &&
+        (!detail.callId || detail.callId === activeId) &&
+        !this.snapshot.isDemoOrGroup &&
+        this.snapshot.state !== "idle" &&
+        this.snapshot.state !== "ended"
+      ) {
+        const fieldKey = type === "offerCreated" ? "offer" : "answer";
+        const sdpType = type === "offerCreated" ? "offer" : "answer";
+        void updateDoc(doc(firebaseDb, "calls", activeId), {
+          [fieldKey]: { type: sdpType, sdp: detail.sdp },
+          updatedAt: Date.now(),
+        }).catch(() => {});
       }
       return;
     }
@@ -451,10 +708,7 @@ class SurCallEngineController {
       }
       const uid = firebaseAuth.currentUser?.uid;
       if (!uid) return;
-      const sub =
-        this.snapshot.direction === "outgoing"
-          ? "callerCandidates"
-          : "calleeCandidates";
+      const role = this.snapshot.direction === "outgoing" ? "caller" : "callee";
       const payload: IceCandidatePayload = {
         candidate: String(detail.candidate).slice(0, 2048),
         sdpMid: detail.sdpMid ?? "0",
@@ -464,9 +718,7 @@ class SurCallEngineController {
         senderId: uid,
         createdAt: Date.now(),
       };
-      void addDoc(collection(firebaseDb, "calls", activeId, sub), payload).catch(
-        () => {}
-      );
+      this.enqueueOrSendLocalCandidate(activeId, role, payload);
       return;
     }
 
@@ -474,24 +726,43 @@ class SurCallEngineController {
       const next = detail.state;
       if (!next) return;
       if (next === "connected") {
+        this.clearConnectWatchdog();
         stopAllAppSounds();
+        saveCallTimingDiagnostic({ callId: activeId, iceConnectedAt: Date.now() });
         this.patchSnapshot({
           state: "connected",
           rtcState: "connected",
           remoteAccepted: true,
         });
       } else if (next === "connecting") {
-        this.patchSnapshot({
-          state: "connecting",
-          rtcState: "connecting",
-        });
+        saveCallTimingDiagnostic({ callId: activeId, engineStartedAt: Date.now() });
+        if (this.snapshot.state === "outgoing" || this.snapshot.state === "incoming") {
+          this.patchSnapshot({
+            state: "connecting",
+            rtcState: "connecting",
+          });
+        }
       } else if (next === "ended" && this.snapshot.state !== "ended" && this.snapshot.state !== "idle") {
+        this.clearConnectWatchdog();
+        saveCallTimingDiagnostic({ callId: activeId, endedReceivedAt: Date.now() });
+        this.cleanupFirestoreSubscriptions();
         setWebViewVideoTransparencyClass(false);
+        const endToken = this.runToken;
         this.patchSnapshot({
           state: "ended",
           rtcState: "closed",
           endReason: detail.reason || this.snapshot.endReason,
         });
+        if (this.pendingEndedResetTimer) {
+          clearTimeout(this.pendingEndedResetTimer);
+        }
+        this.pendingEndedResetTimer = setTimeout(() => {
+          this.pendingEndedResetTimer = null;
+          if (this.runToken === endToken && this.snapshot.state === "ended") {
+            this.snapshot = this.createIdleSnapshot();
+            this.emit();
+          }
+        }, 80);
       }
       return;
     }
@@ -718,12 +989,27 @@ class SurCallEngineController {
     }
 
     const callId = (params.callId || "").trim() || generateCallId();
+    if (this.pendingEndedResetTimer) {
+      clearTimeout(this.pendingEndedResetTimer);
+      this.pendingEndedResetTimer = null;
+    }
+    this.clearConnectWatchdog();
     this.runToken += 1;
     const token = this.runToken;
     this.lowDataMode = params.lowDataMode;
-    this.answerApplied = false;
+    this.acceptCommitted = false;
     this.acceptInFlight = false;
+    this.lastAppliedRemoteAnswerSdp = "";
+    this.lastAppliedRemoteOfferSdp = "";
+    this.pendingLocalCandidates = [];
+    this.callDocSignaled = false;
+    this.iceRestartSent = false;
     const native = isNativeCallEngineAvailable();
+    saveCallTimingDiagnostic({
+      role: "caller",
+      callId,
+      engineStartedAt: Date.now(),
+    });
 
     this.snapshot = {
       state: "outgoing",
@@ -953,6 +1239,8 @@ class SurCallEngineController {
       await withNetworkTimeout(setDoc(callRef, callDoc), 15_000, "Call setup");
       if (this.runToken !== token) return null;
 
+      this.flushPendingLocalCandidates(callId, "caller");
+
       sendHighPriorityPushBestEffort({
         type: "call",
         targetUserId: params.callee.id,
@@ -978,6 +1266,7 @@ class SurCallEngineController {
           if (this.runToken !== token || this.snapshot.callId !== callId) return;
           if (!snap.exists()) {
             stopAllAppSounds();
+            saveCallTimingDiagnostic({ role: "caller", callId, endedReceivedAt: Date.now() });
             this.patchSnapshot({ remoteEndStatus: "ended" });
             await this.endCall(undefined, "remote_deleted");
             return;
@@ -987,6 +1276,7 @@ class SurCallEngineController {
 
           if (status && !isCallDocActiveStatus(status)) {
             stopAllAppSounds();
+            saveCallTimingDiagnostic({ role: "caller", callId, endedReceivedAt: Date.now() });
             this.patchSnapshot({ remoteEndStatus: status });
             await this.endCall(undefined, `remote_${status}`);
             return;
@@ -994,14 +1284,22 @@ class SurCallEngineController {
 
           const remoteAnswerSdp =
             typeof data.answer?.sdp === "string" ? data.answer.sdp.trim() : "";
-          if (!this.answerApplied && remoteAnswerSdp) {
-            this.answerApplied = true;
+          if (remoteAnswerSdp && remoteAnswerSdp !== this.lastAppliedRemoteAnswerSdp) {
+            this.lastAppliedRemoteAnswerSdp = remoteAnswerSdp;
+            saveCallTimingDiagnostic({
+              role: "caller",
+              callId,
+              remoteDescriptionAt: Date.now(),
+            });
             // Requirement 5: stop dialtone/ringtone SYNCHRONOUSLY BEFORE microphone capture starts
             stopAllAppSounds();
             this.patchSnapshot({
               remoteAccepted: true,
-              state: "connecting",
+              state: this.snapshot.state === "connected" ? "connected" : "connecting",
             });
+            if (this.snapshot.state !== "connected") {
+              this.startConnectingWatchdog(callId, token);
+            }
             if (this.snapshot.isNative) {
               await getNativePlugin()?.applyRemoteAnswerEngine?.({
                 callId,
@@ -1085,11 +1383,21 @@ class SurCallEngineController {
       await this.endCall("ended", "replaced_by_new_incoming");
     }
 
+    if (this.pendingEndedResetTimer) {
+      clearTimeout(this.pendingEndedResetTimer);
+      this.pendingEndedResetTimer = null;
+    }
+    this.clearConnectWatchdog();
     this.runToken += 1;
     const token = this.runToken;
     this.lowDataMode = params.lowDataMode;
-    this.answerApplied = false;
+    this.acceptCommitted = false;
     this.acceptInFlight = false;
+    this.lastAppliedRemoteAnswerSdp = "";
+    this.lastAppliedRemoteOfferSdp = "";
+    this.pendingLocalCandidates = [];
+    this.callDocSignaled = false;
+    this.iceRestartSent = false;
     const native = isNativeCallEngineAvailable();
 
     this.snapshot = {
@@ -1121,7 +1429,7 @@ class SurCallEngineController {
 
     const plugin = getNativePlugin();
     if (!isDemoOrGroup && params.callId) {
-      // Immediately watch Firestore doc so remote hangup/cancel before Answer closes cleanly
+      // Immediately watch Firestore doc so remote hangup/cancel & ICE-restart offers arrive cleanly
       const callRef = doc(firebaseDb, "calls", cleanCallId);
       this.unsubCallDoc = onSnapshot(
         callRef,
@@ -1131,6 +1439,7 @@ class SurCallEngineController {
           }
           if (!snap.exists()) {
             stopAllAppSounds();
+            saveCallTimingDiagnostic({ role: "callee", callId: cleanCallId, endedReceivedAt: Date.now() });
             this.patchSnapshot({ remoteEndStatus: "ended" });
             await this.endCall(undefined, "remote_deleted");
             return;
@@ -1138,8 +1447,27 @@ class SurCallEngineController {
           const data = (snap.data() || {}) as Partial<CallSignalDoc>;
           if (data.status && !isCallDocActiveStatus(data.status)) {
             stopAllAppSounds();
+            saveCallTimingDiagnostic({ role: "callee", callId: cleanCallId, endedReceivedAt: Date.now() });
             this.patchSnapshot({ remoteEndStatus: data.status });
             await this.endCall(undefined, `remote_${data.status}`);
+            return;
+          }
+          if (
+            data.status === "accepted" &&
+            this.acceptCommitted &&
+            typeof data.offer?.sdp === "string"
+          ) {
+            const nextOfferSdp = data.offer.sdp.trim();
+            if (nextOfferSdp && nextOfferSdp !== this.lastAppliedRemoteOfferSdp) {
+              this.lastAppliedRemoteOfferSdp = nextOfferSdp;
+              if (this.snapshot.isNative && plugin?.applyRemoteOfferEngine) {
+                await plugin
+                  .applyRemoteOfferEngine({ callId: cleanCallId, sdp: nextOfferSdp })
+                  .catch(() => {});
+              } else {
+                await this.applyWebRemoteOfferForIceRestart(cleanCallId, nextOfferSdp);
+              }
+            }
           }
         },
         () => {
@@ -1182,14 +1510,14 @@ class SurCallEngineController {
     permissionDeniedText?: string;
     cameraUnavailableText?: string;
   }): Promise<boolean> {
-    if (this.acceptInFlight) return true;
-    if (
-      this.snapshot.state === "connecting" ||
-      this.snapshot.state === "connected"
-    ) {
+    if (this.acceptInFlight || this.acceptCommitted || this.snapshot.state === "connected") {
       return true;
     }
-    if (this.snapshot.state !== "incoming" || !this.snapshot.callId) {
+    if (
+      !this.snapshot.callId ||
+      (this.snapshot.state !== "incoming" &&
+        !(this.snapshot.state === "connecting" && this.snapshot.direction === "incoming"))
+    ) {
       return false;
     }
 
@@ -1204,6 +1532,12 @@ class SurCallEngineController {
       params?.cameraUnavailableText || "Camera unavailable.";
 
     try {
+      this.recordAnswerTapped(callId);
+      saveCallTimingDiagnostic({
+        role: "callee",
+        callId,
+        engineStartedAt: Date.now(),
+      });
       // Stop ringtone & notification synchronously BEFORE opening microphone
       stopAllAppSounds();
       dismissIncomingCallOverlayNotification(callId);
@@ -1215,6 +1549,7 @@ class SurCallEngineController {
 
       const plugin = getNativePlugin();
       if (isDemoOrGroup) {
+        this.acceptCommitted = true;
         if (this.snapshot.isNative) {
           await plugin?.setCallActive
             ?.({ active: true, isVideo, callId, phase: "connected" })
@@ -1317,6 +1652,16 @@ class SurCallEngineController {
         return false;
       }
 
+      this.lastAppliedRemoteOfferSdp = offerSdp;
+      saveCallTimingDiagnostic({
+        role: "callee",
+        callId,
+        remoteDescriptionAt: Date.now(),
+      });
+
+      // Subscribe caller ICE candidates before signaling so early trickle candidates queue safely
+      this.subscribeRemoteCandidates(callId, "callee");
+
       let answerSdp = "";
       if (this.snapshot.isNative && plugin?.acceptCallEngine) {
         const rtcCfg = buildRtcConfiguration();
@@ -1371,7 +1716,9 @@ class SurCallEngineController {
         "Accept call"
       );
 
-      this.subscribeRemoteCandidates(callId, "callee");
+      this.acceptCommitted = true;
+      this.flushPendingLocalCandidates(callId, "callee");
+      this.startConnectingWatchdog(callId, token);
       return true;
     } catch (err) {
       if (this.runToken === token) {
@@ -1607,13 +1954,23 @@ class SurCallEngineController {
     const activeCallId = this.snapshot.callId;
     const activePeerId = this.snapshot.peerId;
     const isCaller = this.snapshot.direction === "outgoing";
-    const wasRemoteAccepted = this.snapshot.remoteAccepted;
     const isDemoOrGroup = this.snapshot.isDemoOrGroup;
     const wasIdle = this.snapshot.state === "idle";
 
+    if (this.pendingEndedResetTimer) {
+      clearTimeout(this.pendingEndedResetTimer);
+      this.pendingEndedResetTimer = null;
+    }
+    this.clearConnectWatchdog();
     this.runToken += 1;
+    const endToken = this.runToken;
     this.acceptInFlight = false;
-    this.answerApplied = false;
+    this.acceptCommitted = false;
+    this.callDocSignaled = false;
+    this.pendingLocalCandidates = [];
+    this.iceRestartSent = false;
+    this.lastAppliedRemoteAnswerSdp = "";
+    this.lastAppliedRemoteOfferSdp = "";
 
     if (this.webDemoTimer) {
       clearTimeout(this.webDemoTimer);
@@ -1628,6 +1985,10 @@ class SurCallEngineController {
     stopAllAppSounds();
     if (activeCallId) {
       dismissIncomingCallOverlayNotification(activeCallId);
+      saveCallTimingDiagnostic({
+        callId: activeCallId,
+        endedReceivedAt: Date.now(),
+      });
     }
 
     this.cleanupFirestoreSubscriptions();
@@ -1657,12 +2018,21 @@ class SurCallEngineController {
         remoteEndStatus: this.snapshot.remoteEndStatus,
       };
       this.emit();
-      this.snapshot = this.createIdleSnapshot();
-      this.emit();
+      this.pendingEndedResetTimer = setTimeout(() => {
+        this.pendingEndedResetTimer = null;
+        if (this.runToken === endToken && this.snapshot.state === "ended") {
+          this.snapshot = this.createIdleSnapshot();
+          this.emit();
+        }
+      }, 80);
     }
 
     if (signalTerminalStatus && activeCallId && !isDemoOrGroup) {
-      if (isCaller && !wasRemoteAccepted && activePeerId && activePeerId !== firebaseAuth.currentUser?.uid) {
+      if (
+        activePeerId &&
+        !activePeerId.startsWith("grp_") &&
+        activePeerId !== firebaseAuth.currentUser?.uid
+      ) {
         sendHighPriorityPushBestEffort({
           type: "call_cancel",
           targetUserId: activePeerId,
@@ -1670,9 +2040,16 @@ class SurCallEngineController {
             callId: activeCallId,
             callerId: firebaseAuth.currentUser?.uid || "",
             reason,
+            status: signalTerminalStatus,
           },
         });
       }
+      void plugin
+        ?.signalCallEndedEngine?.({
+          callId: activeCallId,
+          status: signalTerminalStatus,
+        })
+        .catch(() => {});
       await endCallSignal(activeCallId, signalTerminalStatus, isCaller);
     }
   }
@@ -1829,7 +2206,6 @@ class SurCallEngineController {
       });
     };
 
-    const candSub = role === "caller" ? "callerCandidates" : "calleeCandidates";
     pc.onicecandidate = (ev) => {
       if (this.webPc !== pc || !ev.candidate) return;
       const uid = firebaseAuth.currentUser?.uid;
@@ -1844,9 +2220,7 @@ class SurCallEngineController {
         senderId: uid,
         createdAt: Date.now(),
       };
-      void addDoc(collection(firebaseDb, "calls", callId, candSub), payload).catch(
-        () => {}
-      );
+      this.enqueueOrSendLocalCandidate(callId, role, payload);
     };
 
     const handleChange = () => {
@@ -1858,8 +2232,10 @@ class SurCallEngineController {
           clearTimeout(this.webReconnectTimer);
           this.webReconnectTimer = null;
         }
+        this.clearConnectWatchdog();
         this.webIceRestartAttempted = false;
         stopAllAppSounds();
+        saveCallTimingDiagnostic({ callId, iceConnectedAt: Date.now() });
         this.patchSnapshot({
           state: "connected",
           rtcState: "connected",
@@ -1872,12 +2248,25 @@ class SurCallEngineController {
             this.webReconnectTimer = null;
             if (this.webPc === pc && !this.webIceRestartAttempted) {
               this.webIceRestartAttempted = true;
-              pc.restartIce?.();
+              this.iceRestartSent = true;
+              void this.performSingleIceRestart(callId, this.runToken);
             }
-          }, 4000);
+          }, 5000);
         }
       } else if (ice === "failed" || conn === "failed") {
-        this.patchSnapshot({ rtcState: "failed" });
+        if (!this.webIceRestartAttempted) {
+          this.webIceRestartAttempted = true;
+          this.iceRestartSent = true;
+          this.patchSnapshot({ rtcState: "reconnecting" });
+          void this.performSingleIceRestart(callId, this.runToken);
+        } else {
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: "Call connection failed",
+            endReason: "Call connection failed",
+          });
+          void this.endCall("ended", "Call connection failed");
+        }
       } else if (ice === "checking" || conn === "connecting") {
         this.patchSnapshot({ rtcState: "connecting" });
       }
@@ -1909,12 +2298,37 @@ class SurCallEngineController {
   }
 
   private async applyWebRemoteAnswer(sdp: string): Promise<void> {
-    if (!this.webPc || this.webPc.currentRemoteDescription) return;
+    if (!this.webPc) return;
     await this.webPc.setRemoteDescription(
       new RTCSessionDescription({ type: "answer", sdp })
     );
     this.webRemoteDescriptionApplied = true;
     await this.flushWebRemoteCandidates();
+  }
+
+  private async applyWebRemoteOfferForIceRestart(
+    callId: string,
+    offerSdp: string
+  ): Promise<void> {
+    if (!this.webPc) return;
+    try {
+      await this.webPc.setRemoteDescription(
+        new RTCSessionDescription({ type: "offer", sdp: offerSdp })
+      );
+      this.webRemoteDescriptionApplied = true;
+      await this.flushWebRemoteCandidates();
+      const rawAnswer = await this.webPc.createAnswer();
+      const tuned = optimizeWebSdpForSpeech(rawAnswer.sdp || "") || rawAnswer.sdp || "";
+      await this.webPc.setLocalDescription({ type: "answer", sdp: tuned });
+      if (tuned) {
+        await updateDoc(doc(firebaseDb, "calls", callId), {
+          answer: { type: "answer", sdp: tuned },
+          updatedAt: Date.now(),
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore transient renegotiation failure
+    }
   }
 
   private async createWebAnswer(

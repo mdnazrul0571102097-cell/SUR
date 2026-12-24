@@ -1,11 +1,12 @@
-export const SUR_BUILD_NUMBER = "2026.12.23-r9";
-export const SUR_BUILD_DATE = "2026-12-23";
+export const SUR_BUILD_NUMBER = "2026.12.24-r10";
+export const SUR_BUILD_DATE = "2026.12.24";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
 const LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
 const LAST_AUDIO_ROUTE_KEY = "sur_last_audio_route_v1";
 const LAST_PUSH_TIMING_KEY = "sur_last_push_timing_v1";
 const LAST_CAMERA_DIAG_KEY = "sur_last_camera_diag_v1";
+const LAST_CALL_TIMING_KEY = "sur_last_call_timing_v1";
 
 export interface CrashReport {
   source: string;
@@ -282,3 +283,45 @@ export function getLastCameraDiagnostic(): string {
     return "";
   }
 }
+
+export interface CallTimingDiagnostic {
+  role?: string;
+  callId?: string;
+  answerTappedAt?: number;
+  engineStartedAt?: number;
+  remoteDescriptionAt?: number;
+  iceConnectedAt?: number;
+  endedReceivedAt?: number;
+}
+
+export function saveCallTimingDiagnostic(partial: CallTimingDiagnostic): void {
+  try {
+    const raw = localStorage.getItem(LAST_CALL_TIMING_KEY);
+    const existing = raw ? (JSON.parse(raw) as CallTimingDiagnostic) : {};
+    const sameCall = !partial.callId || !existing.callId || partial.callId === existing.callId;
+    const merged: CallTimingDiagnostic = sameCall ? { ...existing, ...partial } : { ...partial };
+    localStorage.setItem(LAST_CALL_TIMING_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getLastCallTimingDiagnosticSummary(): string {
+  try {
+    const raw = localStorage.getItem(LAST_CALL_TIMING_KEY);
+    if (!raw) return "";
+    const d = JSON.parse(raw) as CallTimingDiagnostic;
+    const parts: string[] = [];
+    if (d.callId) parts.push(`id=${d.callId.slice(-8)}`);
+    if (d.role) parts.push(`role=${d.role}`);
+    if (d.answerTappedAt) parts.push(`answerTappedAt=${d.answerTappedAt}`);
+    if (d.engineStartedAt) parts.push(`engineStartedAt=${d.engineStartedAt}`);
+    if (d.remoteDescriptionAt) parts.push(`remoteDescriptionAt=${d.remoteDescriptionAt}`);
+    if (d.iceConnectedAt) parts.push(`iceConnectedAt=${d.iceConnectedAt}`);
+    if (d.endedReceivedAt) parts.push(`endedReceivedAt=${d.endedReceivedAt}`);
+    return parts.join(" | ");
+  } catch {
+    return "";
+  }
+}
+

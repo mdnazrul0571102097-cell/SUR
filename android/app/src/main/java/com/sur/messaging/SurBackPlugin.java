@@ -611,6 +611,61 @@ public class SurBackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void applyRemoteOfferEngine(PluginCall call) {
+        String callId = call.getString("callId", "");
+        String sdp = call.getString("sdp", "");
+        SurCallEngine.applyRemoteOfferForIceRestart(callId, sdp);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void iceRestartEngine(PluginCall call) {
+        String callId = call.getString("callId", "");
+        SurCallEngine.triggerIceRestart(callId);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void notifyCallUiMounted(PluginCall call) {
+        final String callId = call.getString("callId", "");
+        final Context ctx = getContext();
+        if (ctx != null) {
+            Runnable sendReady = () -> {
+                try {
+                    Intent ready = new Intent(SurCallNotificationHelper.ACTION_MAIN_CALL_HANDOFF_READY);
+                    ready.setPackage(ctx.getPackageName());
+                    if (callId != null && !callId.trim().isEmpty()) {
+                        ready.putExtra(SurCallNotificationHelper.EXTRA_CALL_ID, callId.trim());
+                    }
+                    ctx.sendBroadcast(ready);
+                } catch (Throwable ignored) {
+                }
+            };
+            try {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().post(sendReady);
+                } else {
+                    sendReady.run();
+                }
+            } catch (Throwable ignored) {
+                sendReady.run();
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void signalCallEndedEngine(PluginCall call) {
+        Context ctx = getContext();
+        String callId = call.getString("callId", "");
+        String status = call.getString("status", "ended");
+        if (ctx != null && callId != null && !callId.trim().isEmpty()) {
+            SurCallNotificationHelper.patchCallStatusInFirestoreAsync(ctx, callId, status);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void addRemoteIceCandidateEngine(PluginCall call) {
         String callId = call.getString("callId", "");
         String candidate = call.getString("candidate", "");
@@ -695,6 +750,7 @@ public class SurBackPlugin extends Plugin {
         res.put("routeDiag", SurCallEngine.getLastRouteDiagnosticSummary());
         res.put("pushTimingDiag", ctx != null ? SurCrashStore.readPushTimingDiagnostics(ctx) : "");
         res.put("cameraDiag", ctx != null ? SurCrashStore.readCameraDiagnostics(ctx) : "");
+        res.put("callTimingDiag", ctx != null ? SurCrashStore.readCallTimingDiagnostics(ctx) : "");
         call.resolve(res);
     }
 

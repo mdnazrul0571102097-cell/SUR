@@ -375,7 +375,6 @@ service cloud.firestore {
         && incoming().calleeId == existing().calleeId
         && incoming().participantIds == existing().participantIds
         && incoming().callType == existing().callType
-        && incoming().offer == existing().offer
         && incoming().createdAt == existing().createdAt
         && (
           // Action 1: Callee accepts ringing call with SDP answer
@@ -383,15 +382,36 @@ service cloud.firestore {
             existing().calleeId == request.auth.uid
             && existing().status == 'ringing'
             && incoming().status == 'accepted'
+            && incoming().offer == existing().offer
             && 'answer' in incoming()
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'answer', 'updatedAt'])
           )
           ||
           // Action 2: Caller or Callee ends, rejects, marks missed, or marks busy
           (
-            incoming().status in ['rejected', 'ended', 'missed', 'busy']
+            incoming().offer == existing().offer
+            && incoming().status in ['rejected', 'ended', 'missed', 'busy']
             && incoming().endedBy == request.auth.uid
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'endedBy', 'updatedAt'])
+          )
+          ||
+          // Action 3: ICE restart renegotiation while call is accepted
+          (
+            existing().status == 'accepted'
+            && incoming().status == 'accepted'
+            && (
+              (
+                existing().callerId == request.auth.uid
+                && (!('answer' in existing()) || incoming().answer == existing().answer)
+                && incoming().diff(existing()).affectedKeys().hasOnly(['offer', 'updatedAt'])
+              )
+              ||
+              (
+                existing().calleeId == request.auth.uid
+                && incoming().offer == existing().offer
+                && incoming().diff(existing()).affectedKeys().hasOnly(['answer', 'updatedAt'])
+              )
+            )
           )
         );
       allow delete: if isSignedIn() && isValidId(callId)

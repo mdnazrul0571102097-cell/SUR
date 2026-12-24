@@ -6,6 +6,7 @@ import { Avatar } from "./components/Avatar";
 import { ChatsTab } from "./components/ChatsTab";
 import { BottomNav } from "./components/BottomNav";
 import { PlusActionSheet } from "./components/PlusActionSheet";
+import { VoiceCallModal } from "./components/VoiceCallModal";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { onAuthStateChanged } from "firebase/auth";
 import { doc, onSnapshot } from "firebase/firestore";
@@ -102,10 +103,6 @@ const loadSearchContactsTab = () =>
   }));
 const loadChatRoom = () =>
   import("./components/ChatRoom").then((m) => ({ default: m.ChatRoom }));
-const loadVoiceCallModal = () =>
-  import("./components/VoiceCallModal").then((m) => ({
-    default: m.VoiceCallModal,
-  }));
 const loadProfileModal = () =>
   import("./components/ProfileModal").then((m) => ({ default: m.ProfileModal }));
 const loadAppLockScreen = () =>
@@ -116,7 +113,6 @@ const loadAppLockScreen = () =>
 const StatusTab = lazy(loadStatusTab);
 const SearchContactsTab = lazy(loadSearchContactsTab);
 const ChatRoom = lazy(loadChatRoom);
-const VoiceCallModal = lazy(loadVoiceCallModal);
 const ProfileModal = lazy(loadProfileModal);
 const AppLockScreen = lazy(loadAppLockScreen);
 
@@ -515,7 +511,6 @@ export default function App() {
       void loadStatusTab();
       void loadSearchContactsTab();
       void loadProfileModal();
-      void loadVoiceCallModal();
     }, 300);
 
     // Never keep splash visible longer than MAX_SPLASH_WAIT_MS
@@ -1863,7 +1858,7 @@ export default function App() {
 
   // Handle Answer / Decline actions triggered from Android Full-Screen IncomingCallActivity or floating heads-up banner
   useEffect(() => {
-    if (!sessionUserId || !firebaseReady) return;
+    if (!sessionUserId) return;
 
     const applyNativeCallAction = (payload: PendingNativeCallAction | null | undefined) => {
       if (!payload || !payload.callId) return;
@@ -1906,6 +1901,9 @@ export default function App() {
       }
 
       const shouldAutoAccept = payload.action === "accept";
+      if (shouldAutoAccept) {
+        surCallEngine.recordAnswerTapped(payload.callId, payload.answerTappedAt);
+      }
       if (callStateRef.current?.callId === payload.callId) {
         const nextType =
           payload.callType === "video" ? ("video" as const) : callStateRef.current.callType;
@@ -1997,7 +1995,7 @@ export default function App() {
       window.removeEventListener("surIncomingCallAction", handleCallActionEvent);
       window.removeEventListener("surRemoteCallEnd", handleRemoteCallEnd);
     };
-  }, [sessionUserId, firebaseReady]);
+  }, [sessionUserId]);
 
   // Surface any crash report captured by JS ErrorBoundary or Android ActivityManager exit reasons
   useEffect(() => {
@@ -3080,9 +3078,8 @@ export default function App() {
 
       {/* Audio & Video Call Overlay (mounted only during active call) */}
       {callState && (
-        <Suspense fallback={null}>
-          <VoiceCallModal
-            key={
+        <VoiceCallModal
+          key={
               callState.callId ||
               `${callState.peer.id}_${callState.direction ?? "outgoing"}`
             }
@@ -3190,7 +3187,6 @@ export default function App() {
               }
             }}
           />
-        </Suspense>
       )}
 
       {/* Non-intrusive top Call Waiting banner while already in an active call */}

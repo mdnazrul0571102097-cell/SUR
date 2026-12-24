@@ -119,6 +119,7 @@ public class MainActivity extends BridgeActivity {
             final String callerName = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALLER_NAME);
             final String callerPhone = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALLER_PHONE);
             final String callType = intent.getStringExtra(SurCallNotificationHelper.EXTRA_CALL_TYPE);
+            final long rawAnswerTappedAt = intent.getLongExtra(SurCallNotificationHelper.EXTRA_ANSWER_TAPPED_AT, 0L);
 
             intent.removeExtra(SurCallNotificationHelper.EXTRA_CALL_ACTION);
             intent.removeExtra(SurCallNotificationHelper.EXTRA_CALL_ID);
@@ -126,12 +127,24 @@ public class MainActivity extends BridgeActivity {
             intent.removeExtra(SurCallNotificationHelper.EXTRA_CALLER_NAME);
             intent.removeExtra(SurCallNotificationHelper.EXTRA_CALLER_PHONE);
             intent.removeExtra(SurCallNotificationHelper.EXTRA_CALL_TYPE);
+            intent.removeExtra(SurCallNotificationHelper.EXTRA_ANSWER_TAPPED_AT);
 
             final String cleanCallType = "video".equalsIgnoreCase(callType) ? "video" : "audio";
+            final long answerTappedAt = "accept".equals(cleanAction)
+                ? (rawAnswerTappedAt > 0L ? rawAnswerTappedAt : System.currentTimeMillis())
+                : rawAnswerTappedAt;
             SurCallNotificationHelper.dismissIncomingCall(this, cleanCallId, true);
 
             if ("accept".equals(cleanAction)) {
                 applyCallLockScreenMode(true);
+                SurCallEngine.initContext(this, SurBackPlugin::dispatchCallEngineEventToWebView);
+                SurCallEngine.onAnswerTappedFromUi(
+                    this,
+                    cleanCallId,
+                    "video".equals(cleanCallType),
+                    true,
+                    answerTappedAt
+                );
             }
 
             try {
@@ -142,6 +155,9 @@ public class MainActivity extends BridgeActivity {
                 pending.put("callerName", callerName != null ? callerName : "SUR User");
                 pending.put("callerPhone", callerPhone != null ? callerPhone : "");
                 pending.put("callType", cleanCallType);
+                if (answerTappedAt > 0L) {
+                    pending.put("answerTappedAt", answerTappedAt);
+                }
                 SurBackPlugin.storePendingCallAction(pending);
             } catch (Throwable ignored) {
             }
@@ -155,21 +171,15 @@ public class MainActivity extends BridgeActivity {
                         + ",callerName:" + JSONObject.quote(callerName != null ? callerName : "SUR User")
                         + ",callerPhone:" + JSONObject.quote(callerPhone != null ? callerPhone : "")
                         + ",callType:" + JSONObject.quote(cleanCallType)
+                        + (answerTappedAt > 0L ? (",answerTappedAt:" + answerTappedAt) : "")
                         + "}";
-                getBridge().getWebView().post(() -> {
+                getBridge().getWebView().post(() ->
                     getBridge().getWebView().evaluateJavascript(
                         "window.__surPendingCallAction=" + detailJson + ";" +
                         "window.dispatchEvent(new CustomEvent('surIncomingCallAction',{detail:" + detailJson + "}));",
                         null
-                    );
-                    try {
-                        Intent ready = new Intent(SurCallNotificationHelper.ACTION_MAIN_CALL_HANDOFF_READY);
-                        ready.setPackage(getPackageName());
-                        ready.putExtra(SurCallNotificationHelper.EXTRA_CALL_ID, cleanCallId);
-                        sendBroadcast(ready);
-                    } catch (Throwable ignored) {
-                    }
-                });
+                    )
+                );
             }
         }
 

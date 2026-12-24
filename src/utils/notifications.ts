@@ -10,6 +10,7 @@ export interface PendingNativeCallAction {
   callerName?: string;
   callerPhone?: string;
   callType?: "audio" | "video";
+  answerTappedAt?: number;
 }
 
 interface SurBackNotificationsPlugin {
@@ -62,6 +63,7 @@ interface SurBackNotificationsPlugin {
     callerName?: string;
     callerPhone?: string;
     callType?: string;
+    answerTappedAt?: number;
   }>;
   setAppForeground?: (opts: { foreground: boolean }) => Promise<void>;
 }
@@ -400,6 +402,9 @@ export async function consumePendingNativeCallAction(): Promise<PendingNativeCal
       callerName: res.callerName,
       callerPhone: res.callerPhone,
       callType: res.callType === "video" ? "video" : "audio",
+      ...(typeof res.answerTappedAt === "number" && res.answerTappedAt > 0
+        ? { answerTappedAt: res.answerTappedAt }
+        : {}),
     };
   } catch {
     return null;

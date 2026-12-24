@@ -33,6 +33,7 @@ final class SurCrashStore {
     private static final String KEY_AUDIO_ROUTE_DIAG = "last_audio_route_diag";
     private static final String KEY_PUSH_TIMING_DIAG = "last_push_timing_diag";
     private static final String KEY_CAMERA_DIAG = "last_camera_diag";
+    private static final String KEY_CALL_TIMING_DIAG = "last_call_timing_diag";
 
     private static volatile boolean handlerInstalled = false;
 
@@ -149,6 +150,29 @@ final class SurCrashStore {
         if (ctx == null) return "";
         try {
             String val = prefs(ctx).getString(KEY_CAMERA_DIAG, "");
+            return val != null ? val.trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static void setCallTimingDiagnostics(Context ctx, String diagLine) {
+        if (ctx == null || diagLine == null) return;
+        String clean = diagLine.trim();
+        if (clean.isEmpty()) return;
+        if (clean.length() > 420) clean = clean.substring(0, 420);
+        try {
+            prefs(ctx).edit()
+                .putString(KEY_CALL_TIMING_DIAG, clean)
+                .apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static String readCallTimingDiagnostics(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            String val = prefs(ctx).getString(KEY_CALL_TIMING_DIAG, "");
             return val != null ? val.trim() : "";
         } catch (Throwable ignored) {
             return "";

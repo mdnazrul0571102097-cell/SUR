@@ -57,11 +57,14 @@ final class SurCallNotificationHelper {
     static final String EXTRA_CALLER_NAME = "surCallerName";
     static final String EXTRA_CALLER_PHONE = "surCallerPhone";
     static final String EXTRA_CALL_TYPE = "surCallType";
+    static final String EXTRA_ANSWER_TAPPED_AT = "surAnswerTappedAt";
 
     private static final int FALLBACK_CALL_NOTIF_ID = 77001;
     private static final ExecutorService NETWORK_EXEC = Executors.newSingleThreadExecutor();
     private static final ExecutorService AVATAR_EXEC = Executors.newSingleThreadExecutor();
     private static final ExecutorService RING_WATCH_EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService ACTIVE_WATCH_EXEC = Executors.newSingleThreadExecutor();
+    private static volatile String activeWatchCallId = "";
     private static final Object AUDIO_LOCK = new Object();
     private static final Object AVATAR_LOCK = new Object();
     private static Ringtone activeRingtone = null;
@@ -1048,6 +1051,7 @@ final class SurCallNotificationHelper {
                         continue;
                     }
                     if (code == 404) {
+                        SurCallEngine.recordEndedReceived(cleanCallId, System.currentTimeMillis());
                         dismissIncomingCall(appCtx, cleanCallId, true);
                         SurCallEngine.endCall(cleanCallId, "remote_missing");
                         SurBackPlugin.dispatchRemoteCallEndToWebView(cleanCallId, "missed");
@@ -1060,6 +1064,7 @@ final class SurCallNotificationHelper {
                             JSONObject fields = doc.optJSONObject("fields");
                             String status = fields != null ? readJsonStr(fields, "status") : "";
                             if (!status.isEmpty() && !"ringing".equals(status)) {
+                                SurCallEngine.recordEndedReceived(cleanCallId, System.currentTimeMillis());
                                 dismissIncomingCall(appCtx, cleanCallId, true);
                                 SurCallEngine.endCall(cleanCallId, "remote_" + status);
                                 SurBackPlugin.dispatchRemoteCallEndToWebView(cleanCallId, status);
@@ -1072,6 +1077,102 @@ final class SurCallNotificationHelper {
                     if (conn != null) conn.disconnect();
                 }
             }
+        });
+    }
+
+    /**
+     * Watches active outgoing/connecting/connected call over REST ONLY while app is backgrounded or locked,
+     * so remote hangup still closes the call within ~1-2s even if WebView/Firestore streams pause under Doze.
+     */
+    static void watchActiveCallWhenBackgrounded(Context ctx, String callId) {
+        if (ctx == null || callId == null || callId.trim().isEmpty()) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String cleanCallId = callId.trim();
+        if (cleanCallId.equals(activeWatchCallId)) return;
+        activeWatchCallId = cleanCallId;
+
+        ACTIVE_WATCH_EXEC.execute(() -> {
+            String projectId = SurCallPrefs.getProjectId(appCtx);
+            if (projectId.isEmpty()) {
+                if (cleanCallId.equals(activeWatchCallId)) activeWatchCallId = "";
+                return;
+            }
+            long deadline = System.currentTimeMillis() + 5_400_000L; // 90 min bound
+            while (System.currentTimeMillis() < deadline) {
+                try {
+                    Thread.sleep(SurBackPlugin.isAppCurrentlyForeground() ? 1_400L : 1_050L);
+                } catch (InterruptedException ignored) {
+                    break;
+                }
+                if (!cleanCallId.equals(activeWatchCallId)) return;
+                if (!cleanCallId.equals(SurCallEngine.getActiveCallId()) || !SurCallEngine.isCallActive()) {
+                    if (cleanCallId.equals(activeWatchCallId)) activeWatchCallId = "";
+                    return;
+                }
+                // Only hit REST while app is backgrounded/non-interactive; foreground JS onSnapshot handles immediate updates
+                boolean needRestPoll = !SurBackPlugin.isAppCurrentlyForeground();
+                if (!needRestPoll) {
+                    try {
+                        PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+                        if (pm != null && !pm.isInteractive()) {
+                            needRestPoll = true;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (!needRestPoll) continue;
+
+                String idToken = ensureValidFirebaseIdToken(appCtx, false);
+                if (idToken.isEmpty()) continue;
+
+                HttpURLConnection conn = null;
+                try {
+                    String endpoint =
+                        "https://firestore.googleapis.com/v1/projects/"
+                            + projectId
+                            + "/databases/(default)/documents/calls/"
+                            + Uri.encode(cleanCallId);
+                    URL url = new URL(endpoint);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("GET");
+                    conn.setRequestProperty("Authorization", "Bearer " + idToken);
+                    conn.setConnectTimeout(4_000);
+                    conn.setReadTimeout(4_000);
+                    int code = conn.getResponseCode();
+                    if (code == 401) {
+                        ensureValidFirebaseIdToken(appCtx, true);
+                        continue;
+                    }
+                    if (code == 404) {
+                        SurCallEngine.recordEndedReceived(cleanCallId, System.currentTimeMillis());
+                        dismissIncomingCall(appCtx, cleanCallId, true);
+                        SurCallEngine.endCall(cleanCallId, "remote_missing");
+                        SurBackPlugin.dispatchRemoteCallEndToWebView(cleanCallId, "ended");
+                        if (cleanCallId.equals(activeWatchCallId)) activeWatchCallId = "";
+                        return;
+                    }
+                    if (code == 200) {
+                        String resp = readStream(conn.getInputStream());
+                        if (!resp.isEmpty()) {
+                            JSONObject doc = new JSONObject(resp);
+                            JSONObject fields = doc.optJSONObject("fields");
+                            String status = fields != null ? readJsonStr(fields, "status") : "";
+                            if (!status.isEmpty() && !"ringing".equals(status) && !"accepted".equals(status)) {
+                                SurCallEngine.recordEndedReceived(cleanCallId, System.currentTimeMillis());
+                                dismissIncomingCall(appCtx, cleanCallId, true);
+                                SurCallEngine.endCall(cleanCallId, "remote_" + status);
+                                SurBackPlugin.dispatchRemoteCallEndToWebView(cleanCallId, status);
+                                if (cleanCallId.equals(activeWatchCallId)) activeWatchCallId = "";
+                                return;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+            if (cleanCallId.equals(activeWatchCallId)) activeWatchCallId = "";
         });
     }
 
@@ -1122,10 +1223,18 @@ final class SurCallNotificationHelper {
         return forceRefresh ? "" : idToken;
     }
 
-    private static void patchCallStatusInFirestore(Context ctx, String callId, String status) {
+    static void patchCallStatusInFirestoreAsync(Context ctx, String callId, String status) {
+        if (ctx == null || callId == null || callId.trim().isEmpty()) return;
+        final Context appCtx = ctx.getApplicationContext();
+        final String cleanCallId = callId.trim();
+        final String safeStatus = (status != null && !status.trim().isEmpty()) ? status.trim() : "ended";
+        NETWORK_EXEC.execute(() -> patchCallStatusInFirestore(appCtx, cleanCallId, safeStatus));
+    }
+
+    static void patchCallStatusInFirestore(Context ctx, String callId, String status) {
         String uid = SurCallPrefs.getUid(ctx);
         String projectId = SurCallPrefs.getProjectId(ctx);
-        if (uid.isEmpty() || projectId.isEmpty()) return;
+        if (uid.isEmpty() || projectId.isEmpty() || callId == null || callId.trim().isEmpty()) return;
         String safeStatus = (status != null && !status.trim().isEmpty()) ? status.trim() : "rejected";
 
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -1137,7 +1246,7 @@ final class SurCallNotificationHelper {
                     "https://firestore.googleapis.com/v1/projects/"
                         + projectId
                         + "/databases/(default)/documents/calls/"
-                        + callId
+                        + Uri.encode(callId.trim())
                         + "?updateMask.fieldPaths=status&updateMask.fieldPaths=endedBy&updateMask.fieldPaths=updatedAt";
                 URL url = new URL(endpoint);
                 conn = (HttpURLConnection) url.openConnection();

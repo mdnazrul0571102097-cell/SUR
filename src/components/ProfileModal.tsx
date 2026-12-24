@@ -98,6 +98,7 @@ import {
   SUR_BUILD_DATE,
   SUR_BUILD_NUMBER,
   getLastAudioRouteDiagnostic,
+  getLastCallTimingDiagnosticSummary,
   getLastCameraDiagnostic,
   getLastPushTimingDiagnosticSummary,
 } from "../utils/diagnostics";
@@ -2315,6 +2316,7 @@ export function ProfileModal({
                   let audioInfo = getLastAudioRouteDiagnostic();
                   let pushInfo = getLastPushTimingDiagnosticSummary();
                   let camInfo = getLastCameraDiagnostic();
+                  let callTimingInfo = getLastCallTimingDiagnosticSummary();
                   try {
                     const cap = (
                       window as unknown as {
@@ -2328,6 +2330,7 @@ export function ProfileModal({
                                 routeDiag?: string;
                                 pushTimingDiag?: string;
                                 cameraDiag?: string;
+                                callTimingDiag?: string;
                               }>;
                             };
                           };
@@ -2348,12 +2351,18 @@ export function ProfileModal({
                     if (res?.cameraDiag) {
                       camInfo = res.cameraDiag;
                     }
+                    if (res?.callTimingDiag) {
+                      callTimingInfo = callTimingInfo
+                        ? `${callTimingInfo}\nnative: ${res.callTimingDiag}`
+                        : res.callTimingDiag;
+                    }
                   } catch {
                     // Fallback to stored local diagnostics
                   }
                   const lines = [
                     audioInfo ? `Audio: ${audioInfo}` : "",
                     pushInfo ? `Push: ${pushInfo}` : "",
+                    callTimingInfo ? `CallTiming: ${callTimingInfo}` : "",
                     camInfo ? `Camera: ${camInfo}` : "",
                   ].filter(Boolean);
                   setRouteDiagText(

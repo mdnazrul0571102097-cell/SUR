@@ -409,6 +409,12 @@ export function VoiceCallModal({
     });
   }, [peer, lowDataMode]);
 
+  // Signal native IncomingCallActivity handoff ONLY after VoiceCallModal is rendered (eliminates Home flash)
+  useLayoutEffect(() => {
+    if (!peer) return;
+    surCallEngine.notifyUiMounted(effectiveCallId);
+  }, [peer?.id, effectiveCallId]);
+
   // Initialize outgoing or incoming call through unified CallEngine
   useEffect(() => {
     mountedRef.current = true;
@@ -445,6 +451,14 @@ export function VoiceCallModal({
           autoAccept: autoAcceptRef.current,
           cameraUnavailableText: t.callModal.cameraUnavailable,
         });
+        if (!cancelled && mountedRef.current && autoAcceptRef.current) {
+          const key = callId || peer.id;
+          autoAcceptedForCallRef.current = key;
+          void surCallEngine.acceptIncoming({
+            permissionDeniedText: t.callModal.permissionDenied,
+            cameraUnavailableText: t.callModal.cameraUnavailable,
+          });
+        }
       } else {
         const createdId = await surCallEngine.startOutgoing({
           callId,
@@ -566,6 +580,21 @@ export function VoiceCallModal({
     peer,
     remoteEndNotice,
     rtcState,
+  ]);
+
+  // Ensure modal closes promptly when CallEngine transitions directly to ended
+  useEffect(() => {
+    if (!peer || engineSnap.state !== "ended" || remoteEndNotice || engineSnap.remoteEndStatus) {
+      return;
+    }
+    emitCloseOnce(false, false, false, engineSnap.endReason);
+  }, [
+    emitCloseOnce,
+    engineSnap.endReason,
+    engineSnap.remoteEndStatus,
+    engineSnap.state,
+    peer,
+    remoteEndNotice,
   ]);
 
   // Web-browser fallback stream bindings (no-op when native SurfaceViewRenderer is used)
@@ -807,7 +836,13 @@ export function VoiceCallModal({
 
   // Auto-accept when launched from native Android Lock-Screen / Heads-Up Answer button
   useEffect(() => {
-    if (!peer || !autoAccept || engineSnap.state !== "incoming") return;
+    if (
+      !peer ||
+      !autoAccept ||
+      (engineSnap.state !== "incoming" && engineSnap.state !== "connecting")
+    ) {
+      return;
+    }
     const key = effectiveCallId || peer.id;
     if (autoAcceptedForCallRef.current === key) return;
     autoAcceptedForCallRef.current = key;

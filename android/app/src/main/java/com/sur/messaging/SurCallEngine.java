@@ -72,8 +72,12 @@ import org.webrtc.audio.JavaAudioDeviceModule;
  */
 final class SurCallEngine {
     private static final String TAG = "SUR_CALL_ENGINE";
+    private static final String TIMING_TAG = "SUR_CALL_TIMING";
     private static final int SUR_BLUE = Color.parseColor("#167BE0");
     private static final long ROUTE_DEBOUNCE_MS = 180L;
+    private static final long ICE_CONNECT_TIMEOUT_MS = 10_000L;
+    private static final long ICE_DISCONNECT_GRACE_MS = 10_000L;
+    private static final Object ICE_WATCHDOG_TOKEN = new Object();
 
     enum State {
         IDLE,
@@ -135,8 +139,21 @@ final class SurCallEngine {
     private static int cameraRetryAttempt = 0;
     private static volatile boolean remoteDescriptionSet = false;
     private static final List<IceCandidate> queuedRemoteCandidates = new ArrayList<>();
+    private static volatile String lastAppliedRemoteSdp = "";
+    private static volatile boolean iceRestartAttempted = false;
+    private static volatile boolean lastNativeIceConnected = false;
+    private static volatile boolean lastNativeIceDisconnected = false;
     private static boolean localMediaPausedForRingback = false;
     private static volatile boolean dialToneRequested = false;
+
+    // SUR_CALL_TIMING proof metrics
+    private static volatile String timingCallId = "";
+    private static volatile String timingRole = "";
+    private static volatile long answerTappedAtMs = 0L;
+    private static volatile long engineStartedAtMs = 0L;
+    private static volatile long remoteDescriptionAtMs = 0L;
+    private static volatile long iceConnectedAtMs = 0L;
+    private static volatile long endedReceivedAtMs = 0L;
 
     // Audio focus & route state
     private static AudioFocusRequest callAudioFocusRequest = null;
@@ -340,6 +357,120 @@ final class SurCallEngine {
     private static void transitionStateLocked(State next, String reason) {
         currentState = next;
         emitStateChanged(activeCallId, next, reason);
+    }
+
+    private static void resetTimingForCall(String callId, String role) {
+        timingCallId = callId != null ? callId.trim() : "";
+        timingRole = role != null ? role.trim() : "";
+        answerTappedAtMs = 0L;
+        engineStartedAtMs = 0L;
+        remoteDescriptionAtMs = 0L;
+        iceConnectedAtMs = 0L;
+        endedReceivedAtMs = 0L;
+    }
+
+    static void recordEndedReceived(String callId, long ts) {
+        final String clean = callId != null ? callId.trim() : "";
+        if (clean.isEmpty()) return;
+        final long safeTs = ts > 0L ? ts : System.currentTimeMillis();
+        synchronized (ENGINE_LOCK) {
+            if (!timingCallId.isEmpty() && !clean.equals(timingCallId) && !clean.equals(activeCallId)) {
+                return;
+            }
+            if (timingCallId.isEmpty()) {
+                timingCallId = clean;
+            }
+            if (endedReceivedAtMs == 0L) {
+                endedReceivedAtMs = safeTs;
+                saveAndLogCallTiming();
+            }
+        }
+    }
+
+    private static void saveAndLogCallTiming() {
+        final String cid = timingCallId != null ? timingCallId : "";
+        if (cid.isEmpty()) return;
+        final String shortId = cid.length() > 8 ? cid.substring(cid.length() - 8) : cid;
+        final String role = (timingRole != null && !timingRole.isEmpty())
+            ? timingRole
+            : (activeRole != null && !activeRole.isEmpty() ? activeRole : "?");
+        StringBuilder sb = new StringBuilder();
+        sb.append("id=").append(shortId).append(" | role=").append(role);
+        if (answerTappedAtMs > 0L) sb.append(" | answerTappedAt=").append(answerTappedAtMs);
+        if (engineStartedAtMs > 0L) sb.append(" | engineStartedAt=").append(engineStartedAtMs);
+        if (remoteDescriptionAtMs > 0L) sb.append(" | remoteDescriptionAt=").append(remoteDescriptionAtMs);
+        if (iceConnectedAtMs > 0L) sb.append(" | iceConnectedAt=").append(iceConnectedAtMs);
+        if (endedReceivedAtMs > 0L) sb.append(" | endedReceivedAt=").append(endedReceivedAtMs);
+        if (answerTappedAtMs > 0L && iceConnectedAtMs >= answerTappedAtMs) {
+            sb.append(" | connectMs=").append(iceConnectedAtMs - answerTappedAtMs);
+        } else if (engineStartedAtMs > 0L && iceConnectedAtMs >= engineStartedAtMs) {
+            sb.append(" | connectMs=").append(iceConnectedAtMs - engineStartedAtMs);
+        }
+        final String summary = sb.toString();
+        Log.i(TIMING_TAG, summary);
+        Context ctx = appContext;
+        if (ctx != null) {
+            SurCrashStore.setCallTimingDiagnostics(ctx, summary);
+        }
+        JSObject ev = new JSObject();
+        ev.put("type", "timing");
+        ev.put("callId", cid);
+        ev.put("role", role);
+        if (answerTappedAtMs > 0L) ev.put("answerTappedAt", answerTappedAtMs);
+        if (engineStartedAtMs > 0L) ev.put("engineStartedAt", engineStartedAtMs);
+        if (remoteDescriptionAtMs > 0L) ev.put("remoteDescriptionAt", remoteDescriptionAtMs);
+        if (iceConnectedAtMs > 0L) ev.put("iceConnectedAt", iceConnectedAtMs);
+        if (endedReceivedAtMs > 0L) ev.put("endedReceivedAt", endedReceivedAtMs);
+        ev.put("summary", summary);
+        emitEvent(ev);
+    }
+
+    private static void cancelIceWatchdogLocked() {
+        getEngineHandler().removeCallbacksAndMessages(ICE_WATCHDOG_TOKEN);
+    }
+
+    private static void scheduleIceConnectWatchdogLocked(final String expectedCallId) {
+        if (expectedCallId == null || expectedCallId.isEmpty()) return;
+        cancelIceWatchdogLocked();
+        getEngineHandler().postAtTime(
+            () -> {
+                synchronized (ENGINE_LOCK) {
+                    if (!expectedCallId.equals(activeCallId) || peerConnection == null) return;
+                    if (currentState == State.IDLE || currentState == State.ENDED || currentState == State.CONNECTED) {
+                        return;
+                    }
+                    if (lastNativeIceConnected) return;
+                    if (!iceRestartAttempted) {
+                        Log.i(TIMING_TAG, "10s native ICE connect timeout -> single ICE restart (" + expectedCallId + ")");
+                        triggerIceRestartLocked(expectedCallId);
+                        scheduleFinalIceFailureCheckLocked(expectedCallId);
+                    } else {
+                        failAndCleanupLocked("ice_connect_timeout", "Call connection failed");
+                    }
+                }
+            },
+            ICE_WATCHDOG_TOKEN,
+            SystemClock.uptimeMillis() + ICE_CONNECT_TIMEOUT_MS
+        );
+    }
+
+    private static void scheduleFinalIceFailureCheckLocked(final String expectedCallId) {
+        if (expectedCallId == null || expectedCallId.isEmpty()) return;
+        cancelIceWatchdogLocked();
+        getEngineHandler().postAtTime(
+            () -> {
+                synchronized (ENGINE_LOCK) {
+                    if (!expectedCallId.equals(activeCallId) || peerConnection == null) return;
+                    if (currentState == State.IDLE || currentState == State.ENDED || currentState == State.CONNECTED) {
+                        return;
+                    }
+                    if (lastNativeIceConnected) return;
+                    failAndCleanupLocked("ice_connect_timeout", "Call connection failed");
+                }
+            },
+            ICE_WATCHDOG_TOKEN,
+            SystemClock.uptimeMillis() + ICE_CONNECT_TIMEOUT_MS
+        );
     }
 
     /**
@@ -857,6 +988,11 @@ final class SurCallEngine {
             cameraRetryAttempt = 0;
             remoteDescriptionSet = false;
             queuedRemoteCandidates.clear();
+            lastAppliedRemoteSdp = "";
+            iceRestartAttempted = false;
+            lastNativeIceConnected = false;
+            lastNativeIceDisconnected = false;
+            resetTimingForCall(cleanCallId, "callee");
             desiredAudioRoute = isVideo ? "speaker" : "earpiece";
             if (!isVideo && appContext != null) {
                 try {
@@ -1028,6 +1164,7 @@ final class SurCallEngine {
                 return false;
             }
 
+            cancelIceWatchdogLocked();
             activeCallId = cleanCallId;
             activeRole = "caller";
             activeIsVideo = isVideo;
@@ -1041,7 +1178,19 @@ final class SurCallEngine {
             cameraRetryAttempt = 0;
             remoteDescriptionSet = false;
             queuedRemoteCandidates.clear();
+            lastAppliedRemoteSdp = "";
+            iceRestartAttempted = false;
+            lastNativeIceConnected = false;
+            lastNativeIceDisconnected = false;
             localMediaPausedForRingback = true;
+            timingCallId = cleanCallId;
+            timingRole = "caller";
+            answerTappedAtMs = 0L;
+            engineStartedAtMs = System.currentTimeMillis();
+            remoteDescriptionAtMs = 0L;
+            iceConnectedAtMs = 0L;
+            endedReceivedAtMs = 0L;
+            saveAndLogCallTiming();
             desiredAudioRoute = isVideo ? "speaker" : "earpiece";
             if (!isVideo && appContext != null) {
                 try {
@@ -1054,6 +1203,8 @@ final class SurCallEngine {
             }
             transitionStateLocked(State.OUTGOING, "");
         }
+
+        SurCallNotificationHelper.watchActiveCallWhenBackgrounded(appContext, cleanCallId);
 
         getEngineHandler().post(() -> {
             if (!cleanCallId.equals(activeCallId) || currentState != State.OUTGOING) {
@@ -1141,6 +1292,7 @@ final class SurCallEngine {
                             rawOffer,
                             "offer",
                             "offerCreated",
+                            false,
                             false
                         );
                     });
@@ -1162,6 +1314,94 @@ final class SurCallEngine {
             }, offerConstraints);
         });
         return true;
+    }
+
+    /**
+     * Immediately warms audio/video engine when the user taps Answer on the native call UI
+     * BEFORE MainActivity/WebView finishes handoff, so connection & camera start with zero wasted ms.
+     */
+    static void onAnswerTappedFromUi(
+        Context ctx,
+        String callId,
+        boolean isVideo,
+        boolean lowDataMode,
+        long answerTappedAt
+    ) {
+        final String cleanCallId = callId != null ? callId.trim() : "";
+        if (ctx == null || cleanCallId.isEmpty()) return;
+        final long tapTs = answerTappedAt > 0L ? answerTappedAt : System.currentTimeMillis();
+
+        dialToneRequested = false;
+        SurCallNotificationHelper.stopNativeRingtoneAndVibration();
+
+        synchronized (ENGINE_LOCK) {
+            appContext = ctx.getApplicationContext();
+            if (currentState == State.ENDED) {
+                releaseActiveCallResourcesLocked("reset_before_answer_tap");
+            }
+            if ((currentState == State.CONNECTING || currentState == State.CONNECTED) && cleanCallId.equals(activeCallId)) {
+                if (answerTappedAtMs == 0L) {
+                    answerTappedAtMs = tapTs;
+                    saveAndLogCallTiming();
+                }
+                return;
+            }
+            if (currentState == State.OUTGOING) {
+                return;
+            }
+            if (currentState == State.INCOMING && !cleanCallId.equals(activeCallId)) {
+                releaseActiveCallResourcesLocked("replaced_by_answer_tap");
+            }
+            if (!cleanCallId.equals(activeCallId)) {
+                queuedRemoteCandidates.clear();
+                lastAppliedRemoteSdp = "";
+                iceRestartAttempted = false;
+                remoteDescriptionSet = false;
+                hasRemoteVideoFrame = false;
+                resetTimingForCall(cleanCallId, "callee");
+            }
+            activeCallId = cleanCallId;
+            activeRole = "callee";
+            activeIsVideo = isVideo;
+            activeLowDataMode = lowDataMode;
+            localMediaPausedForRingback = false;
+            lastNativeIceConnected = false;
+            lastNativeIceDisconnected = false;
+            desiredAudioRoute = isVideo ? "speaker" : "earpiece";
+            if (!isVideo && appContext != null) {
+                try {
+                    AudioManager amCheck = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+                    if (amCheck != null && isBluetoothAudioAvailableOrActive(appContext, amCheck)) {
+                        desiredAudioRoute = "bluetooth";
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            timingCallId = cleanCallId;
+            timingRole = "callee";
+            if (answerTappedAtMs == 0L) {
+                answerTappedAtMs = tapTs;
+            }
+            if (engineStartedAtMs == 0L) {
+                engineStartedAtMs = System.currentTimeMillis();
+            }
+            transitionStateLocked(State.CONNECTING, "answer_tapped");
+            saveAndLogCallTiming();
+        }
+
+        SurCallNotificationHelper.watchActiveCallWhenBackgrounded(appContext, cleanCallId);
+
+        getEngineHandler().post(() -> {
+            engageAudioFocusAndModeSync(appContext, isVideo);
+            synchronized (ENGINE_LOCK) {
+                if (!cleanCallId.equals(activeCallId)) return;
+                if (currentState != State.CONNECTING && currentState != State.CONNECTED) return;
+                if (!ensureFactoryInitializedLocked(appContext)) return;
+                if (isVideo && localVideoTrack == null) {
+                    startLocalCameraPreviewOnlyLocked();
+                }
+            }
+        });
     }
 
     /**
@@ -1194,7 +1434,10 @@ final class SurCallEngine {
             if (currentState == State.ENDED) {
                 releaseActiveCallResourcesLocked("reset_before_accept");
             }
-            if (currentState == State.CONNECTING || currentState == State.CONNECTED) {
+            // Allow entry when pre-warmed by onAnswerTappedFromUi (CONNECTING + peerConnection == null)
+            final boolean isPrewarmedSameCall =
+                currentState == State.CONNECTING && cleanCallId.equals(activeCallId) && peerConnection == null;
+            if ((currentState == State.CONNECTING || currentState == State.CONNECTED) && !isPrewarmedSameCall) {
                 if (cleanCallId.equals(activeCallId)) {
                     return true;
                 }
@@ -1209,6 +1452,11 @@ final class SurCallEngine {
                 releaseActiveCallResourcesLocked("replaced_by_accepted_call");
             }
 
+            final boolean sameActiveCall = cleanCallId.equals(activeCallId);
+            if (!sameActiveCall) {
+                queuedRemoteCandidates.clear();
+                resetTimingForCall(cleanCallId, "callee");
+            }
             activeCallId = cleanCallId;
             activeRole = "callee";
             activeIsVideo = isVideo;
@@ -1216,7 +1464,15 @@ final class SurCallEngine {
             localMediaPausedForRingback = false;
             hasRemoteVideoFrame = false;
             remoteDescriptionSet = false;
-            queuedRemoteCandidates.clear();
+            lastAppliedRemoteSdp = "";
+            iceRestartAttempted = false;
+            lastNativeIceConnected = false;
+            lastNativeIceDisconnected = false;
+            timingCallId = cleanCallId;
+            timingRole = "callee";
+            if (engineStartedAtMs == 0L) {
+                engineStartedAtMs = System.currentTimeMillis();
+            }
             desiredAudioRoute = isVideo ? "speaker" : "earpiece";
             if (!isVideo && appContext != null) {
                 try {
@@ -1228,7 +1484,10 @@ final class SurCallEngine {
                 }
             }
             transitionStateLocked(State.CONNECTING, "");
+            saveAndLogCallTiming();
         }
+
+        SurCallNotificationHelper.watchActiveCallWhenBackgrounded(appContext, cleanCallId);
 
         getEngineHandler().post(() -> {
             // Engage MODE_IN_COMMUNICATION & focus cleanly BEFORE PeerConnection starts audio capture
@@ -1276,7 +1535,13 @@ final class SurCallEngine {
                         synchronized (ENGINE_LOCK) {
                             if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
                             remoteDescriptionSet = true;
+                            lastAppliedRemoteSdp = cleanOffer.trim();
+                            if (remoteDescriptionAtMs == 0L) {
+                                remoteDescriptionAtMs = System.currentTimeMillis();
+                                saveAndLogCallTiming();
+                            }
                             flushRemoteIceCandidatesLocked();
+                            scheduleIceConnectWatchdogLocked(cleanCallId);
                             pcForAnswer = peerConnection;
                         }
 
@@ -1317,7 +1582,8 @@ final class SurCallEngine {
                                         rawAnswer,
                                         "answer",
                                         "answerCreated",
-                                        true
+                                        true,
+                                        false
                                     );
                                 });
                             }
@@ -1358,7 +1624,7 @@ final class SurCallEngine {
     }
 
     /**
-     * Applies caller's received SDP answer.
+     * Applies caller's received SDP answer (idempotent for initial answer and ICE-restart answers).
      * Stops any dial tone / ringtone BEFORE enabling PeerConnection mic capture.
      */
     static void applyRemoteAnswer(String callId, String sdp) {
@@ -1377,10 +1643,12 @@ final class SurCallEngine {
             final PeerConnection pcForAnswer;
             synchronized (ENGINE_LOCK) {
                 if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
-                if (remoteDescriptionSet) return;
+                if (cleanSdp.equals(lastAppliedRemoteSdp) && remoteDescriptionSet) return;
                 if (currentState == State.ENDED || currentState == State.IDLE) return;
 
-                transitionStateLocked(State.CONNECTING, "");
+                if (currentState == State.OUTGOING) {
+                    transitionStateLocked(State.CONNECTING, "");
+                }
                 pcForAnswer = peerConnection;
             }
 
@@ -1396,6 +1664,11 @@ final class SurCallEngine {
                         synchronized (ENGINE_LOCK) {
                             if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
                             remoteDescriptionSet = true;
+                            lastAppliedRemoteSdp = cleanSdp;
+                            if (remoteDescriptionAtMs == 0L) {
+                                remoteDescriptionAtMs = System.currentTimeMillis();
+                                saveAndLogCallTiming();
+                            }
                             localMediaPausedForRingback = false;
                             try {
                                 peerConnection.setAudioRecording(true);
@@ -1410,6 +1683,9 @@ final class SurCallEngine {
                             }
                             schedulePostConnectRouteAssertion();
                             flushRemoteIceCandidatesLocked();
+                            if (currentState != State.CONNECTED && !lastNativeIceConnected) {
+                                scheduleIceConnectWatchdogLocked(cleanCallId);
+                            }
                         }
                     });
                 }
@@ -1431,6 +1707,179 @@ final class SurCallEngine {
         });
     }
 
+    /**
+     * Applies a renegotiated remote Offer (e.g. caller's ICE-restart offer) on an active call
+     * and emits a fresh answer ("answerCreated", isRestart=true).
+     */
+    static void applyRemoteOfferForIceRestart(String callId, String offerSdp) {
+        final String cleanCallId = callId != null ? callId.trim() : "";
+        final String cleanSdp = offerSdp != null ? offerSdp.trim() : "";
+        if (cleanCallId.isEmpty() || cleanSdp.isEmpty()) return;
+
+        getEngineHandler().post(() -> {
+            final PeerConnection pcForOffer;
+            final boolean isVideo;
+            synchronized (ENGINE_LOCK) {
+                if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
+                if (currentState == State.IDLE || currentState == State.ENDED) return;
+                if (cleanSdp.equals(lastAppliedRemoteSdp)) return;
+                pcForOffer = peerConnection;
+                isVideo = activeIsVideo;
+            }
+
+            SessionDescription offer = new SessionDescription(
+                SessionDescription.Type.OFFER,
+                ensureSdpTrailingCrlf(cleanSdp)
+            );
+            breadcrumb("set_remote_restart");
+            pcForOffer.setRemoteDescription(new SdpObserver() {
+                @Override
+                public void onSetSuccess() {
+                    getEngineHandler().post(() -> {
+                        final PeerConnection pcForAnswer;
+                        synchronized (ENGINE_LOCK) {
+                            if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
+                            remoteDescriptionSet = true;
+                            lastAppliedRemoteSdp = cleanSdp;
+                            if (remoteDescriptionAtMs == 0L) {
+                                remoteDescriptionAtMs = System.currentTimeMillis();
+                                saveAndLogCallTiming();
+                            }
+                            flushRemoteIceCandidatesLocked();
+                            pcForAnswer = peerConnection;
+                        }
+
+                        MediaConstraints answerConstraints = new MediaConstraints();
+                        answerConstraints.mandatory.add(
+                            new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true")
+                        );
+                        answerConstraints.mandatory.add(
+                            new MediaConstraints.KeyValuePair("OfferToReceiveVideo", isVideo ? "true" : "false")
+                        );
+                        pcForAnswer.createAnswer(new SdpObserver() {
+                            @Override
+                            public void onCreateSuccess(SessionDescription sdp) {
+                                getEngineHandler().post(() -> {
+                                    final PeerConnection pcForSetLocal;
+                                    synchronized (ENGINE_LOCK) {
+                                        if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
+                                        if (sdp == null || sdp.description == null || sdp.description.trim().isEmpty()) {
+                                            return;
+                                        }
+                                        pcForSetLocal = peerConnection;
+                                    }
+                                    final String rawCrlf = ensureSdpTrailingCrlf(sdp.description);
+                                    final String tuned = optimizeSdpForSpeech(rawCrlf);
+                                    final SessionDescription tunedAnswer =
+                                        new SessionDescription(SessionDescription.Type.ANSWER, tuned);
+                                    final SessionDescription rawAnswer =
+                                        new SessionDescription(SessionDescription.Type.ANSWER, rawCrlf);
+                                    setLocalDescriptionWithFallback(
+                                        pcForSetLocal,
+                                        cleanCallId,
+                                        tunedAnswer,
+                                        rawAnswer,
+                                        "answer",
+                                        "answerCreated",
+                                        false,
+                                        true
+                                    );
+                                });
+                            }
+
+                            @Override public void onCreateFailure(String s) {}
+                            @Override public void onSetSuccess() {}
+                            @Override public void onSetFailure(String s) {}
+                        }, answerConstraints);
+                    });
+                }
+
+                @Override public void onSetFailure(String s) {}
+                @Override public void onCreateSuccess(SessionDescription d) {}
+                @Override public void onCreateFailure(String s) {}
+            }, offer);
+        });
+    }
+
+    static void triggerIceRestart(String callId) {
+        final String cleanCallId = callId != null ? callId.trim() : "";
+        getEngineHandler().post(() -> {
+            synchronized (ENGINE_LOCK) {
+                String targetId = !cleanCallId.isEmpty() ? cleanCallId : activeCallId;
+                if (targetId == null || targetId.isEmpty() || !targetId.equals(activeCallId)) {
+                    return;
+                }
+                triggerIceRestartLocked(targetId);
+            }
+        });
+    }
+
+    private static void triggerIceRestartLocked(final String expectedCallId) {
+        if (peerConnection == null || expectedCallId == null || !expectedCallId.equals(activeCallId)) {
+            return;
+        }
+        if (currentState == State.IDLE || currentState == State.ENDED || iceRestartAttempted) {
+            return;
+        }
+        iceRestartAttempted = true;
+        breadcrumb("ice_restart");
+
+        JSObject reconnectingEv = new JSObject();
+        reconnectingEv.put("type", "connectionState");
+        reconnectingEv.put("callId", expectedCallId);
+        reconnectingEv.put("rtcState", "reconnecting");
+        emitEvent(reconnectingEv);
+
+        if (!"caller".equals(activeRole)) {
+            return;
+        }
+        final PeerConnection pcForRestart = peerConnection;
+        final boolean isVideo = activeIsVideo;
+        getEngineHandler().post(() -> {
+            synchronized (ENGINE_LOCK) {
+                if (!expectedCallId.equals(activeCallId) || peerConnection != pcForRestart) return;
+                if (currentState == State.IDLE || currentState == State.ENDED) return;
+            }
+            MediaConstraints restartConstraints = new MediaConstraints();
+            restartConstraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"));
+            restartConstraints.mandatory.add(new MediaConstraints.KeyValuePair("OfferToReceiveVideo", isVideo ? "true" : "false"));
+            restartConstraints.mandatory.add(new MediaConstraints.KeyValuePair("IceRestart", "true"));
+            pcForRestart.createOffer(new SdpObserver() {
+                @Override
+                public void onCreateSuccess(SessionDescription sdp) {
+                    getEngineHandler().post(() -> {
+                        final PeerConnection pcForSetLocal;
+                        synchronized (ENGINE_LOCK) {
+                            if (!expectedCallId.equals(activeCallId) || peerConnection != pcForRestart) return;
+                            if (sdp == null || sdp.description == null || sdp.description.trim().isEmpty()) return;
+                            pcForSetLocal = peerConnection;
+                        }
+                        final String rawCrlf = ensureSdpTrailingCrlf(sdp.description);
+                        final String tuned = optimizeSdpForSpeech(rawCrlf);
+                        final SessionDescription tunedOffer =
+                            new SessionDescription(SessionDescription.Type.OFFER, tuned);
+                        final SessionDescription rawOffer =
+                            new SessionDescription(SessionDescription.Type.OFFER, rawCrlf);
+                        setLocalDescriptionWithFallback(
+                            pcForSetLocal,
+                            expectedCallId,
+                            tunedOffer,
+                            rawOffer,
+                            "offer",
+                            "offerCreated",
+                            false,
+                            true
+                        );
+                    });
+                }
+
+                @Override public void onCreateFailure(String s) {}
+                @Override public void onSetSuccess() {}
+                @Override public void onSetFailure(String s) {}
+            }, restartConstraints);
+        });
+    }
+
     private static void setLocalDescriptionWithFallback(
         PeerConnection pc,
         String expectedCallId,
@@ -1438,7 +1887,8 @@ final class SurCallEngine {
         SessionDescription rawFallbackDesc,
         String roleLabel,
         String eventType,
-        boolean assertRouteOnSuccess
+        boolean assertRouteOnSuccess,
+        boolean isRestart
     ) {
         if (pc == null || primaryDesc == null) return;
         final long setLocalStartMs = SystemClock.elapsedRealtime();
@@ -1458,6 +1908,7 @@ final class SurCallEngine {
                     ev.put("callId", expectedCallId);
                     ev.put("sdpType", roleLabel);
                     ev.put("sdp", primaryDesc.description);
+                    ev.put("isRestart", isRestart);
                     emitEvent(ev);
                 });
             }
@@ -1486,6 +1937,7 @@ final class SurCallEngine {
                                 ev.put("callId", expectedCallId);
                                 ev.put("sdpType", roleLabel);
                                 ev.put("sdp", rawFallbackDesc.description);
+                                ev.put("isRestart", isRestart);
                                 emitEvent(ev);
                             });
                         }
@@ -1552,12 +2004,14 @@ final class SurCallEngine {
 
         getEngineHandler().post(() -> {
             synchronized (ENGINE_LOCK) {
-                if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
+                if (!cleanCallId.equals(activeCallId)) return;
                 if (currentState == State.IDLE || currentState == State.ENDED) return;
                 try {
                     IceCandidate ice = new IceCandidate(safeMid, safeLineIndex, cleanCand);
-                    if (!remoteDescriptionSet) {
-                        queuedRemoteCandidates.add(ice);
+                    if (!remoteDescriptionSet || peerConnection == null) {
+                        if (queuedRemoteCandidates.size() < 120) {
+                            queuedRemoteCandidates.add(ice);
+                        }
                     } else {
                         peerConnection.addIceCandidate(ice);
                     }
@@ -1823,23 +2277,63 @@ final class SurCallEngine {
 
                 if (isConnected) {
                     breadcrumb("connected");
+                    lastNativeIceConnected = true;
+                    lastNativeIceDisconnected = false;
+                    iceRestartAttempted = false;
+                    cancelIceWatchdogLocked();
+                    if (iceConnectedAtMs == 0L) {
+                        iceConnectedAtMs = System.currentTimeMillis();
+                        saveAndLogCallTiming();
+                    }
                     if (currentState != State.CONNECTED) {
                         transitionStateLocked(State.CONNECTED, "");
                     }
+                    SurCallNotificationHelper.watchActiveCallWhenBackgrounded(appContext, expectedCallId);
                     schedulePostConnectRouteAssertion();
                     mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
                 } else if (isDisconnected) {
+                    lastNativeIceConnected = false;
+                    lastNativeIceDisconnected = true;
                     JSObject ev = new JSObject();
                     ev.put("type", "connectionState");
                     ev.put("callId", expectedCallId);
                     ev.put("rtcState", "reconnecting");
                     emitEvent(ev);
+
+                    cancelIceWatchdogLocked();
+                    getEngineHandler().postAtTime(
+                        () -> {
+                            synchronized (ENGINE_LOCK) {
+                                if (!expectedCallId.equals(activeCallId) || peerConnection == null) return;
+                                if (currentState == State.IDLE || currentState == State.ENDED) return;
+                                if (!lastNativeIceDisconnected || lastNativeIceConnected) return;
+                                if (!iceRestartAttempted) {
+                                    Log.i(TIMING_TAG, "10s disconnected -> single ICE restart (" + expectedCallId + ")");
+                                    triggerIceRestartLocked(expectedCallId);
+                                    scheduleFinalIceFailureCheckLocked(expectedCallId);
+                                } else {
+                                    failAndCleanupLocked("ice_disconnect_timeout", "Call connection failed");
+                                }
+                            }
+                        },
+                        ICE_WATCHDOG_TOKEN,
+                        SystemClock.uptimeMillis() + ICE_DISCONNECT_GRACE_MS
+                    );
                 } else if (isFailed) {
-                    JSObject ev = new JSObject();
-                    ev.put("type", "connectionState");
-                    ev.put("callId", expectedCallId);
-                    ev.put("rtcState", "failed");
-                    emitEvent(ev);
+                    lastNativeIceConnected = false;
+                    lastNativeIceDisconnected = true;
+                    if (!iceRestartAttempted) {
+                        Log.i(TIMING_TAG, "ICE failed -> single ICE restart (" + expectedCallId + ")");
+                        triggerIceRestartLocked(expectedCallId);
+                        scheduleFinalIceFailureCheckLocked(expectedCallId);
+                    } else {
+                        JSObject ev = new JSObject();
+                        ev.put("type", "connectionState");
+                        ev.put("callId", expectedCallId);
+                        ev.put("rtcState", "failed");
+                        emitEvent(ev);
+                        failAndCleanupLocked("ice_failed", "Call connection failed");
+                    }
                 }
             }
         });
@@ -2161,9 +2655,15 @@ final class SurCallEngine {
         String endedCallId = activeCallId;
         State prevState = currentState;
 
+        cancelIceWatchdogLocked();
         dialToneRequested = false;
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
         getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
+
+        if (prevState != State.IDLE && endedReceivedAtMs == 0L && !endedCallId.isEmpty()) {
+            endedReceivedAtMs = System.currentTimeMillis();
+            saveAndLogCallTiming();
+        }
 
         if (prevState != State.IDLE && prevState != State.ENDED) {
             currentState = State.ENDED;
@@ -2209,6 +2709,10 @@ final class SurCallEngine {
 
         queuedRemoteCandidates.clear();
         remoteDescriptionSet = false;
+        lastAppliedRemoteSdp = "";
+        iceRestartAttempted = false;
+        lastNativeIceConnected = false;
+        lastNativeIceDisconnected = false;
         localMediaPausedForRingback = false;
         activeIsVideo = false;
         activeMuted = false;
@@ -2235,7 +2739,8 @@ final class SurCallEngine {
     private static void failAndCleanupLocked(String code, String message) {
         String cid = activeCallId;
         emitError(cid, code, message);
-        releaseActiveCallResourcesLocked(code);
+        String endReason = "Call connection failed".equals(message) ? message : code;
+        releaseActiveCallResourcesLocked(endReason);
     }
 
     private static void flushRemoteIceCandidatesLocked() {

@@ -39,6 +39,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     private SurfaceViewRenderer videoPreviewRenderer;
     private ImageView avatarImageView;
     private TextView initialTextView;
+    private TextView subtitleTextView;
     private BroadcastReceiver dismissReceiver;
     private BroadcastReceiver avatarReceiver;
     private BroadcastReceiver handoffReadyReceiver;
@@ -229,6 +230,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         subtitle.setTextColor(Color.parseColor("#DBEAFE"));
         subtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         subtitle.setGravity(Gravity.CENTER);
+        subtitleTextView = subtitle;
         LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
@@ -449,10 +451,19 @@ public class IncomingCallActivity extends AppCompatActivity {
     }
 
     private void onAnswerTapped() {
+        if (answerLaunched) return;
         answerLaunched = true;
+        final long answerTappedAt = System.currentTimeMillis();
+        if (subtitleTextView != null) {
+            subtitleTextView.setText("Connecting...");
+        }
         SurCallNotificationHelper.setIncomingActivityResumed(callId, false);
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
         SurCrashStore.setBreadcrumb(this, "incoming_answer_tap");
+
+        // Start audio/video engine immediately BEFORE MainActivity opens so no time is wasted waiting for UI mount
+        SurCallEngine.initContext(this, SurBackPlugin::dispatchCallEngineEventToWebView);
+        SurCallEngine.onAnswerTappedFromUi(this, callId, "video".equals(callType), true, answerTappedAt);
 
         // Detach ONLY the incoming preview VideoSink while keeping camera/localVideoTrack alive for instant Answer
         releasePreviewRendererIfAny();
@@ -470,6 +481,7 @@ public class IncomingCallActivity extends AppCompatActivity {
         launch.putExtra(SurCallNotificationHelper.EXTRA_CALLER_NAME, callerName);
         launch.putExtra(SurCallNotificationHelper.EXTRA_CALLER_PHONE, callerPhone);
         launch.putExtra(SurCallNotificationHelper.EXTRA_CALL_TYPE, callType);
+        launch.putExtra(SurCallNotificationHelper.EXTRA_ANSWER_TAPPED_AT, answerTappedAt);
 
         // WhatsApp/imo behavior: launch MainActivity directly OVER the lock screen WITHOUT
         // calling requestDismissKeyguard() so answering never forces PIN/pattern unlock first.
@@ -484,7 +496,7 @@ public class IncomingCallActivity extends AppCompatActivity {
                     finish();
                 }
             };
-            mainHandler.postDelayed(answerFinishFallbackRunnable, 850L);
+            mainHandler.postDelayed(answerFinishFallbackRunnable, 4500L);
         } catch (Throwable t) {
             answerLaunched = false;
             SurCallNotificationHelper.dismissIncomingCall(this, callId, true);

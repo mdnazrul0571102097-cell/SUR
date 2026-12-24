@@ -80,6 +80,7 @@ public class SurFirebaseMessagingService extends FirebaseMessagingService {
         if (callId.isEmpty()) return;
         String reason = safe(data.get("reason"));
         if (reason.isEmpty()) reason = "caller_cancelled";
+        SurCallEngine.recordEndedReceived(callId, System.currentTimeMillis());
         SurCallNotificationHelper.dismissIncomingCall(this, callId, true);
         SurCallEngine.endCall(callId, reason);
         SurBackPlugin.dispatchRemoteCallEndToWebView(callId, reason);
