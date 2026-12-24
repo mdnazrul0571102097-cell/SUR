@@ -537,7 +537,13 @@ class SurCallEngineController {
     }
 
     if (type === "error") {
-      const msg = detail.message || detail.code || "Call error";
+      const rawMsg = detail.message || detail.code || "Call error";
+      const msg =
+        detail.code && !rawMsg.includes(detail.code)
+          ? `[${detail.code}] ${rawMsg}`
+          : rawMsg;
+      stopAllAppSounds();
+      setWebViewVideoTransparencyClass(false);
       if (
         this.pendingSdpPromise &&
         this.pendingSdpPromise.callId === (detail.callId || activeId)
@@ -798,167 +804,194 @@ class SurCallEngineController {
     const uid = activeUser.uid || params.caller.id;
     let offerSdp = "";
 
-    if (native && plugin?.startOutgoingCallEngine) {
-      const rtcCfg = buildRtcConfiguration();
-      const sdpPromise = this.waitForNativeSdp(callId, "offerCreated");
-      const startedRes = await plugin.startOutgoingCallEngine({
-        callId,
-        isVideo,
-        lowDataMode: params.lowDataMode,
-        iceServers: rtcCfg.iceServers,
-      });
+    try {
+      if (native && plugin?.startOutgoingCallEngine) {
+        const rtcCfg = buildRtcConfiguration();
+        const sdpPromise = this.waitForNativeSdp(callId, "offerCreated");
+        const startedRes = await plugin.startOutgoingCallEngine({
+          callId,
+          isVideo,
+          lowDataMode: params.lowDataMode,
+          iceServers: rtcCfg.iceServers,
+        });
+        if (this.runToken !== token) {
+          if (this.pendingSdpPromise?.callId === callId) {
+            clearTimeout(this.pendingSdpPromise.timer);
+            this.pendingSdpPromise = null;
+          }
+          return null;
+        }
+        if (startedRes && startedRes.ok === false) {
+          if (this.pendingSdpPromise?.callId === callId) {
+            clearTimeout(this.pendingSdpPromise.timer);
+            this.pendingSdpPromise = null;
+          }
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: "Could not start outgoing call",
+            endReason: "Could not start outgoing call",
+          });
+          return null;
+        }
+        offerSdp = await sdpPromise;
+      } else {
+        const stream = await this.acquireWebMedia(
+          { wantVideo: isVideo, wantAudio: true, facing: "user" },
+          params.permissionDeniedText,
+          params.cameraUnavailableText
+        );
+        if (this.runToken !== token || !stream) {
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: this.snapshot.errorNotice || params.permissionDeniedText,
+            endReason: params.permissionDeniedText,
+          });
+          return null;
+        }
+        offerSdp = await this.createWebOffer(callId, isVideo, stream);
+      }
+
       if (this.runToken !== token) return null;
-      if (startedRes && startedRes.ok === false) {
+
+      const gate = await checkRecipientAllowsDelivery(params.callee.id);
+      if (this.runToken !== token) return null;
+      if (!gate.allowed) {
         this.patchSnapshot({
           rtcState: "failed",
-          errorNotice: "Could not start outgoing call",
-          endReason: "Could not start outgoing call",
+          errorNotice: "[recipient_check] Call could not be completed.",
+          endReason: "Call could not be completed",
         });
+        await this.endCall("ended", "recipient_blocked");
         return null;
       }
-      offerSdp = await sdpPromise;
-    } else {
-      const stream = await this.acquireWebMedia(
-        { wantVideo: isVideo, wantAudio: true, facing: "user" },
-        params.permissionDeniedText,
-        params.cameraUnavailableText
-      );
-      if (this.runToken !== token || !stream) {
-        this.patchSnapshot({
-          rtcState: "failed",
-          errorNotice: this.snapshot.errorNotice || params.permissionDeniedText,
-          endReason: params.permissionDeniedText,
-        });
-        return null;
-      }
-      offerSdp = await this.createWebOffer(callId, isVideo, stream);
-    }
 
-    if (this.runToken !== token) return null;
+      const now = Date.now();
+      const callDoc: CallSignalDoc = {
+        id: callId,
+        callerId: uid,
+        calleeId: params.callee.id,
+        participantIds: [uid, params.callee.id],
+        callerName: (params.caller.name || "SUR User").slice(0, 60),
+        callerPhone: (params.caller.phone || "").slice(0, 24),
+        callerAvatar: sanitizeAvatarForSignal(params.caller.avatar),
+        callType: params.callType,
+        status: "ringing",
+        offer: {
+          type: "offer",
+          sdp: offerSdp,
+        },
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    const gate = await checkRecipientAllowsDelivery(params.callee.id);
-    if (this.runToken !== token) return null;
-    if (!gate.allowed) {
-      this.patchSnapshot({
-        rtcState: "failed",
-        errorNotice: "[recipient_check] Call could not be completed.",
-        endReason: "Call could not be completed",
+      // Background-clean stale ringing docs from this caller
+      void getDocs(
+        query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))
+      )
+        .then((snap) => {
+          for (const d of snap.docs) {
+            if (d.id === callId) continue;
+            const prev = d.data() as Partial<CallSignalDoc>;
+            if (
+              prev.status === "ringing" ||
+              now - (prev.updatedAt || 0) > STALE_CLEANUP_AGE_MS
+            ) {
+              void cleanupCallDocument(d.id);
+            }
+          }
+        })
+        .catch(() => {});
+
+      const callRef = doc(firebaseDb, "calls", callId);
+      await withNetworkTimeout(setDoc(callRef, callDoc), 15_000, "Call setup");
+      if (this.runToken !== token) return null;
+
+      sendHighPriorityPushBestEffort({
+        type: "call",
+        targetUserId: params.callee.id,
+        data: {
+          callId,
+          callerId: uid,
+          callerName: callDoc.callerName,
+          callerPhone: callDoc.callerPhone || "",
+          callType: params.callType,
+          callerAvatar:
+            callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http")
+              ? callDoc.callerAvatar.slice(0, 480)
+              : "",
+        },
       });
-      await this.endCall("ended", "recipient_blocked");
+
+      this.subscribeRemoteCandidates(callId, "caller");
+
+      this.unsubCallDoc = onSnapshot(
+        callRef,
+        async (snap) => {
+          if (this.runToken !== token || this.snapshot.callId !== callId) return;
+          if (!snap.exists()) {
+            stopAllAppSounds();
+            this.patchSnapshot({ remoteEndStatus: "ended" });
+            await this.endCall(undefined, "remote_deleted");
+            return;
+          }
+          const data = (snap.data() || {}) as Partial<CallSignalDoc>;
+          const status = data.status;
+
+          if (status && !isCallDocActiveStatus(status)) {
+            stopAllAppSounds();
+            this.patchSnapshot({ remoteEndStatus: status });
+            await this.endCall(undefined, `remote_${status}`);
+            return;
+          }
+
+          const remoteAnswerSdp =
+            typeof data.answer?.sdp === "string" ? data.answer.sdp.trim() : "";
+          if (!this.answerApplied && remoteAnswerSdp) {
+            this.answerApplied = true;
+            // Requirement 5: stop dialtone/ringtone SYNCHRONOUSLY BEFORE microphone capture starts
+            stopAllAppSounds();
+            this.patchSnapshot({
+              remoteAccepted: true,
+              state: "connecting",
+            });
+            if (this.snapshot.isNative) {
+              await getNativePlugin()?.applyRemoteAnswerEngine?.({
+                callId,
+                sdp: remoteAnswerSdp,
+              });
+            } else {
+              await this.applyWebRemoteAnswer(remoteAnswerSdp);
+            }
+          }
+        },
+        (err) => {
+          if (this.runToken !== token) return;
+          const msg = err?.message || "Call signaling error";
+          this.patchSnapshot({
+            rtcState: "failed",
+            errorNotice: msg,
+            endReason: msg,
+          });
+        }
+      );
+
+      return callId;
+    } catch (err) {
+      stopAllAppSounds();
+      setWebViewVideoTransparencyClass(false);
+      if (this.runToken === token) {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not start outgoing call";
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: this.snapshot.errorNotice || msg,
+          endReason: this.snapshot.endReason || msg,
+        });
+      }
       return null;
     }
-
-    const now = Date.now();
-    const callDoc: CallSignalDoc = {
-      id: callId,
-      callerId: uid,
-      calleeId: params.callee.id,
-      participantIds: [uid, params.callee.id],
-      callerName: (params.caller.name || "SUR User").slice(0, 60),
-      callerPhone: (params.caller.phone || "").slice(0, 24),
-      callerAvatar: sanitizeAvatarForSignal(params.caller.avatar),
-      callType: params.callType,
-      status: "ringing",
-      offer: {
-        type: "offer",
-        sdp: offerSdp,
-      },
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    // Background-clean stale ringing docs from this caller
-    void getDocs(
-      query(collection(firebaseDb, "calls"), where("callerId", "==", uid), limit(20))
-    )
-      .then((snap) => {
-        for (const d of snap.docs) {
-          if (d.id === callId) continue;
-          const prev = d.data() as Partial<CallSignalDoc>;
-          if (
-            prev.status === "ringing" ||
-            now - (prev.updatedAt || 0) > STALE_CLEANUP_AGE_MS
-          ) {
-            void cleanupCallDocument(d.id);
-          }
-        }
-      })
-      .catch(() => {});
-
-    const callRef = doc(firebaseDb, "calls", callId);
-    await withNetworkTimeout(setDoc(callRef, callDoc), 15_000, "Call setup");
-    if (this.runToken !== token) return null;
-
-    sendHighPriorityPushBestEffort({
-      type: "call",
-      targetUserId: params.callee.id,
-      data: {
-        callId,
-        callerId: uid,
-        callerName: callDoc.callerName,
-        callerPhone: callDoc.callerPhone || "",
-        callType: params.callType,
-        callerAvatar:
-          callDoc.callerAvatar && callDoc.callerAvatar.startsWith("http")
-            ? callDoc.callerAvatar.slice(0, 480)
-            : "",
-      },
-    });
-
-    this.subscribeRemoteCandidates(callId, "caller");
-
-    this.unsubCallDoc = onSnapshot(
-      callRef,
-      async (snap) => {
-        if (this.runToken !== token || this.snapshot.callId !== callId) return;
-        if (!snap.exists()) {
-          stopAllAppSounds();
-          this.patchSnapshot({ remoteEndStatus: "ended" });
-          await this.endCall(undefined, "remote_deleted");
-          return;
-        }
-        const data = (snap.data() || {}) as Partial<CallSignalDoc>;
-        const status = data.status;
-
-        if (status && !isCallDocActiveStatus(status)) {
-          stopAllAppSounds();
-          this.patchSnapshot({ remoteEndStatus: status });
-          await this.endCall(undefined, `remote_${status}`);
-          return;
-        }
-
-        const remoteAnswerSdp =
-          typeof data.answer?.sdp === "string" ? data.answer.sdp.trim() : "";
-        if (!this.answerApplied && remoteAnswerSdp) {
-          this.answerApplied = true;
-          // Requirement 5: stop dialtone/ringtone SYNCHRONOUSLY BEFORE microphone capture starts
-          stopAllAppSounds();
-          this.patchSnapshot({
-            remoteAccepted: true,
-            state: "connecting",
-          });
-          if (this.snapshot.isNative) {
-            await getNativePlugin()?.applyRemoteAnswerEngine?.({
-              callId,
-              sdp: remoteAnswerSdp,
-            });
-          } else {
-            await this.applyWebRemoteAnswer(remoteAnswerSdp);
-          }
-        }
-      },
-      (err) => {
-        if (this.runToken !== token) return;
-        const msg = err?.message || "Call signaling error";
-        this.patchSnapshot({
-          rtcState: "failed",
-          errorNotice: msg,
-          endReason: msg,
-        });
-      }
-    );
-
-    return callId;
   }
 
   /**

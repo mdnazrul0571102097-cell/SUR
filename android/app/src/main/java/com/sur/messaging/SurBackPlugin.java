@@ -428,12 +428,22 @@ public class SurBackPlugin extends Plugin {
 
     @PluginMethod
     public void startOutgoingRingback(PluginCall call) {
-        // Handled by single safe dial tone mixer; no ToneGenerator or competing native AudioTrack.
+        try {
+            Context ctx = getContext();
+            if (ctx != null) {
+                SurCallEngine.startOutgoingDialToneWhenReady(ctx);
+            }
+        } catch (Throwable ignored) {
+        }
         call.resolve();
     }
 
     @PluginMethod
     public void stopOutgoingRingback(PluginCall call) {
+        try {
+            SurCallEngine.stopOutgoingDialTone();
+        } catch (Throwable ignored) {
+        }
         call.resolve();
     }
 

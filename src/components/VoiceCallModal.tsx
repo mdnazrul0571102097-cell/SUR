@@ -460,7 +460,7 @@ export function VoiceCallModal({
       }
     };
 
-    void startCallFlow();
+    void startCallFlow().catch(() => {});
 
     const handleDeviceChange = () => {
       void refreshAudioOutputs();
@@ -537,6 +537,7 @@ export function VoiceCallModal({
     if (!peer || rtcState !== "failed" || remoteEndNotice || engineSnap.remoteEndStatus) {
       return;
     }
+    stopAllAppSounds();
     const timer = window.setTimeout(() => {
       if (!mountedRef.current || closedOnceRef.current) return;
       const reason =
@@ -546,7 +547,7 @@ export function VoiceCallModal({
       const wasOutgoing = phaseRef.current === "outgoing";
       void surCallEngine.endCall("ended", reason);
       emitCloseOnce(wasOutgoing, false, false, reason);
-    }, 3200);
+    }, 1800);
     return () => window.clearTimeout(timer);
   }, [
     emitCloseOnce,
@@ -589,6 +590,9 @@ export function VoiceCallModal({
     engineSnap.isNative &&
       isVideo &&
       !minimized &&
+      engineSnap.state !== "idle" &&
+      engineSnap.state !== "ended" &&
+      rtcState !== "failed" &&
       (showSelfFullScreen
         ? hasLiveVideo && !cameraOff
         : phase === "active" && hasRemoteVideo)
@@ -598,6 +602,9 @@ export function VoiceCallModal({
     engineSnap.isNative &&
       isVideo &&
       !minimized &&
+      engineSnap.state !== "idle" &&
+      engineSnap.state !== "ended" &&
+      rtcState !== "failed" &&
       phase === "active" &&
       nativeMainVideoVisible &&
       (swappedVideo ? hasRemoteVideo : hasLiveVideo && !cameraOff)
@@ -685,9 +692,12 @@ export function VoiceCallModal({
     if (
       !peer ||
       phase === "active" ||
+      engineSnap.state === "ended" ||
+      engineSnap.state === "idle" ||
       engineSnap.remoteAccepted ||
-      engineSnap.state === "connecting" && engineSnap.direction === "incoming" ||
+      (engineSnap.state === "connecting" && engineSnap.direction === "incoming") ||
       rtcState === "connected" ||
+      rtcState === "failed" ||
       ringElapsed >= CALL_RING_TIMEOUT_SEC
     ) {
       return;
@@ -835,6 +845,13 @@ export function VoiceCallModal({
         }
       }
       setAudioSheetOpen(false);
+      if (
+        engineSnap.state === "ended" ||
+        engineSnap.state === "idle" ||
+        rtcState === "failed"
+      ) {
+        return;
+      }
 
       const res = await surCallEngine.setAudioOutput(mode);
       if (!mountedRef.current) return;
@@ -869,7 +886,7 @@ export function VoiceCallModal({
         }, 120);
       }
     },
-    [applySinkId, engineSnap.isNative]
+    [applySinkId, engineSnap.isNative, engineSnap.state, rtcState]
   );
 
   const handleQuickReplySelect = useCallback(

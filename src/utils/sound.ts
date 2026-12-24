@@ -715,6 +715,7 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
   let pauseTimer: ReturnType<typeof setTimeout> | null = null;
   let active = true;
   let webFallbackStarted = false;
+  let usedNativeDialTone = false;
   let dialAudio: HTMLAudioElement | null = null;
 
   const dialPulse: ToneStep[] = [
@@ -736,29 +737,39 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
   const startWebFallback = () => {
     if (!active || webFallbackStarted) return;
     webFallbackStarted = true;
+    const wavUrl = getOutgoingDialToneWavUrl();
+    if (wavUrl && typeof Audio !== "undefined") {
+      try {
+        const audio = new Audio(wavUrl);
+        audio.loop = true;
+        audio.volume = 0.35;
+        audio.preload = "auto";
+        dialAudio = audio;
+        audio.onerror = () => {
+          if (!active) return;
+          audio.onerror = null;
+          playCycle();
+        };
+        audio.play().catch(() => {
+          if (!active) return;
+          playCycle();
+        });
+        return;
+      } catch {
+        // Fallback to Web Audio oscillator
+      }
+    }
     playCycle();
   };
 
-  const wavUrl = getOutgoingDialToneWavUrl();
-  if (wavUrl && typeof Audio !== "undefined") {
-    try {
-      const audio = new Audio(wavUrl);
-      audio.loop = true;
-      audio.volume = 0.35;
-      audio.preload = "auto";
-      dialAudio = audio;
-      audio.onerror = () => {
-        if (!active) return;
-        audio.onerror = null;
-        startWebFallback();
-      };
-      audio.play().catch(() => {
-        if (!active) return;
-        startWebFallback();
-      });
-    } catch {
+  const nativePlugin = getNativeRingtonePlugin();
+  if (nativePlugin?.startOutgoingRingback) {
+    usedNativeDialTone = true;
+    void Promise.resolve(nativePlugin.startOutgoingRingback()).catch(() => {
+      if (!active) return;
+      usedNativeDialTone = false;
       startWebFallback();
-    }
+    });
   } else {
     startWebFallback();
   }
@@ -777,6 +788,13 @@ export function startOutgoingDialTone(callSoundEnabled: boolean): () => void {
       dialAudio = null;
     }
     stopCurrent();
+    if (usedNativeDialTone) {
+      try {
+        void nativePlugin?.stopOutgoingRingback?.();
+      } catch {
+        // Ignore
+      }
+    }
   });
 }
 

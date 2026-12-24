@@ -135,6 +135,7 @@ final class SurCallEngine {
     private static volatile boolean remoteDescriptionSet = false;
     private static final List<IceCandidate> queuedRemoteCandidates = new ArrayList<>();
     private static boolean localMediaPausedForRingback = false;
+    private static volatile boolean dialToneRequested = false;
 
     // Audio focus & route state
     private static AudioFocusRequest callAudioFocusRequest = null;
@@ -409,11 +410,19 @@ final class SurCallEngine {
             }
 
             if (peerConnectionFactory == null) {
-                EglBase.Context eglCtx = rootEglBase.getEglBaseContext();
-                DefaultVideoEncoderFactory encoderFactory =
-                    new DefaultVideoEncoderFactory(eglCtx, true, true);
-                DefaultVideoDecoderFactory decoderFactory =
-                    new DefaultVideoDecoderFactory(eglCtx);
+                EglBase.Context eglCtx = rootEglBase != null ? rootEglBase.getEglBaseContext() : null;
+                DefaultVideoEncoderFactory encoderFactory;
+                DefaultVideoDecoderFactory decoderFactory;
+                try {
+                    encoderFactory = eglCtx != null
+                        ? new DefaultVideoEncoderFactory(eglCtx, true, true)
+                        : new DefaultVideoEncoderFactory(null, false, false);
+                    decoderFactory = new DefaultVideoDecoderFactory(eglCtx);
+                } catch (Throwable videoFactoryErr) {
+                    Log.w(TAG, "Hardware video factory init failed, falling back to software", videoFactoryErr);
+                    encoderFactory = new DefaultVideoEncoderFactory(null, false, false);
+                    decoderFactory = new DefaultVideoDecoderFactory(null);
+                }
 
                 peerConnectionFactory = PeerConnectionFactory.builder()
                     .setAudioDeviceModule(audioDeviceModule)
@@ -784,6 +793,16 @@ final class SurCallEngine {
         }
 
         getEngineHandler().post(() -> {
+            if (!cleanCallId.equals(activeCallId) || currentState != State.OUTGOING) {
+                return;
+            }
+            // Engage AudioFocus + MODE_IN_COMMUNICATION + initial route IMMEDIATELY before camera/PC setup
+            // so outgoing dial tone starts on earpiece (audio) or speaker (video) with zero loudspeaker burst.
+            engageAudioFocusAndModeSync(appContext, isVideo);
+            if (dialToneRequested && currentState == State.OUTGOING && cleanCallId.equals(activeCallId)) {
+                SurCallNotificationHelper.startNativeOutgoingDialTone(appContext);
+            }
+
             final PeerConnection pcForOffer;
             synchronized (ENGINE_LOCK) {
                 if (currentState != State.OUTGOING || !cleanCallId.equals(activeCallId)) {
@@ -815,10 +834,6 @@ final class SurCallEngine {
                 pcForOffer = peerConnection;
             }
 
-            // Engage AudioFocus + MODE_IN_COMMUNICATION + initial route (earpiece for audio, speaker for video)
-            // without starting microphone capture yet.
-            engageAudioFocusAndModeSync(appContext, isVideo);
-
             if (pcForOffer == null || !cleanCallId.equals(activeCallId)) {
                 return;
             }
@@ -837,47 +852,30 @@ final class SurCallEngine {
                     getEngineHandler().post(() -> {
                         final PeerConnection pcForSetLocal;
                         synchronized (ENGINE_LOCK) {
-                            if (!cleanCallId.equals(activeCallId) || peerConnection == null || sdp == null) {
+                            if (!cleanCallId.equals(activeCallId) || peerConnection == null) {
+                                return;
+                            }
+                            if (sdp == null || sdp.description == null || sdp.description.trim().isEmpty()) {
+                                failAndCleanupLocked("create_offer_empty", "Empty offer SDP generated");
                                 return;
                             }
                             pcForSetLocal = peerConnection;
                         }
-                        String tuned = optimizeSdpForSpeech(sdp.description);
-                        final SessionDescription finalOffer = new SessionDescription(SessionDescription.Type.OFFER, tuned);
-                        final long setLocalStartMs = SystemClock.elapsedRealtime();
-                        breadcrumb("set_local_start");
-                        pcForSetLocal.setLocalDescription(new SdpObserver() {
-                            @Override
-                            public void onSetSuccess() {
-                                final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
-                                getEngineHandler().post(() -> {
-                                    if (!cleanCallId.equals(activeCallId)) return;
-                                    recordSetLocalDoneBreadcrumb("offer", elapsedMs);
-                                    JSObject ev = new JSObject();
-                                    ev.put("type", "offerCreated");
-                                    ev.put("callId", cleanCallId);
-                                    ev.put("sdpType", "offer");
-                                    ev.put("sdp", finalOffer.description);
-                                    emitEvent(ev);
-                                });
-                            }
-
-                            @Override
-                            public void onSetFailure(String err) {
-                                final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
-                                getEngineHandler().post(() -> {
-                                    synchronized (ENGINE_LOCK) {
-                                        if (cleanCallId.equals(activeCallId)) {
-                                            breadcrumb("set_local_fail_" + elapsedMs + "ms");
-                                            failAndCleanupLocked("set_local_failed", err);
-                                        }
-                                    }
-                                });
-                            }
-
-                            @Override public void onCreateSuccess(SessionDescription d) {}
-                            @Override public void onCreateFailure(String s) {}
-                        }, finalOffer);
+                        final String rawCrlf = ensureSdpTrailingCrlf(sdp.description);
+                        final String tuned = optimizeSdpForSpeech(rawCrlf);
+                        final SessionDescription tunedOffer =
+                            new SessionDescription(SessionDescription.Type.OFFER, tuned);
+                        final SessionDescription rawOffer =
+                            new SessionDescription(SessionDescription.Type.OFFER, rawCrlf);
+                        setLocalDescriptionWithFallback(
+                            pcForSetLocal,
+                            cleanCallId,
+                            tunedOffer,
+                            rawOffer,
+                            "offer",
+                            "offerCreated",
+                            false
+                        );
                     });
                 }
 
@@ -921,6 +919,7 @@ final class SurCallEngine {
         }
 
         // Stop any incoming ringtone & vibration SYNCHRONOUSLY before microphone starts
+        dialToneRequested = false;
         SurCallNotificationHelper.dismissIncomingCall(ctx, cleanCallId, true);
 
         synchronized (ENGINE_LOCK) {
@@ -996,7 +995,10 @@ final class SurCallEngine {
                 return;
             }
 
-            SessionDescription remoteOffer = new SessionDescription(SessionDescription.Type.OFFER, cleanOffer);
+            SessionDescription remoteOffer = new SessionDescription(
+                SessionDescription.Type.OFFER,
+                ensureSdpTrailingCrlf(cleanOffer)
+            );
             breadcrumb("set_remote");
             // Never hold ENGINE_LOCK across WebRTC JNI setRemoteDescription/createAnswer/setLocalDescription
             pcForRemote.setRemoteDescription(new SdpObserver() {
@@ -1026,49 +1028,30 @@ final class SurCallEngine {
                                 getEngineHandler().post(() -> {
                                     final PeerConnection pcForSetLocal;
                                     synchronized (ENGINE_LOCK) {
-                                        if (!cleanCallId.equals(activeCallId) || peerConnection == null || sdp == null) {
+                                        if (!cleanCallId.equals(activeCallId) || peerConnection == null) {
+                                            return;
+                                        }
+                                        if (sdp == null || sdp.description == null || sdp.description.trim().isEmpty()) {
+                                            failAndCleanupLocked("create_answer_empty", "Empty answer SDP generated");
                                             return;
                                         }
                                         pcForSetLocal = peerConnection;
                                     }
-                                    String tuned = optimizeSdpForSpeech(sdp.description);
-                                    final SessionDescription finalAnswer =
+                                    final String rawCrlf = ensureSdpTrailingCrlf(sdp.description);
+                                    final String tuned = optimizeSdpForSpeech(rawCrlf);
+                                    final SessionDescription tunedAnswer =
                                         new SessionDescription(SessionDescription.Type.ANSWER, tuned);
-                                    final long setLocalStartMs = SystemClock.elapsedRealtime();
-                                    breadcrumb("set_local_start");
-                                    pcForSetLocal.setLocalDescription(new SdpObserver() {
-                                        @Override
-                                        public void onSetSuccess() {
-                                            final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
-                                            getEngineHandler().post(() -> {
-                                                if (!cleanCallId.equals(activeCallId)) return;
-                                                recordSetLocalDoneBreadcrumb("answer", elapsedMs);
-                                                schedulePostConnectRouteAssertion();
-                                                JSObject ev = new JSObject();
-                                                ev.put("type", "answerCreated");
-                                                ev.put("callId", cleanCallId);
-                                                ev.put("sdpType", "answer");
-                                                ev.put("sdp", finalAnswer.description);
-                                                emitEvent(ev);
-                                            });
-                                        }
-
-                                        @Override
-                                        public void onSetFailure(String err) {
-                                            final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
-                                            getEngineHandler().post(() -> {
-                                                synchronized (ENGINE_LOCK) {
-                                                    if (cleanCallId.equals(activeCallId)) {
-                                                        breadcrumb("set_local_fail_" + elapsedMs + "ms");
-                                                        failAndCleanupLocked("set_local_failed", err);
-                                                    }
-                                                }
-                                            });
-                                        }
-
-                                        @Override public void onCreateSuccess(SessionDescription d) {}
-                                        @Override public void onCreateFailure(String s) {}
-                                    }, finalAnswer);
+                                    final SessionDescription rawAnswer =
+                                        new SessionDescription(SessionDescription.Type.ANSWER, rawCrlf);
+                                    setLocalDescriptionWithFallback(
+                                        pcForSetLocal,
+                                        cleanCallId,
+                                        tunedAnswer,
+                                        rawAnswer,
+                                        "answer",
+                                        "answerCreated",
+                                        true
+                                    );
                                 });
                             }
 
@@ -1116,7 +1099,8 @@ final class SurCallEngine {
         final String cleanSdp = sdp != null ? sdp.trim() : "";
         if (cleanCallId.isEmpty() || cleanSdp.isEmpty()) return;
 
-        // Ensure ringback/ringtone is stopped BEFORE microphone starts
+        // Ensure ringback/dialtone is stopped SYNCHRONOUSLY BEFORE microphone starts
+        dialToneRequested = false;
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
 
         getEngineHandler().post(() -> {
@@ -1133,7 +1117,10 @@ final class SurCallEngine {
                 pcForAnswer = peerConnection;
             }
 
-            SessionDescription answer = new SessionDescription(SessionDescription.Type.ANSWER, cleanSdp);
+            SessionDescription answer = new SessionDescription(
+                SessionDescription.Type.ANSWER,
+                ensureSdpTrailingCrlf(cleanSdp)
+            );
             breadcrumb("set_remote");
             pcForAnswer.setRemoteDescription(new SdpObserver() {
                 @Override
@@ -1175,6 +1162,99 @@ final class SurCallEngine {
                 @Override public void onCreateFailure(String s) {}
             }, answer);
         });
+    }
+
+    private static void setLocalDescriptionWithFallback(
+        PeerConnection pc,
+        String expectedCallId,
+        SessionDescription primaryDesc,
+        SessionDescription rawFallbackDesc,
+        String roleLabel,
+        String eventType,
+        boolean assertRouteOnSuccess
+    ) {
+        if (pc == null || primaryDesc == null) return;
+        final long setLocalStartMs = SystemClock.elapsedRealtime();
+        breadcrumb("set_local_start");
+        pc.setLocalDescription(new SdpObserver() {
+            @Override
+            public void onSetSuccess() {
+                final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                getEngineHandler().post(() -> {
+                    if (!expectedCallId.equals(activeCallId)) return;
+                    recordSetLocalDoneBreadcrumb(roleLabel, elapsedMs);
+                    if (assertRouteOnSuccess) {
+                        schedulePostConnectRouteAssertion();
+                    }
+                    JSObject ev = new JSObject();
+                    ev.put("type", eventType);
+                    ev.put("callId", expectedCallId);
+                    ev.put("sdpType", roleLabel);
+                    ev.put("sdp", primaryDesc.description);
+                    emitEvent(ev);
+                });
+            }
+
+            @Override
+            public void onSetFailure(String err) {
+                final boolean canRetryRaw =
+                    rawFallbackDesc != null
+                        && rawFallbackDesc.description != null
+                        && !rawFallbackDesc.description.equals(primaryDesc.description);
+                if (canRetryRaw) {
+                    Log.w(TAG, "Primary tuned setLocalDescription failed (" + err + "), retrying unmodified SDP");
+                    breadcrumb("set_local_retry_raw");
+                    pc.setLocalDescription(new SdpObserver() {
+                        @Override
+                        public void onSetSuccess() {
+                            final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                            getEngineHandler().post(() -> {
+                                if (!expectedCallId.equals(activeCallId)) return;
+                                recordSetLocalDoneBreadcrumb(roleLabel + "_raw", elapsedMs);
+                                if (assertRouteOnSuccess) {
+                                    schedulePostConnectRouteAssertion();
+                                }
+                                JSObject ev = new JSObject();
+                                ev.put("type", eventType);
+                                ev.put("callId", expectedCallId);
+                                ev.put("sdpType", roleLabel);
+                                ev.put("sdp", rawFallbackDesc.description);
+                                emitEvent(ev);
+                            });
+                        }
+
+                        @Override
+                        public void onSetFailure(String rawErr) {
+                            final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                            getEngineHandler().post(() -> {
+                                synchronized (ENGINE_LOCK) {
+                                    if (expectedCallId.equals(activeCallId)) {
+                                        breadcrumb("set_local_fail_" + elapsedMs + "ms");
+                                        failAndCleanupLocked("set_local_failed", rawErr);
+                                    }
+                                }
+                            });
+                        }
+
+                        @Override public void onCreateSuccess(SessionDescription d) {}
+                        @Override public void onCreateFailure(String s) {}
+                    }, rawFallbackDesc);
+                    return;
+                }
+                final long elapsedMs = Math.max(0L, SystemClock.elapsedRealtime() - setLocalStartMs);
+                getEngineHandler().post(() -> {
+                    synchronized (ENGINE_LOCK) {
+                        if (expectedCallId.equals(activeCallId)) {
+                            breadcrumb("set_local_fail_" + elapsedMs + "ms");
+                            failAndCleanupLocked("set_local_failed", err);
+                        }
+                    }
+                });
+            }
+
+            @Override public void onCreateSuccess(SessionDescription d) {}
+            @Override public void onCreateFailure(String s) {}
+        }, primaryDesc);
     }
 
     private static void recordSetLocalDoneBreadcrumb(String role, long elapsedMs) {
@@ -1692,6 +1772,8 @@ final class SurCallEngine {
     }
 
     private static void stopAndReleaseVideoCaptureLocked() {
+        boolean hadLocal = hasLocalVideoFrame;
+        boolean hadRemote = hasRemoteVideoFrame;
         if (boundProbeTrack != null) {
             try {
                 boundProbeTrack.removeSink(remoteFrameProbeSink);
@@ -1703,11 +1785,21 @@ final class SurCallEngine {
         hasRemoteVideoFrame = false;
 
         stopLocalCaptureOnlyLocked();
+        if (hadLocal) {
+            emitSimple("localVideoState", "hasLocalVideo", false);
+        }
+        if (hadRemote) {
+            emitSimple("remoteVideoState", "hasRemoteVideo", false);
+        }
     }
 
     private static void releaseActiveCallResourcesLocked(String reason) {
         String endedCallId = activeCallId;
         State prevState = currentState;
+
+        dialToneRequested = false;
+        SurCallNotificationHelper.stopNativeRingtoneAndVibration();
+        getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
 
         if (prevState != State.IDLE && prevState != State.ENDED) {
             currentState = State.ENDED;
@@ -1902,10 +1994,21 @@ final class SurCallEngine {
         return null;
     }
 
+    private static String ensureSdpTrailingCrlf(String sdp) {
+        if (sdp == null) return "";
+        String norm = sdp.replace("\r\n", "\n").replace("\r", "\n");
+        while (norm.endsWith("\n")) {
+            norm = norm.substring(0, norm.length() - 1);
+        }
+        if (norm.isEmpty()) return "";
+        return norm.replace("\n", "\r\n") + "\r\n";
+    }
+
     private static String optimizeSdpForSpeech(String sdp) {
-        if (sdp == null || sdp.isEmpty()) return sdp != null ? sdp : "";
+        String safe = ensureSdpTrailingCrlf(sdp);
+        if (safe.isEmpty()) return "";
         try {
-            String[] lines = sdp.split("\r\n");
+            String[] lines = safe.split("\r\n", -1);
             String opusPayload = null;
             for (String line : lines) {
                 if (line.startsWith("a=rtpmap:") && line.toLowerCase(Locale.US).contains("opus/48000")) {
@@ -1917,23 +2020,23 @@ final class SurCallEngine {
                     }
                 }
             }
-            if (opusPayload == null) return sdp;
+            if (opusPayload == null) return safe;
             String prefix = "a=fmtp:" + opusPayload + " ";
             StringBuilder out = new StringBuilder();
-            for (int i = 0; i < lines.length; i++) {
-                String line = lines[i];
+            for (String rawLine : lines) {
+                if (rawLine == null || rawLine.isEmpty()) continue;
+                String line = rawLine;
                 if (line.startsWith(prefix)) {
                     String params = line.substring(prefix.length()).trim();
                     if (!params.contains("useinbandfec=")) params = params.isEmpty() ? "useinbandfec=1" : params + ";useinbandfec=1";
                     if (!params.contains("usedtx=")) params = params + ";usedtx=1";
                     line = prefix + params;
                 }
-                if (i > 0) out.append("\r\n");
-                out.append(line);
+                out.append(line).append("\r\n");
             }
-            return out.toString();
+            return out.length() > 0 ? out.toString() : safe;
         } catch (Throwable ignored) {
-            return sdp;
+            return safe;
         }
     }
 
@@ -2219,6 +2322,33 @@ final class SurCallEngine {
         }
     }
 
+    static void startOutgoingDialToneWhenReady(Context ctx) {
+        final Context safeCtx = ctx != null ? ctx.getApplicationContext() : appContext;
+        if (safeCtx == null) return;
+        dialToneRequested = true;
+        getAudioRouteHandler().postAtTime(
+            () -> {
+                if (!dialToneRequested || currentState != State.OUTGOING || !localMediaPausedForRingback) {
+                    return;
+                }
+                if (!audioMediaActive) {
+                    engageAudioFocusAndModeSync(safeCtx, activeIsVideo);
+                }
+                if (dialToneRequested && currentState == State.OUTGOING && localMediaPausedForRingback) {
+                    SurCallNotificationHelper.startNativeOutgoingDialTone(safeCtx);
+                }
+            },
+            AUDIO_ROUTE_TOKEN,
+            SystemClock.uptimeMillis()
+        );
+    }
+
+    static void stopOutgoingDialTone() {
+        dialToneRequested = false;
+        getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
+        SurCallNotificationHelper.stopNativeRingtoneAndVibration();
+    }
+
     @SuppressWarnings("deprecation")
     private static void disengageAudioFocusAndModeSync(Context ctx) {
         synchronized (AUDIO_ROUTE_LOCK) {
@@ -2226,6 +2356,8 @@ final class SurCallEngine {
             audioInitialRoutePicked = false;
             lastConfirmedRoute = "earpiece";
             desiredAudioRoute = "earpiece";
+            lastRequestedRoute = "earpiece";
+            lastActualDevice = "none";
             if (ctx == null) return;
             try {
                 AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
@@ -2573,6 +2705,16 @@ final class SurCallEngine {
                             } catch (Throwable ignored) {
                             }
                             spkOn = am.isSpeakerphoneOn();
+                        }
+                        actualDev = am.getCommunicationDevice();
+                        if ((actualDev == null || actualDev.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) && speakerDev != null) {
+                            try {
+                                boolean retryComm = am.setCommunicationDevice(speakerDev);
+                                if (retryComm) setCommOk = true;
+                            } catch (Throwable ignored) {
+                            }
+                            settleSleep(45L);
+                            actualDev = am.getCommunicationDevice();
                         }
                         verifiedRoute = detectActualRoute(am);
                     }
