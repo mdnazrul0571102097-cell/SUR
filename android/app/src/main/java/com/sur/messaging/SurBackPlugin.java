@@ -24,6 +24,7 @@ import android.provider.Settings;
 import android.util.Base64;
 import android.view.WindowManager;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -186,7 +187,20 @@ public class SurBackPlugin extends Plugin {
         return pending != null && "accept".equals(pending.getString("action", ""));
     }
 
+    static void hideMainHandoffOverlayIfPresent() {
+        SurBackPlugin inst = activePluginInstance;
+        if (inst == null) return;
+        try {
+            final android.app.Activity act = inst.getActivity();
+            if (act instanceof MainActivity && !act.isFinishing() && !act.isDestroyed()) {
+                act.runOnUiThread(((MainActivity) act)::hideCallHandoffOverlay);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void dispatchDeclineToWebView(String callId) {
+        hideMainHandoffOverlayIfPresent();
         SurBackPlugin instance = activePluginInstance;
         if (instance == null || callId == null || callId.isEmpty()) return;
         try {
@@ -204,6 +218,7 @@ public class SurBackPlugin extends Plugin {
     }
 
     static void dispatchRemoteCallEndToWebView(String callId, String reason) {
+        hideMainHandoffOverlayIfPresent();
         SurBackPlugin instance = activePluginInstance;
         if (instance == null || callId == null || callId.isEmpty()) return;
         try {
@@ -629,6 +644,7 @@ public class SurBackPlugin extends Plugin {
     public void notifyCallUiMounted(PluginCall call) {
         final String callId = call.getString("callId", "");
         final Context ctx = getContext();
+        hideMainHandoffOverlayIfPresent();
         if (ctx != null) {
             Runnable sendReady = () -> {
                 try {
@@ -640,6 +656,7 @@ public class SurBackPlugin extends Plugin {
                     ctx.sendBroadcast(ready);
                 } catch (Throwable ignored) {
                 }
+                hideMainHandoffOverlayIfPresent();
             };
             try {
                 if (getBridge() != null && getBridge().getWebView() != null) {
@@ -686,6 +703,7 @@ public class SurBackPlugin extends Plugin {
         String reason = call.getString("reason", "ended");
         legacyCallActive = false;
         legacyVideoCallActive = false;
+        hideMainHandoffOverlayIfPresent();
         SurCallEngine.endCall(callId, reason);
         call.resolve();
     }
@@ -868,6 +886,222 @@ public class SurBackPlugin extends Plugin {
     private void notificationPermissionsCallback(PluginCall call) {
         JSObject res = new JSObject();
         res.put("granted", getPermissionState("notifications") == PermissionState.GRANTED);
+        call.resolve(res);
+    }
+
+    private JSObject buildPermissionStatusObject() {
+        Context ctx = getContext();
+        boolean notification = true;
+        boolean microphone = false;
+        boolean camera = false;
+        boolean overlay = true;
+        boolean fullScreenIntent = true;
+
+        if (ctx != null) {
+            try {
+                boolean enabled = NotificationManagerCompat.from(ctx).areNotificationsEnabled();
+                if (Build.VERSION.SDK_INT >= 33) {
+                    boolean postGranted =
+                        ContextCompat.checkSelfPermission(ctx, "android.permission.POST_NOTIFICATIONS")
+                            == PackageManager.PERMISSION_GRANTED;
+                    notification = postGranted && enabled;
+                } else {
+                    notification = enabled;
+                }
+            } catch (Throwable ignored) {
+            }
+
+            try {
+                microphone =
+                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED;
+            } catch (Throwable ignored) {
+            }
+
+            try {
+                camera =
+                    ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA)
+                        == PackageManager.PERMISSION_GRANTED;
+            } catch (Throwable ignored) {
+            }
+
+            try {
+                overlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx);
+            } catch (Throwable ignored) {
+            }
+
+            try {
+                if (Build.VERSION.SDK_INT >= 34) {
+                    NotificationManager nm =
+                        (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (nm != null) {
+                        fullScreenIntent = nm.canUseFullScreenIntent();
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        boolean lockscreenGranted = overlay && fullScreenIntent;
+        boolean allGranted = notification && microphone && camera && lockscreenGranted;
+
+        JSObject res = new JSObject();
+        res.put("notification", notification);
+        res.put("microphone", microphone);
+        res.put("camera", camera);
+        res.put("overlay", overlay);
+        res.put("fullScreenIntent", fullScreenIntent);
+        res.put("lockscreenGranted", lockscreenGranted);
+        res.put("allGranted", allGranted);
+        res.put("sdkInt", Build.VERSION.SDK_INT);
+        return res;
+    }
+
+    @PluginMethod
+    public void checkAllPermissions(PluginCall call) {
+        call.resolve(buildPermissionStatusObject());
+    }
+
+    @PluginMethod
+    public void requestOnboardingRuntimePermissions(PluginCall call) {
+        Context ctx = getContext();
+        ensureMessageNotificationChannels(ctx);
+        java.util.ArrayList<String> missing = new java.util.ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED) {
+            missing.add("notifications");
+        }
+        if (getPermissionState("audio") != PermissionState.GRANTED) {
+            missing.add("audio");
+        }
+        if (getPermissionState("camera") != PermissionState.GRANTED) {
+            missing.add("camera");
+        }
+
+        if (missing.isEmpty()) {
+            permissionRequestInFlight = false;
+            call.resolve(buildPermissionStatusObject());
+            return;
+        }
+
+        permissionRequestInFlight = true;
+        try {
+            requestPermissionForAliases(
+                missing.toArray(new String[0]),
+                call,
+                "onboardingRuntimePermissionsCallback"
+            );
+        } catch (Throwable ignored) {
+            permissionRequestInFlight = false;
+            call.resolve(buildPermissionStatusObject());
+        }
+    }
+
+    @PermissionCallback
+    private void onboardingRuntimePermissionsCallback(PluginCall call) {
+        permissionRequestInFlight = false;
+        ensureMessageNotificationChannels(getContext());
+        call.resolve(buildPermissionStatusObject());
+    }
+
+    @PluginMethod
+    public void openLockscreenOverlaySettings(PluginCall call) {
+        Context ctx = getContext();
+        if (ctx == null) {
+            JSObject res = new JSObject();
+            res.put("opened", false);
+            call.resolve(res);
+            return;
+        }
+        String pkg = ctx.getPackageName();
+        boolean opened = false;
+        android.app.Activity activity = getActivity();
+
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                NotificationManager nm =
+                    (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+                if (nm != null && !nm.canUseFullScreenIntent()) {
+                    Intent fsiIntent = new Intent(
+                        "android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT",
+                        Uri.parse("package:" + pkg)
+                    );
+                    if (activity != null) {
+                        activity.startActivity(fsiIntent);
+                    } else {
+                        fsiIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        ctx.startActivity(fsiIntent);
+                    }
+                    opened = true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (!opened) {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(ctx)) {
+                    Intent ovIntent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + pkg)
+                    );
+                    if (activity != null) {
+                        activity.startActivity(ovIntent);
+                    } else {
+                        ovIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        ctx.startActivity(ovIntent);
+                    }
+                    opened = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
+        if (!opened) {
+            try {
+                Intent appIntent = new Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + pkg)
+                );
+                if (activity != null) {
+                    activity.startActivity(appIntent);
+                } else {
+                    appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(appIntent);
+                }
+                opened = true;
+            } catch (Throwable ignored) {
+            }
+        }
+
+        JSObject res = new JSObject();
+        res.put("opened", opened);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void openAppPermissionsSettings(PluginCall call) {
+        Context ctx = getContext();
+        boolean opened = false;
+        if (ctx != null) {
+            String pkg = ctx.getPackageName();
+            android.app.Activity activity = getActivity();
+            try {
+                Intent intent = new Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + pkg)
+                );
+                if (activity != null) {
+                    activity.startActivity(intent);
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(intent);
+                }
+                opened = true;
+            } catch (Throwable ignored) {
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("opened", opened);
         call.resolve(res);
     }
 

@@ -13,8 +13,23 @@ export interface PendingNativeCallAction {
   answerTappedAt?: number;
 }
 
+export interface AppPermissionStatus {
+  notification: boolean;
+  microphone: boolean;
+  camera: boolean;
+  overlay: boolean;
+  fullScreenIntent: boolean;
+  lockscreenGranted: boolean;
+  allGranted: boolean;
+  isNative: boolean;
+}
+
 interface SurBackNotificationsPlugin {
   requestNotificationPermission?: () => Promise<{ granted?: boolean }>;
+  checkAllPermissions?: () => Promise<Partial<AppPermissionStatus>>;
+  requestOnboardingRuntimePermissions?: () => Promise<Partial<AppPermissionStatus>>;
+  openLockscreenOverlaySettings?: () => Promise<{ opened?: boolean }>;
+  openAppPermissionsSettings?: () => Promise<{ opened?: boolean }>;
   showMessageNotification?: (opts: {
     title: string;
     body: string;
@@ -114,6 +129,101 @@ export async function requestAppNotificationPermissions(): Promise<void> {
     } catch {
       // Ignore browser permission restrictions
     }
+  }
+}
+
+function normalizeNativePermissionStatus(
+  raw?: Partial<AppPermissionStatus> | null
+): AppPermissionStatus {
+  const notification = raw?.notification !== false;
+  const microphone = raw?.microphone !== false;
+  const camera = raw?.camera !== false;
+  const overlay = raw?.overlay !== false;
+  const fullScreenIntent = raw?.fullScreenIntent !== false;
+  const lockscreenGranted =
+    typeof raw?.lockscreenGranted === "boolean"
+      ? raw.lockscreenGranted
+      : overlay && fullScreenIntent;
+  const allGranted =
+    typeof raw?.allGranted === "boolean"
+      ? raw.allGranted
+      : notification && microphone && camera && lockscreenGranted;
+  return {
+    notification,
+    microphone,
+    camera,
+    overlay,
+    fullScreenIntent,
+    lockscreenGranted,
+    allGranted,
+    isNative: true,
+  };
+}
+
+export async function checkAllAppPermissions(): Promise<AppPermissionStatus> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.checkAllPermissions) {
+    return {
+      notification: true,
+      microphone: true,
+      camera: true,
+      overlay: true,
+      fullScreenIntent: true,
+      lockscreenGranted: true,
+      allGranted: true,
+      isNative: false,
+    };
+  }
+  try {
+    const res = await nativePlugin.checkAllPermissions();
+    return normalizeNativePermissionStatus(res);
+  } catch {
+    return {
+      notification: true,
+      microphone: true,
+      camera: true,
+      overlay: true,
+      fullScreenIntent: true,
+      lockscreenGranted: true,
+      allGranted: true,
+      isNative: false,
+    };
+  }
+}
+
+export async function requestOnboardingRuntimePermissions(): Promise<AppPermissionStatus> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.requestOnboardingRuntimePermissions) {
+    await requestAppNotificationPermissions();
+    return checkAllAppPermissions();
+  }
+  try {
+    const res = await nativePlugin.requestOnboardingRuntimePermissions();
+    return normalizeNativePermissionStatus(res);
+  } catch {
+    return checkAllAppPermissions();
+  }
+}
+
+export async function openLockscreenOverlaySettings(): Promise<boolean> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.openLockscreenOverlaySettings) return false;
+  try {
+    const res = await nativePlugin.openLockscreenOverlaySettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
+export async function openAppPermissionsSettings(): Promise<boolean> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.openAppPermissionsSettings) return false;
+  try {
+    const res = await nativePlugin.openAppPermissionsSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
   }
 }
 

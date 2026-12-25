@@ -466,32 +466,49 @@ final class SurCallNotificationHelper {
         }
     }
 
-    private static void wakeScreenBrieflyForCall(Context appCtx) {
+    static void wakeScreenBrieflyForCall(Context appCtx) {
+        if (appCtx == null) return;
+        Context safeAppCtx = appCtx.getApplicationContext();
         try {
-            PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
-            if (pm != null && !pm.isInteractive()) {
+            PowerManager pm = (PowerManager) safeAppCtx.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
                 @SuppressWarnings("deprecation")
                 PowerManager.WakeLock wl = pm.newWakeLock(
-                    PowerManager.FULL_WAKE_LOCK
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK
                         | PowerManager.ACQUIRE_CAUSES_WAKEUP
                         | PowerManager.ON_AFTER_RELEASE,
                     "sur:incomingCallWake"
                 );
                 wl.setReferenceCounted(false);
-                wl.acquire(10_000L);
+                wl.acquire(12_000L);
             }
         } catch (Throwable ignored) {
             try {
-                PowerManager pm = (PowerManager) appCtx.getSystemService(Context.POWER_SERVICE);
+                PowerManager pm = (PowerManager) safeAppCtx.getSystemService(Context.POWER_SERVICE);
                 if (pm != null) {
-                    PowerManager.WakeLock pwl = pm.newWakeLock(
-                        PowerManager.PARTIAL_WAKE_LOCK,
-                        "sur:incomingCallPartialWake"
+                    @SuppressWarnings("deprecation")
+                    PowerManager.WakeLock fwl = pm.newWakeLock(
+                        PowerManager.FULL_WAKE_LOCK
+                            | PowerManager.ACQUIRE_CAUSES_WAKEUP
+                            | PowerManager.ON_AFTER_RELEASE,
+                        "sur:incomingCallFullWake"
                     );
-                    pwl.setReferenceCounted(false);
-                    pwl.acquire(10_000L);
+                    fwl.setReferenceCounted(false);
+                    fwl.acquire(12_000L);
                 }
             } catch (Throwable ignored2) {
+                try {
+                    PowerManager pm = (PowerManager) safeAppCtx.getSystemService(Context.POWER_SERVICE);
+                    if (pm != null) {
+                        PowerManager.WakeLock pwl = pm.newWakeLock(
+                            PowerManager.PARTIAL_WAKE_LOCK,
+                            "sur:incomingCallPartialWake"
+                        );
+                        pwl.setReferenceCounted(false);
+                        pwl.acquire(10_000L);
+                    }
+                } catch (Throwable ignored3) {
+                }
             }
         }
     }

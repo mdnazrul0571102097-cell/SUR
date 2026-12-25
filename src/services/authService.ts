@@ -65,7 +65,9 @@ import {
   handleFirestoreError,
   isTransientNetworkError,
   OperationType,
+  registerColdAuthRecovery,
   testFirestoreConnection,
+  waitForFirebaseAuthReady as waitFirebaseAuthExtended,
 } from "./firebaseClient";
 import { deleteStorageObjectSafe, uploadBase64ToStorage } from "./firebaseMedia";
 import { localStore } from "./localStore";
@@ -672,16 +674,32 @@ function isNetworkFailure(err: unknown): boolean {
 }
 
 function waitForFirebaseAuthReady(): Promise<FirebaseUser | null> {
-  if (typeof firebaseAuth.authStateReady === "function") {
-    return firebaseAuth.authStateReady().then(() => firebaseAuth.currentUser);
-  }
-  return new Promise((resolve) => {
-    const unsubscribe = onAuthStateChanged(firebaseAuth, (user) => {
-      unsubscribe();
-      resolve(user);
-    });
-  });
+  return waitFirebaseAuthExtended(10000);
 }
+
+registerColdAuthRecovery(async () => {
+  if (firebaseAuth.currentUser) return firebaseAuth.currentUser;
+  const waited = await waitFirebaseAuthExtended(3000);
+  if (waited) return waited;
+  const savedToken = getStoredToken();
+  const cached = getCachedUser();
+  if (
+    !savedToken ||
+    savedToken.startsWith("local_tok_") ||
+    !cached?.phone ||
+    getPendingTwoStepUid() === cached.id
+  ) {
+    return firebaseAuth.currentUser;
+  }
+  try {
+    const email = phoneToInternalEmail(cached.phone);
+    const secret = phoneToInternalSecret(cached.phone);
+    const cred = await signInWithEmailAndPassword(firebaseAuth, email, secret);
+    return cred.user;
+  } catch {
+    return firebaseAuth.currentUser;
+  }
+});
 
 function recoverPhoneFromInternalEmail(email?: string | null): string {
   if (!email || typeof email !== "string") return "";
@@ -956,7 +974,22 @@ class SurAuthService implements AuthProvider {
     const savedToken = getStoredToken();
 
     try {
-      const firebaseUser = await waitForFirebaseAuthReady();
+      let firebaseUser = await waitForFirebaseAuthReady();
+      if (!firebaseUser && savedToken && !savedToken.startsWith("local_tok_")) {
+        const cached = getCachedUser();
+        if (cached?.phone && getPendingTwoStepUid() !== cached.id) {
+          try {
+            const cred = await signInWithEmailAndPassword(
+              firebaseAuth,
+              phoneToInternalEmail(cached.phone),
+              phoneToInternalSecret(cached.phone)
+            );
+            firebaseUser = cred.user;
+          } catch {
+            firebaseUser = firebaseAuth.currentUser;
+          }
+        }
+      }
       if (firebaseUser) {
         if (getPendingTwoStepUid() === firebaseUser.uid) {
           setPendingTwoStepUid(null);

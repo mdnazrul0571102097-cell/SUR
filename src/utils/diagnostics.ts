@@ -1,5 +1,5 @@
-export const SUR_BUILD_NUMBER = "2026.12.24-r10";
-export const SUR_BUILD_DATE = "2026.12.24";
+export const SUR_BUILD_NUMBER = "2026.12.25-r11";
+export const SUR_BUILD_DATE = "2026.12.25";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
 const LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";
@@ -170,9 +170,56 @@ export async function dismissCrashReport(): Promise<void> {
   }
 }
 
+const INTERNAL_CALL_END_REASONS = new Set([
+  "unmount",
+  "no_peer",
+  "start_failed",
+  "user_hangup",
+  "declined",
+  "quick_reply",
+  "open_chat",
+  "ring_timeout",
+  "ringing_timeout",
+  "call_missing",
+  "call_waiting_switch",
+  "incoming_destroyed",
+  "recipient_blocked",
+  "ice_connect_timeout",
+  "external_ended",
+  "ended",
+]);
+
+export function sanitizeUserFacingCallEndReason(raw?: string): string {
+  const original = String(raw || "").trim();
+  if (!original) return "";
+  const lowerOrig = original.toLowerCase();
+  if (
+    lowerOrig.includes("[wait_auth]") ||
+    lowerOrig.includes("sign-in session not ready") ||
+    lowerOrig.includes("session not ready on cold start")
+  ) {
+    return "";
+  }
+  const withoutTags = original.replace(/^\s*(?:\[[a-z0-9_:-]+\]\s*)+/i, "").trim();
+  if (!withoutTags) return "";
+  const lower = withoutTags.toLowerCase();
+  if (
+    INTERNAL_CALL_END_REASONS.has(lower) ||
+    lower.startsWith("remote_") ||
+    lower.startsWith("already_") ||
+    lower.startsWith("reset_before_") ||
+    lower.startsWith("replaced_by_") ||
+    /^[a-z0-9_-]+$/.test(lower)
+  ) {
+    return "";
+  }
+  return withoutTags;
+}
+
 export function recordLastCallEndReason(reason: string): void {
   try {
-    const clean = clip(reason, 220);
+    const sanitized = sanitizeUserFacingCallEndReason(reason);
+    const clean = clip(sanitized, 220);
     if (!clean) return;
     localStorage.setItem(LAST_CALL_END_KEY, clean);
   } catch {
@@ -184,7 +231,7 @@ export function consumeLastCallEndReason(): string {
   try {
     const val = localStorage.getItem(LAST_CALL_END_KEY) || "";
     localStorage.removeItem(LAST_CALL_END_KEY);
-    return val;
+    return sanitizeUserFacingCallEndReason(val);
   } catch {
     return "";
   }

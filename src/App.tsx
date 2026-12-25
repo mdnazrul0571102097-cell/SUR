@@ -7,6 +7,7 @@ import { ChatsTab } from "./components/ChatsTab";
 import { BottomNav } from "./components/BottomNav";
 import { PlusActionSheet } from "./components/PlusActionSheet";
 import { VoiceCallModal } from "./components/VoiceCallModal";
+import { PermissionsSetupModal } from "./components/PermissionsSetupModal";
 import { isRtlLanguage, TRANSLATIONS } from "./i18n/translations";
 import { onAuthStateChanged } from "firebase/auth";
 import { doc, onSnapshot } from "firebase/firestore";
@@ -21,6 +22,7 @@ import {
   firebaseAuth,
   firebaseConfig,
   firebaseDb,
+  isBrowserOffline,
   isUserEffectivelyOnline,
 } from "./services/firebaseClient";
 import {
@@ -48,6 +50,7 @@ import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import { isQuietHoursActive } from "./utils/quietHours";
 import { canCallUser, getVisibleAvatar } from "./utils/privacy";
 import {
+  checkAllAppPermissions,
   clearNativeCallWatchCredentials,
   clearNativeMessageNotifications,
   consumePendingNativeCallAction,
@@ -59,10 +62,10 @@ import {
   hasNativeMessageNotification,
   isAppBackgrounded,
   notifyNativeAppForeground,
-  requestAppNotificationPermissions,
   showIncomingCallOverlayNotification,
   syncNativeBlockedIds,
   syncNativeCallWatchCredentials,
+  type AppPermissionStatus,
   type PendingNativeCallAction,
 } from "./utils/notifications";
 import {
@@ -81,6 +84,7 @@ import {
   dismissCrashReport,
   getPendingCrashReport,
   recordLastCallEndReason,
+  sanitizeUserFacingCallEndReason,
   type CrashReport,
 } from "./utils/diagnostics";
 import type {
@@ -279,14 +283,24 @@ export default function App() {
   );
   const [restoringSession, setRestoringSession] = useState(!initialCachedSession);
   const [activeTab, setActiveTab] = useState<TabKey>("chats");
-  const [contacts, setContacts] = useState<ContactItem[]>(() =>
-    initialCachedSession
-      ? readCachedContacts(
-          initialCachedSession.user.id,
-          initialCachedSession.user.preferences?.deletedContactIds
-        )
-      : []
+  const initialBlockedMap = useMemo(
+    () =>
+      initialCachedSession?.user.id
+        ? dbService.getCachedBlockedMap(initialCachedSession.user.id)
+        : {},
+    [initialCachedSession]
   );
+  const initialContacts = useMemo(
+    () =>
+      initialCachedSession
+        ? readCachedContacts(
+            initialCachedSession.user.id,
+            initialCachedSession.user.preferences?.deletedContactIds
+          )
+        : [],
+    [initialCachedSession]
+  );
+  const [contacts, setContacts] = useState<ContactItem[]>(initialContacts);
   const [activePeerId, setActivePeerId] = useState<string | null>(null);
   const [messagesByPeer, setMessagesByPeer] = useState<Record<string, Message[]>>({});
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -297,7 +311,45 @@ export default function App() {
     direction?: "outgoing" | "incoming";
     callId?: string;
     autoAccept?: boolean;
-  } | null>(null);
+  } | null>(() => {
+    if (!initialCachedSession || typeof window === "undefined") return null;
+    const pending = (
+      window as unknown as { __surPendingCallAction?: PendingNativeCallAction }
+    ).__surPendingCallAction;
+    if (!pending || !pending.callId || pending.action === "decline") {
+      return null;
+    }
+    const callerId = (pending.callerId || "").trim();
+    if (callerId && !callerId.startsWith("grp_") && initialBlockedMap[callerId]) {
+      return null;
+    }
+    const hiddenIds = initialCachedSession.user.preferences?.hiddenConversationIds || [];
+    if (callerId && hiddenIds.includes(callerId)) {
+      return null;
+    }
+    const matched = callerId
+      ? initialContacts.find((c) => c.user.id === callerId)?.user
+      : undefined;
+    const callerUser: User = matched || {
+      id: callerId || `caller_${pending.callId}`,
+      name: pending.callerName || "SUR User",
+      phone: pending.callerPhone || "",
+      countryCode: "",
+      avatar: "",
+      status: "Available on SUR",
+      preferredLanguage: "en",
+      online: true,
+      createdAt: Date.now(),
+      lastSeenAt: Date.now(),
+    };
+    return {
+      peer: callerUser,
+      callType: pending.callType === "video" ? "video" : "audio",
+      direction: "incoming",
+      callId: pending.callId,
+      autoAccept: pending.action === "accept",
+    };
+  });
   const [showExitToast, setShowExitToast] = useState(false);
   const [nativeAlertCallId, setNativeAlertCallId] = useState<string | null>(null);
   const [showDeleteToast, setShowDeleteToast] = useState(false);
@@ -305,17 +357,15 @@ export default function App() {
   const [callEndReasonToast, setCallEndReasonToast] = useState("");
   const [crashReport, setCrashReport] = useState<CrashReport | null>(null);
   const [crashDetailsOpen, setCrashDetailsOpen] = useState(false);
-  const [blockedUserIds, setBlockedUserIds] = useState<string[]>(() => {
-    const uid = initialCachedSession?.user.id;
-    return uid ? Object.keys(dbService.getCachedBlockedMap(uid)) : [];
-  });
-  const blockedUserMapRef = useRef<Record<string, number>>(
-    initialCachedSession?.user.id
-      ? dbService.getCachedBlockedMap(initialCachedSession.user.id)
-      : {}
+  const [permissionStatus, setPermissionStatus] = useState<AppPermissionStatus | null>(null);
+  const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
+  const permissionsDismissedThisSessionRef = useRef(false);
+  const [blockedUserIds, setBlockedUserIds] = useState<string[]>(() =>
+    Object.keys(initialBlockedMap)
   );
+  const blockedUserMapRef = useRef<Record<string, number>>(initialBlockedMap);
   const blockedUserIdsRef = useRef<Set<string>>(
-    new Set(Object.keys(blockedUserMapRef.current))
+    new Set(Object.keys(initialBlockedMap))
   );
   const [isAppLocked, setIsAppLocked] = useState(() => {
     const u = initialCachedSession?.user;
@@ -368,7 +418,7 @@ export default function App() {
   const handleMessageSentRef = useRef<(msg: Message, tempId?: string) => void>(
     () => {}
   );
-  const activeCallIdRef = useRef<string | null>(null);
+  const activeCallIdRef = useRef<string | null>(callState?.callId ?? null);
   const isAppLockedRef = useRef(isAppLocked);
   isAppLockedRef.current = isAppLocked;
   const recentCreatedGroupsRef = useRef<
@@ -532,12 +582,15 @@ export default function App() {
               "en";
             setSessionNotice(TRANSLATIONS[langCode].signedOutElsewhereNotice);
           }
-          // If cached session existed and Firebase confirmed sign-out/displacement, clean up & return to AuthScreen
+          // If cached session existed and Firebase confirmed sign-out/displacement (never wipe active cold-start call), clean up & return to AuthScreen
+          const hasActiveCallNow = Boolean(callStateRef.current || activeCallIdRef.current);
           if (
             hadCached &&
             (forcedReason ||
-              !initialCachedSession ||
-              firebaseAuth.currentUser?.uid !== initialCachedSession.user.id)
+              (!hasActiveCallNow &&
+                !isBrowserOffline() &&
+                (!initialCachedSession ||
+                  firebaseAuth.currentUser?.uid !== initialCachedSession.user.id)))
           ) {
             cleanupSessionResourcesOnLogout({ broadcastCallEnd: true, clearLocalNonce: true });
             pendingQueueRef.current = [];
@@ -2005,7 +2058,7 @@ export default function App() {
         setCrashReport(report);
       }
     });
-    const prevEndReason = consumeLastCallEndReason();
+    const prevEndReason = sanitizeUserFacingCallEndReason(consumeLastCallEndReason());
     if (prevEndReason) {
       setCallEndReasonToast(prevEndReason);
     }
@@ -2255,13 +2308,85 @@ export default function App() {
     [handleOpenChat, loadContacts]
   );
 
-  // Request OS/Web notification permission unobtrusively once signed in
+  // Check & request all 4 required permissions (Notification, Mic, Camera, Lockscreen/Overlay) right after login & remind if missing on app open
   useEffect(() => {
-    if (!sessionUserId || !firebaseReady) return;
+    if (!sessionUserId) {
+      permissionsDismissedThisSessionRef.current = false;
+      setPermissionsModalOpen(false);
+      setPermissionStatus(null);
+      return;
+    }
+    if (!firebaseReady) return;
+    let active = true;
+
+    const refreshPermissionStatus = async (allowAutoOpen: boolean) => {
+      const next = await checkAllAppPermissions();
+      if (!active) return;
+      if (!next.isNative || next.allGranted) {
+        setPermissionStatus(next);
+        setPermissionsModalOpen(false);
+        return;
+      }
+      setPermissionStatus(next);
+      if (
+        allowAutoOpen &&
+        !permissionsDismissedThisSessionRef.current &&
+        !callStateRef.current &&
+        !activeCallIdRef.current &&
+        !isAppLockedRef.current
+      ) {
+        setPermissionsModalOpen(true);
+      }
+    };
+
     const timer = setTimeout(() => {
-      void requestAppNotificationPermissions();
-    }, 650);
-    return () => clearTimeout(timer);
+      void refreshPermissionStatus(true);
+    }, 450);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void refreshPermissionStatus(false);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    let capHandle: { remove?: () => void } | null = null;
+    try {
+      const capApp = (
+        window as unknown as {
+          Capacitor?: {
+            Plugins?: {
+              App?: {
+                addListener?: (
+                  event: string,
+                  cb: (state: { isActive: boolean }) => void
+                ) => { remove?: () => void };
+              };
+            };
+          };
+        }
+      )?.Capacitor?.Plugins?.App;
+      if (capApp?.addListener) {
+        capHandle = capApp.addListener("appStateChange", ({ isActive }) => {
+          if (isActive) {
+            void refreshPermissionStatus(false);
+          }
+        });
+      }
+    } catch {
+      // Ignore on pure web
+    }
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      try {
+        capHandle?.remove?.();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
   }, [sessionUserId, firebaseReady]);
 
   // Open specific chat directly when user taps an Android notification
@@ -3142,9 +3267,11 @@ export default function App() {
               callStateRef.current = null;
               setCallState(null);
               if (endReason && endReason.trim()) {
-                const reasonText = endReason.trim();
-                recordLastCallEndReason(reasonText);
-                setCallEndReasonToast(reasonText);
+                const reasonText = sanitizeUserFacingCallEndReason(endReason);
+                if (reasonText) {
+                  recordLastCallEndReason(reasonText);
+                  setCallEndReasonToast(reasonText);
+                }
               }
               if (currentCall && !currentCall.peer.id.startsWith("grp_")) {
                 if (endedAsBusy) {
@@ -3532,6 +3659,31 @@ export default function App() {
             <X className="w-3 h-3" />
           </button>
         </div>
+      )}
+
+      {permissionStatus && (
+        <PermissionsSetupModal
+          open={Boolean(
+            permissionsModalOpen &&
+              !permissionStatus.allGranted &&
+              !restoringSession &&
+              !isAppLocked &&
+              !callState &&
+              !crashReport
+          )}
+          language={language}
+          status={permissionStatus}
+          onStatusUpdated={(next) => {
+            setPermissionStatus(next);
+            if (next.allGranted) {
+              setPermissionsModalOpen(false);
+            }
+          }}
+          onClose={() => {
+            permissionsDismissedThisSessionRef.current = true;
+            setPermissionsModalOpen(false);
+          }}
+        />
       )}
 
       {crashReportNode}

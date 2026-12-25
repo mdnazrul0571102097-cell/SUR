@@ -2,6 +2,7 @@ import { getApp, getApps, initializeApp, type FirebaseApp } from "firebase/app";
 import {
   browserLocalPersistence,
   getAuth,
+  onAuthStateChanged,
   setPersistence,
   type Auth,
 } from "firebase/auth";
@@ -60,23 +61,76 @@ export function isBrowserOffline(): boolean {
   return typeof navigator !== "undefined" && navigator.onLine === false;
 }
 
-export async function waitForFirebaseAuthReady(timeoutMs = 4000): Promise<typeof firebaseAuth.currentUser> {
+let coldAuthRecoveryFn: (() => Promise<typeof firebaseAuth.currentUser>) | null = null;
+let coldAuthRecoveryInFlight: Promise<typeof firebaseAuth.currentUser> | null = null;
+
+export function registerColdAuthRecovery(
+  handler: () => Promise<typeof firebaseAuth.currentUser>
+): void {
+  coldAuthRecoveryFn = handler;
+}
+
+export async function recoverColdFirebaseAuth(): Promise<typeof firebaseAuth.currentUser> {
   if (firebaseAuth.currentUser) return firebaseAuth.currentUser;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  try {
-    await Promise.race([
-      typeof firebaseAuth.authStateReady === "function"
-        ? firebaseAuth.authStateReady()
-        : Promise.resolve(),
-      new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, timeoutMs);
-      }),
-    ]);
-  } catch {
-    // Ignore authStateReady errors
-  } finally {
-    if (timer) clearTimeout(timer);
+  if (!coldAuthRecoveryFn) return null;
+  if (!coldAuthRecoveryInFlight) {
+    coldAuthRecoveryInFlight = coldAuthRecoveryFn()
+      .catch(() => firebaseAuth.currentUser)
+      .finally(() => {
+        coldAuthRecoveryInFlight = null;
+      });
   }
+  return coldAuthRecoveryInFlight;
+}
+
+export async function waitForFirebaseAuthReady(timeoutMs = 15000): Promise<typeof firebaseAuth.currentUser> {
+  if (firebaseAuth.currentUser) return firebaseAuth.currentUser;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let unsub: (() => void) | null = null;
+    let poll: ReturnType<typeof setInterval> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (poll) clearInterval(poll);
+      try {
+        unsub?.();
+      } catch {
+        // Ignore unsubscribe error
+      }
+      resolve();
+    };
+
+    timer = setTimeout(finish, timeoutMs);
+
+    try {
+      unsub = onAuthStateChanged(firebaseAuth, (u) => {
+        if (u) finish();
+      });
+    } catch {
+      // Fallback to authStateReady / polling
+    }
+
+    if (typeof firebaseAuth.authStateReady === "function") {
+      void firebaseAuth
+        .authStateReady()
+        .then(() => {
+          if (firebaseAuth.currentUser) {
+            finish();
+          }
+        })
+        .catch(() => {});
+    }
+
+    poll = setInterval(() => {
+      if (firebaseAuth.currentUser) {
+        finish();
+      }
+    }, 150);
+  });
   return firebaseAuth.currentUser;
 }
 

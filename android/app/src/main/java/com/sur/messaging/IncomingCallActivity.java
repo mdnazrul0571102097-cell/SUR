@@ -61,6 +61,7 @@ public class IncomingCallActivity extends AppCompatActivity {
                 | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
                 | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
         );
+        SurCallNotificationHelper.wakeScreenBrieflyForCall(this);
         getWindow().setStatusBarColor(Color.parseColor("#1580EA"));
         getWindow().setNavigationBarColor(Color.parseColor("#1166C2"));
 
@@ -76,6 +77,7 @@ public class IncomingCallActivity extends AppCompatActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        SurCallNotificationHelper.wakeScreenBrieflyForCall(this);
         extractExtras(intent);
         SurCallNotificationHelper.setIncomingActivityResumed(callId, true);
         SurCallNotificationHelper.cancelIncomingBannerOnly(this, callId);

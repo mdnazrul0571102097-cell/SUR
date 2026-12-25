@@ -16,6 +16,7 @@ import {
   firebaseAuth,
   firebaseDb,
   isBrowserOffline,
+  recoverColdFirebaseAuth,
   waitForFirebaseAuthReady,
   withNetworkTimeout,
 } from "./firebaseClient";
@@ -42,6 +43,7 @@ import {
 } from "../utils/pushSender";
 import { stopAllAppSounds } from "../utils/sound";
 import {
+  sanitizeUserFacingCallEndReason,
   saveAudioRouteDiagnostic,
   saveCallTimingDiagnostic,
   saveCameraDiagnostic,
@@ -827,12 +829,10 @@ class SurCallEngineController {
 
     if (type === "error") {
       const rawMsg = detail.message || detail.code || "Call error";
-      const msg =
-        detail.code && !rawMsg.includes(detail.code)
-          ? `[${detail.code}] ${rawMsg}`
-          : rawMsg;
+      const diagTag = detail.code ? `[${detail.code}] ${rawMsg}` : rawMsg;
+      console.warn("SUR native call error:", diagTag);
       if (detail.code && detail.code.includes("camera")) {
-        saveCameraDiagnostic(msg);
+        saveCameraDiagnostic(diagTag);
       }
       stopAllAppSounds();
       setWebViewVideoTransparencyClass(false);
@@ -843,12 +843,14 @@ class SurCallEngineController {
         const pending = this.pendingSdpPromise;
         this.pendingSdpPromise = null;
         clearTimeout(pending.timer);
-        pending.reject(new Error(msg));
+        pending.reject(new Error(rawMsg));
       }
+      const cleanUiMsg =
+        sanitizeUserFacingCallEndReason(rawMsg) || "Call connection failed";
       this.patchSnapshot({
         rtcState: "failed",
-        errorNotice: msg,
-        endReason: msg,
+        errorNotice: cleanUiMsg,
+        endReason: cleanUiMsg,
       });
     }
   }
@@ -897,6 +899,88 @@ class SurCallEngineController {
       this.unsubRemoteCandidates = null;
     }
     this.seenRemoteCandidateIds.clear();
+  }
+
+  private async waitForAuthSessionQueued(
+    token: number,
+    maxWaitMs = 24_000
+  ): Promise<typeof firebaseAuth.currentUser> {
+    if (firebaseAuth.currentUser) return firebaseAuth.currentUser;
+    const isCallStillLive = () =>
+      this.runToken === token &&
+      this.snapshot.state !== "ended" &&
+      this.snapshot.state !== "idle";
+    const deadline = Date.now() + maxWaitMs;
+    while (Date.now() < deadline && isCallStillLive()) {
+      const remaining = Math.max(500, deadline - Date.now());
+      const waited = await waitForFirebaseAuthReady(Math.min(3500, remaining));
+      if (waited) return waited;
+      if (!isCallStillLive()) {
+        return null;
+      }
+      const recovered = await recoverColdFirebaseAuth();
+      if (recovered) return recovered;
+      if (Date.now() + 350 < deadline && isCallStillLive()) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+    return firebaseAuth.currentUser;
+  }
+
+  private subscribeIncomingCallDoc(cleanCallId: string, token: number): void {
+    if (this.unsubCallDoc) {
+      try {
+        this.unsubCallDoc();
+      } catch {
+        // Ignore
+      }
+      this.unsubCallDoc = null;
+    }
+    const plugin = getNativePlugin();
+    const callRef = doc(firebaseDb, "calls", cleanCallId);
+    this.unsubCallDoc = onSnapshot(
+      callRef,
+      async (snap) => {
+        if (this.runToken !== token || this.snapshot.callId !== cleanCallId) {
+          return;
+        }
+        if (!snap.exists()) {
+          stopAllAppSounds();
+          saveCallTimingDiagnostic({ role: "callee", callId: cleanCallId, endedReceivedAt: Date.now() });
+          this.patchSnapshot({ remoteEndStatus: "ended" });
+          await this.endCall(undefined, "remote_deleted");
+          return;
+        }
+        const data = (snap.data() || {}) as Partial<CallSignalDoc>;
+        if (data.status && !isCallDocActiveStatus(data.status)) {
+          stopAllAppSounds();
+          saveCallTimingDiagnostic({ role: "callee", callId: cleanCallId, endedReceivedAt: Date.now() });
+          this.patchSnapshot({ remoteEndStatus: data.status });
+          await this.endCall(undefined, `remote_${data.status}`);
+          return;
+        }
+        if (
+          data.status === "accepted" &&
+          this.acceptCommitted &&
+          typeof data.offer?.sdp === "string"
+        ) {
+          const nextOfferSdp = data.offer.sdp.trim();
+          if (nextOfferSdp && nextOfferSdp !== this.lastAppliedRemoteOfferSdp) {
+            this.lastAppliedRemoteOfferSdp = nextOfferSdp;
+            if (this.snapshot.isNative && plugin?.applyRemoteOfferEngine) {
+              await plugin
+                .applyRemoteOfferEngine({ callId: cleanCallId, sdp: nextOfferSdp })
+                .catch(() => {});
+            } else {
+              await this.applyWebRemoteOfferForIceRestart(cleanCallId, nextOfferSdp);
+            }
+          }
+        }
+      },
+      () => {
+        // Ignore transient listener errors while waiting for auth/network
+      }
+    );
   }
 
   private subscribeRemoteCandidates(callId: string, role: "caller" | "callee"): void {
@@ -1072,22 +1156,24 @@ class SurCallEngineController {
     }
 
     if (isBrowserOffline()) {
+      console.warn("[check_online] No internet connection.");
       this.patchSnapshot({
         rtcState: "failed",
-        errorNotice: "[check_online] No internet connection.",
+        errorNotice: "No internet connection",
         endReason: "No internet connection",
       });
       return null;
     }
 
     const activeUser =
-      firebaseAuth.currentUser || (await waitForFirebaseAuthReady(4500));
+      firebaseAuth.currentUser || (await this.waitForAuthSessionQueued(token, 12_000));
     if (this.runToken !== token) return null;
     if (!activeUser) {
+      console.warn("[wait_auth] Sign-in session not ready.");
       this.patchSnapshot({
         rtcState: "failed",
-        errorNotice: "[wait_auth] Sign-in session not ready.",
-        endReason: "Sign-in session not ready",
+        errorNotice: "Unable to connect right now. Please try again.",
+        endReason: "Unable to connect right now",
       });
       return null;
     }
@@ -1157,9 +1243,10 @@ class SurCallEngineController {
         offerSdp = resolvedSdp;
         if (this.runToken !== token) return null;
         if (!gate.allowed) {
+          console.warn("[recipient_check] Call could not be completed.");
           this.patchSnapshot({
             rtcState: "failed",
-            errorNotice: "[recipient_check] Call could not be completed.",
+            errorNotice: "Call could not be completed",
             endReason: "Call could not be completed",
           });
           await this.endCall("ended", "recipient_blocked");
@@ -1186,9 +1273,10 @@ class SurCallEngineController {
         offerSdp = createdOffer;
         if (this.runToken !== token) return null;
         if (!gate.allowed) {
+          console.warn("[recipient_check] Call could not be completed.");
           this.patchSnapshot({
             rtcState: "failed",
-            errorNotice: "[recipient_check] Call could not be completed.",
+            errorNotice: "Call could not be completed",
             endReason: "Call could not be completed",
           });
           await this.endCall("ended", "recipient_blocked");
@@ -1430,50 +1518,7 @@ class SurCallEngineController {
     const plugin = getNativePlugin();
     if (!isDemoOrGroup && params.callId) {
       // Immediately watch Firestore doc so remote hangup/cancel & ICE-restart offers arrive cleanly
-      const callRef = doc(firebaseDb, "calls", cleanCallId);
-      this.unsubCallDoc = onSnapshot(
-        callRef,
-        async (snap) => {
-          if (this.runToken !== token || this.snapshot.callId !== cleanCallId) {
-            return;
-          }
-          if (!snap.exists()) {
-            stopAllAppSounds();
-            saveCallTimingDiagnostic({ role: "callee", callId: cleanCallId, endedReceivedAt: Date.now() });
-            this.patchSnapshot({ remoteEndStatus: "ended" });
-            await this.endCall(undefined, "remote_deleted");
-            return;
-          }
-          const data = (snap.data() || {}) as Partial<CallSignalDoc>;
-          if (data.status && !isCallDocActiveStatus(data.status)) {
-            stopAllAppSounds();
-            saveCallTimingDiagnostic({ role: "callee", callId: cleanCallId, endedReceivedAt: Date.now() });
-            this.patchSnapshot({ remoteEndStatus: data.status });
-            await this.endCall(undefined, `remote_${data.status}`);
-            return;
-          }
-          if (
-            data.status === "accepted" &&
-            this.acceptCommitted &&
-            typeof data.offer?.sdp === "string"
-          ) {
-            const nextOfferSdp = data.offer.sdp.trim();
-            if (nextOfferSdp && nextOfferSdp !== this.lastAppliedRemoteOfferSdp) {
-              this.lastAppliedRemoteOfferSdp = nextOfferSdp;
-              if (this.snapshot.isNative && plugin?.applyRemoteOfferEngine) {
-                await plugin
-                  .applyRemoteOfferEngine({ callId: cleanCallId, sdp: nextOfferSdp })
-                  .catch(() => {});
-              } else {
-                await this.applyWebRemoteOfferForIceRestart(cleanCallId, nextOfferSdp);
-              }
-            }
-          }
-        },
-        () => {
-          // Ignore transient listener errors while waiting for auth/network
-        }
-      );
+      this.subscribeIncomingCallDoc(cleanCallId, token);
     }
 
     if (native && isDemoOrGroup && plugin?.setCallActive) {
@@ -1588,26 +1633,30 @@ class SurCallEngineController {
       }
 
       if (isBrowserOffline()) {
-        const msg = "[check_online] No internet connection.";
+        console.warn("[check_online] No internet connection.");
         this.patchSnapshot({
           rtcState: "failed",
-          errorNotice: msg,
-          endReason: msg,
+          errorNotice: "No internet connection",
+          endReason: "No internet connection",
         });
         return false;
       }
 
+      const neededAuthWait = !firebaseAuth.currentUser;
       const activeUser =
-        firebaseAuth.currentUser || (await waitForFirebaseAuthReady(4500));
+        firebaseAuth.currentUser || (await this.waitForAuthSessionQueued(token, 24_000));
       if (this.runToken !== token) return false;
       if (!activeUser) {
-        const msg = "[wait_auth] Sign-in session not ready on cold start.";
+        console.warn("[wait_auth] Sign-in session not ready on cold start.");
         this.patchSnapshot({
           rtcState: "failed",
-          errorNotice: msg,
-          endReason: msg,
+          errorNotice: "Connection timed out. Please try again.",
+          endReason: "Connection timed out",
         });
         return false;
+      }
+      if (neededAuthWait) {
+        this.subscribeIncomingCallDoc(callId, token);
       }
 
       const callRef = doc(firebaseDb, "calls", callId);
@@ -1643,11 +1692,11 @@ class SurCallEngineController {
       const offerSdp =
         typeof data.offer?.sdp === "string" ? data.offer.sdp.trim() : "";
       if (!offerSdp) {
-        const msg = "[check_offer] Missing caller SDP offer.";
+        console.warn("[check_offer] Missing caller SDP offer.");
         this.patchSnapshot({
           rtcState: "failed",
-          errorNotice: msg,
-          endReason: msg,
+          errorNotice: "Could not connect call",
+          endReason: "Could not connect call",
         });
         return false;
       }

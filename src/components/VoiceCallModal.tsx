@@ -37,6 +37,7 @@ import {
   stopAllAppSounds,
 } from "../utils/sound";
 import { subscribeNetworkQuality } from "../utils/audioClarity";
+import { sanitizeUserFacingCallEndReason } from "../utils/diagnostics";
 import { dismissIncomingCallOverlayNotification } from "../utils/notifications";
 import {
   surCallEngine,
@@ -237,7 +238,8 @@ export function VoiceCallModal({
   const rtcState = engineSnap.rtcState;
   const isDemoOrGroupPeer = engineSnap.isDemoOrGroup;
   const effectiveCallId = engineSnap.callId || callId || "";
-  const permissionNotice = localErrorNotice || engineSnap.errorNotice;
+  const permissionNotice =
+    localErrorNotice || sanitizeUserFacingCallEndReason(engineSnap.errorNotice);
 
   const bluetoothDevices = useMemo(
     () => audioDevices.filter((d) => d.isBluetooth),
@@ -273,7 +275,8 @@ export function VoiceCallModal({
     ) => {
       if (closedOnceRef.current) return;
       closedOnceRef.current = true;
-      onCloseRef.current(endedAsMissed, endedAsDeclined, endedAsBusy, endReason);
+      const cleanReason = sanitizeUserFacingCallEndReason(endReason) || undefined;
+      onCloseRef.current(endedAsMissed, endedAsDeclined, endedAsBusy, cleanReason);
     },
     []
   );
@@ -409,10 +412,24 @@ export function VoiceCallModal({
     });
   }, [peer, lowDataMode]);
 
-  // Signal native IncomingCallActivity handoff ONLY after VoiceCallModal is rendered (eliminates Home flash)
+  // Signal native IncomingCallActivity & MainActivity handoff ONLY after VoiceCallModal paints (0ms Home flash)
   useLayoutEffect(() => {
     if (!peer) return;
-    surCallEngine.notifyUiMounted(effectiveCallId);
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        if (!cancelled) {
+          surCallEngine.notifyUiMounted(effectiveCallId);
+        }
+      });
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
   }, [peer?.id, effectiveCallId]);
 
   // Initialize outgoing or incoming call through unified CallEngine
@@ -498,7 +515,7 @@ export function VoiceCallModal({
         handleDeviceChange
       );
       if (!closedOnceRef.current) {
-        void surCallEngine.endCall("ended", "unmount");
+        void surCallEngine.endCall("ended", "");
       }
     };
     // Keyed strictly by peer.id, direction, callId so audio->video updates never tear down the active call
@@ -563,10 +580,12 @@ export function VoiceCallModal({
     stopAllAppSounds();
     const timer = window.setTimeout(() => {
       if (!mountedRef.current || closedOnceRef.current) return;
-      const reason =
+      const rawReason =
         engineSnap.endReason ||
         engineSnap.errorNotice ||
         "Call connection failed";
+      const reason =
+        sanitizeUserFacingCallEndReason(rawReason) || "Call connection failed";
       const wasOutgoing = phaseRef.current === "outgoing";
       void surCallEngine.endCall("ended", reason);
       emitCloseOnce(wasOutgoing, false, false, reason);
@@ -587,7 +606,9 @@ export function VoiceCallModal({
     if (!peer || engineSnap.state !== "ended" || remoteEndNotice || engineSnap.remoteEndStatus) {
       return;
     }
-    emitCloseOnce(false, false, false, engineSnap.endReason);
+    const cleanReason =
+      sanitizeUserFacingCallEndReason(engineSnap.endReason) || undefined;
+    emitCloseOnce(false, false, false, cleanReason);
   }, [
     emitCloseOnce,
     engineSnap.endReason,
