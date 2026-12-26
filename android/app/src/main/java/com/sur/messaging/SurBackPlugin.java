@@ -1081,39 +1081,18 @@ public class SurBackPlugin extends Plugin {
         } catch (Throwable ignored) {
         }
 
-        // Android 6-10 ONLY: ACTION_MANAGE_OVERLAY_PERMISSION opens SUR's own single-app toggle screen.
-        // On Android 11+ (API 30+), Android ignores package: URI and opens a huge list of every app,
-        // so fall straight through to ACTION_APPLICATION_DETAILS_SETTINGS for SUR itself.
-        if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        // Open Display over other apps directly with package URI on Android 6+ (API 23+).
+        if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
-                if (!Settings.canDrawOverlays(ctx)) {
-                    Intent ovIntent = new Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + pkg)
-                    );
-                    if (activity != null) {
-                        activity.startActivity(ovIntent);
-                    } else {
-                        ovIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                        ctx.startActivity(ovIntent);
-                    }
-                    opened = true;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-
-        if (!opened) {
-            try {
-                Intent appIntent = new Intent(
-                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Intent ovIntent = new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                     Uri.parse("package:" + pkg)
                 );
                 if (activity != null) {
-                    activity.startActivity(appIntent);
+                    activity.startActivity(ovIntent);
                 } else {
-                    appIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                    ctx.startActivity(appIntent);
+                    ovIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ctx.startActivity(ovIntent);
                 }
                 opened = true;
             } catch (Throwable ignored) {

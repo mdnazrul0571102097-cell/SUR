@@ -1115,9 +1115,17 @@ export function ChatRoom({
   }, [peer.id]);
 
   const initialBottomSettledPeerRef = useRef<string | null>(null);
-  const prevVisibleCountForScrollRef = useRef<{ peerId: string; count: number }>({
+  const pinnedToBottomRef = useRef(true);
+  const prevScrollViewportHeightRef = useRef(0);
+  const keyboardScrollTimersRef = useRef<number[]>([]);
+  const prevVisibleCountForScrollRef = useRef<{
+    peerId: string;
+    count: number;
+    lastId: string;
+  }>({
     peerId: peer.id,
     count: visibleMessages.length,
+    lastId: visibleMessages[visibleMessages.length - 1]?.id || "",
   });
 
   const scrollToLatestMessage = (behavior: ScrollBehavior = "auto") => {
@@ -1137,9 +1145,18 @@ export function ChatRoom({
     const el = messagesScrollRef.current;
     if (!el || searchOpen) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < 220) {
+    if (pinnedToBottomRef.current || distanceFromBottom < 220) {
       el.scrollTop = el.scrollHeight;
     }
+  };
+
+  const isKeyboardLikelyOpen = () => {
+    if (document.activeElement === textareaRef.current) return true;
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    if (vv && typeof window !== "undefined" && window.screen?.height) {
+      if (vv.height < window.innerHeight - 100) return true;
+    }
+    return false;
   };
 
   useLayoutEffect(() => {
@@ -1147,61 +1164,112 @@ export function ChatRoom({
     const el = messagesScrollRef.current;
     const prevState = prevVisibleCountForScrollRef.current;
     const isSamePeer = prevState.peerId === peer.id;
+    const latestMsg = visibleMessages[visibleMessages.length - 1];
+    const latestId = latestMsg?.id || "";
 
     if (!isSamePeer) {
       initialBottomSettledPeerRef.current = null;
+      pinnedToBottomRef.current = true;
+      prevScrollViewportHeightRef.current = el ? el.clientHeight : 0;
       prevVisibleCountForScrollRef.current = {
         peerId: peer.id,
         count: visibleMessages.length,
+        lastId: latestId,
       };
     }
 
     if (initialBottomSettledPeerRef.current !== peer.id) {
       if (el) {
         el.scrollTop = el.scrollHeight;
+        prevScrollViewportHeightRef.current = el.clientHeight;
       } else {
         messagesEndRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
       }
+      pinnedToBottomRef.current = true;
       if (renderedMessages.length > 0) {
         initialBottomSettledPeerRef.current = peer.id;
       }
       prevVisibleCountForScrollRef.current = {
         peerId: peer.id,
         count: visibleMessages.length,
+        lastId: latestId,
       };
       return;
     }
 
     const prevCount = isSamePeer ? prevState.count : 0;
-    const grew = visibleMessages.length > prevCount;
+    const prevLastId = isSamePeer ? prevState.lastId : "";
+    const grew = visibleMessages.length > prevCount || (Boolean(latestId) && latestId !== prevLastId);
     prevVisibleCountForScrollRef.current = {
       peerId: peer.id,
       count: visibleMessages.length,
+      lastId: latestId,
     };
 
     if (grew) {
-      const latestMsg = visibleMessages[visibleMessages.length - 1];
       const distanceFromBottom = el
         ? el.scrollHeight - el.scrollTop - el.clientHeight
         : 0;
-      if (latestMsg?.senderId === currentUser.id || distanceFromBottom < 280) {
-        scrollToLatestMessage("smooth");
+      const isMine = latestMsg?.senderId === currentUser.id;
+      if (isMine || pinnedToBottomRef.current || distanceFromBottom < 420) {
+        pinnedToBottomRef.current = true;
+        const useInstant = isKeyboardLikelyOpen();
+        scrollToLatestMessage(useInstant ? "auto" : "smooth");
+        if (useInstant) {
+          requestAnimationFrame(() => {
+            if (!searchOpen && pinnedToBottomRef.current) {
+              scrollToLatestMessage("auto");
+            }
+          });
+        }
       }
     }
-  }, [renderedMessages.length, visibleMessages.length, peer.id, searchOpen, currentUser.id]);
+  }, [renderedMessages.length, visibleMessages, peer.id, searchOpen, currentUser.id]);
 
-  // Keep latest message visible whenever the mobile keyboard opens or stays open
+  // Keep latest message visible whenever the mobile keyboard opens, resizes, or stays open
   useEffect(() => {
-    const vv = typeof window !== "undefined" ? window.visualViewport : null;
-    if (!vv) return;
-    const handleViewportResize = () => {
-      if (document.activeElement === textareaRef.current && !searchOpen) {
-        requestAnimationFrame(() => scrollToLatestMessage("auto"));
+    const el = messagesScrollRef.current;
+    if (el) {
+      prevScrollViewportHeightRef.current = el.clientHeight;
+    }
+
+    const snapIfPinned = () => {
+      if (searchOpen) return;
+      if (pinnedToBottomRef.current || document.activeElement === textareaRef.current) {
+        scrollToLatestMessage("auto");
+        requestAnimationFrame(() => {
+          if (!searchOpen && (pinnedToBottomRef.current || document.activeElement === textareaRef.current)) {
+            scrollToLatestMessage("auto");
+          }
+        });
       }
     };
-    vv.addEventListener("resize", handleViewportResize);
-    return () => vv.removeEventListener("resize", handleViewportResize);
-  }, [searchOpen]);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        const nextHeight = el.clientHeight;
+        const prevHeight = prevScrollViewportHeightRef.current;
+        prevScrollViewportHeightRef.current = nextHeight;
+        if (nextHeight !== prevHeight && (pinnedToBottomRef.current || document.activeElement === textareaRef.current)) {
+          snapIfPinned();
+        }
+      });
+      resizeObserver.observe(el);
+    }
+
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    vv?.addEventListener("resize", snapIfPinned);
+    window.addEventListener("resize", snapIfPinned);
+
+    return () => {
+      resizeObserver?.disconnect();
+      vv?.removeEventListener("resize", snapIfPinned);
+      window.removeEventListener("resize", snapIfPinned);
+      keyboardScrollTimersRef.current.forEach((id) => window.clearTimeout(id));
+      keyboardScrollTimersRef.current = [];
+    };
+  }, [searchOpen, peer.id]);
 
   // Track pre-existing vs. newly received messages during an active Privacy Chat session
   // so pre-existing normal messages are NEVER touched or deleted on exit.
@@ -4729,6 +4797,12 @@ export function ChatRoom({
         ref={messagesScrollRef}
         onScroll={(e) => {
           const el = e.currentTarget;
+          const prevHeight = prevScrollViewportHeightRef.current;
+          const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (prevHeight === 0 || el.clientHeight === prevHeight || distanceFromBottom <= 100) {
+            pinnedToBottomRef.current = distanceFromBottom <= 120;
+          }
+          prevScrollViewportHeightRef.current = el.clientHeight;
           if (el.scrollTop < 120 && renderedMessages.length < visibleMessages.length) {
             setMessageRenderCount((prev) => Math.min(visibleMessages.length, prev + 40));
           }
@@ -6709,6 +6783,16 @@ export function ChatRoom({
                   onFocus={() => {
                     setComposerFocused(true);
                     if (trayMode === "attachments") setTrayMode("none");
+                    if (pinnedToBottomRef.current && !searchOpen) {
+                      keyboardScrollTimersRef.current.forEach((id) => window.clearTimeout(id));
+                      keyboardScrollTimersRef.current = [0, 140, 340].map((delay) =>
+                        window.setTimeout(() => {
+                          if (!searchOpen && pinnedToBottomRef.current) {
+                            scrollToLatestMessage("auto");
+                          }
+                        }, delay)
+                      );
+                    }
                   }}
                   onBlur={() => {
                     setComposerFocused(false);
