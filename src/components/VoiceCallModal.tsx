@@ -481,7 +481,11 @@ export function VoiceCallModal({
     const startCallFlow = async () => {
       if (direction === "incoming") {
         const shouldAutoAccept = Boolean(autoAcceptRef.current);
-        const prepPromise = surCallEngine.prepareIncoming({
+        const acceptKey = callId || peer.id;
+        if (shouldAutoAccept) {
+          autoAcceptedForCallRef.current = acceptKey;
+        }
+        await surCallEngine.prepareIncoming({
           callId,
           caller: peer,
           callType: isVideoRef.current ? "video" : "audio",
@@ -489,15 +493,18 @@ export function VoiceCallModal({
           autoAccept: shouldAutoAccept,
           cameraUnavailableText: t.callModal.cameraUnavailable,
         });
-        if (shouldAutoAccept) {
-          const key = callId || peer.id;
-          autoAcceptedForCallRef.current = key;
-          void surCallEngine.acceptIncoming({
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          (shouldAutoAccept ||
+            (autoAcceptRef.current && autoAcceptedForCallRef.current !== acceptKey))
+        ) {
+          autoAcceptedForCallRef.current = acceptKey;
+          await surCallEngine.acceptIncoming({
             permissionDeniedText: t.callModal.permissionDenied,
             cameraUnavailableText: t.callModal.cameraUnavailable,
           });
         }
-        await prepPromise;
       } else {
         const createdId = await surCallEngine.startOutgoing({
           callId,
@@ -611,7 +618,7 @@ export function VoiceCallModal({
       const wasOutgoing = phaseRef.current === "outgoing";
       void surCallEngine.endCall("ended", reason);
       emitCloseOnce(wasOutgoing, false, false, reason);
-    }, 1800);
+    }, 2400);
     return () => window.clearTimeout(timer);
   }, [
     emitCloseOnce,

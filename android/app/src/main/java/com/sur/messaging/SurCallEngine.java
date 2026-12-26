@@ -77,8 +77,8 @@ final class SurCallEngine {
     private static final String TIMING_TAG = "SUR_CALL_TIMING";
     private static final int SUR_BLUE = Color.parseColor("#167BE0");
     private static final long ROUTE_DEBOUNCE_MS = 180L;
-    private static final long ICE_CONNECT_TIMEOUT_MS = 10_000L;
-    private static final long ICE_DISCONNECT_GRACE_MS = 10_000L;
+    private static final long ICE_CONNECT_TIMEOUT_MS = 15_000L;
+    private static final long ICE_DISCONNECT_GRACE_MS = 12_000L;
     private static final Object ICE_WATCHDOG_TOKEN = new Object();
 
     enum State {
@@ -145,6 +145,7 @@ final class SurCallEngine {
     private static final List<IceCandidate> queuedRemoteCandidates = new ArrayList<>();
     private static volatile String lastAppliedRemoteSdp = "";
     private static volatile boolean iceRestartAttempted = false;
+    private static volatile long iceRestartTriggeredAtMs = 0L;
     private static volatile boolean lastNativeIceConnected = false;
     private static volatile boolean lastNativeIceDisconnected = false;
     private static boolean localMediaPausedForRingback = false;
@@ -466,7 +467,7 @@ final class SurCallEngine {
                     }
                     if (lastNativeIceConnected) return;
                     if (!iceRestartAttempted) {
-                        Log.i(TIMING_TAG, "10s native ICE connect timeout -> single ICE restart (" + expectedCallId + ")");
+                        Log.i(TIMING_TAG, "15s native ICE connect timeout -> single ICE restart (" + expectedCallId + ")");
                         triggerIceRestartLocked(expectedCallId);
                         scheduleFinalIceFailureCheckLocked(expectedCallId);
                     } else {
@@ -1122,6 +1123,7 @@ final class SurCallEngine {
             queuedRemoteCandidates.clear();
             lastAppliedRemoteSdp = "";
             iceRestartAttempted = false;
+            iceRestartTriggeredAtMs = 0L;
             lastNativeIceConnected = false;
             lastNativeIceDisconnected = false;
             resetTimingForCall(cleanCallId, "callee");
@@ -1312,6 +1314,7 @@ final class SurCallEngine {
             queuedRemoteCandidates.clear();
             lastAppliedRemoteSdp = "";
             iceRestartAttempted = false;
+            iceRestartTriggeredAtMs = 0L;
             lastNativeIceConnected = false;
             lastNativeIceDisconnected = false;
             localMediaPausedForRingback = true;
@@ -1343,8 +1346,6 @@ final class SurCallEngine {
                 if (!cleanCallId.equals(activeCallId) || currentState != State.OUTGOING) {
                     return;
                 }
-                // Engage AudioFocus + MODE_IN_COMMUNICATION + initial route on SurAudioRoute thread
-                // in parallel with WebRTC PeerConnection/SDP setup (never blocks offer creation).
                 engageAudioFocusAndModeSync(appContext, isVideo);
                 if (dialToneRequested
                     && currentState == State.OUTGOING
@@ -1363,6 +1364,9 @@ final class SurCallEngine {
                 return;
             }
 
+            // Ensure AudioFocus + MODE_IN_COMMUNICATION + initial route settle BEFORE WebRTC opens ADM AudioRecord/AudioTrack
+            engageAudioFocusAndModeAwait(appContext, isVideo, 450L);
+
             final PeerConnection pcForOffer;
             synchronized (ENGINE_LOCK) {
                 if (currentState != State.OUTGOING || !cleanCallId.equals(activeCallId)) {
@@ -1378,11 +1382,13 @@ final class SurCallEngine {
                     return;
                 }
 
-                // Keep AudioRecord/AudioTrack silent during outgoing ringback so dial tone and mic never contend
-                try {
-                    peerConnection.setAudioRecording(false);
-                    peerConnection.setAudioPlayout(false);
-                } catch (Throwable ignored) {
+                // Mute outgoing mic capture via track/ADM without disabling AudioPlayout, preventing HAL audio stalls on answer
+                if (audioDeviceModule != null) {
+                    try {
+                        audioDeviceModule.setSpeakerMute(false);
+                        audioDeviceModule.setMicrophoneMute(true);
+                    } catch (Throwable ignored) {
+                    }
                 }
 
                 if (!attachLocalTracksLocked(isVideo, true)) {
@@ -1498,6 +1504,7 @@ final class SurCallEngine {
                 queuedRemoteCandidates.clear();
                 lastAppliedRemoteSdp = "";
                 iceRestartAttempted = false;
+                iceRestartTriggeredAtMs = 0L;
                 remoteDescriptionSet = false;
                 hasRemoteVideoFrame = false;
                 resetTimingForCall(cleanCallId, "callee");
@@ -1619,6 +1626,7 @@ final class SurCallEngine {
             remoteDescriptionSet = false;
             lastAppliedRemoteSdp = "";
             iceRestartAttempted = false;
+            iceRestartTriggeredAtMs = 0L;
             lastNativeIceConnected = false;
             lastNativeIceDisconnected = false;
             timingCallId = cleanCallId;
@@ -1646,7 +1654,6 @@ final class SurCallEngine {
             () -> {
                 if (!cleanCallId.equals(activeCallId)) return;
                 if (currentState != State.CONNECTING && currentState != State.CONNECTED) return;
-                // Engage MODE_IN_COMMUNICATION & focus in parallel on SurAudioRoute so SDP answer runs with 0ms wait
                 engageAudioFocusAndModeSync(appContext, isVideo);
             },
             AUDIO_ROUTE_TOKEN,
@@ -1654,6 +1661,9 @@ final class SurCallEngine {
         );
 
         getEngineHandler().post(() -> {
+            // Ensure AudioFocus + MODE_IN_COMMUNICATION + route finish BEFORE WebRTC opens AudioRecord/AudioTrack
+            engageAudioFocusAndModeAwait(appContext, isVideo, 450L);
+
             final PeerConnection pcForRemote;
             synchronized (ENGINE_LOCK) {
                 if (currentState != State.CONNECTING || !cleanCallId.equals(activeCallId)) {
@@ -1672,6 +1682,18 @@ final class SurCallEngine {
                 if (!attachLocalTracksLocked(isVideo, true)) {
                     failAndCleanupLocked("add_track_failed", "Microphone permission or audio capture unavailable");
                     return;
+                }
+                if (audioDeviceModule != null) {
+                    try {
+                        audioDeviceModule.setSpeakerMute(false);
+                        audioDeviceModule.setMicrophoneMute(activeMuted);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                try {
+                    peerConnection.setAudioRecording(true);
+                    peerConnection.setAudioPlayout(true);
+                } catch (Throwable ignored) {
                 }
                 if (hasLocalVideo()) {
                     emitSimple("localVideoState", "hasLocalVideo", true);
@@ -1832,6 +1854,7 @@ final class SurCallEngine {
                 @Override
                 public void onSetSuccess() {
                     getEngineHandler().post(() -> {
+                        engageAudioFocusAndModeAwait(appContext, activeIsVideo, 350L);
                         synchronized (ENGINE_LOCK) {
                             if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
                             remoteDescriptionSet = true;
@@ -1848,6 +1871,7 @@ final class SurCallEngine {
                                     localAudioTrack.setEnabled(!activeMuted);
                                 }
                                 if (audioDeviceModule != null) {
+                                    audioDeviceModule.setSpeakerMute(false);
                                     audioDeviceModule.setMicrophoneMute(activeMuted);
                                 }
                             } catch (Throwable ignored) {
@@ -1993,6 +2017,7 @@ final class SurCallEngine {
             return;
         }
         iceRestartAttempted = true;
+        iceRestartTriggeredAtMs = SystemClock.elapsedRealtime();
         breadcrumb("ice_restart");
 
         JSObject reconnectingEv = new JSObject();
@@ -2204,6 +2229,13 @@ final class SurCallEngine {
             synchronized (ENGINE_LOCK) {
                 if (!targetId.isEmpty() && !activeCallId.isEmpty() && !targetId.equals(activeCallId)) {
                     // Ignore stale endCall for a previous call
+                    return;
+                }
+                if (targetId.isEmpty()
+                    && !activeCallId.isEmpty()
+                    && !("user_hangup".equals(cleanReason) || "destroy".equals(cleanReason) || "declined".equals(cleanReason))) {
+                    // Ignore empty-callId stale cleanup from WebView so a newly answered lockscreen call isn't wiped
+                    Log.w(TAG, "Ignoring empty-callId endCall(" + cleanReason + ") while active=" + activeCallId);
                     return;
                 }
                 if (currentState == State.IDLE) {
@@ -2456,7 +2488,20 @@ final class SurCallEngine {
                     lastNativeIceConnected = true;
                     lastNativeIceDisconnected = false;
                     iceRestartAttempted = false;
+                    iceRestartTriggeredAtMs = 0L;
                     cancelIceWatchdogLocked();
+                    try {
+                        if (audioDeviceModule != null) {
+                            audioDeviceModule.setSpeakerMute(false);
+                            if (!localMediaPausedForRingback) {
+                                audioDeviceModule.setMicrophoneMute(activeMuted);
+                            }
+                        }
+                        if (!localMediaPausedForRingback && localAudioTrack != null) {
+                            localAudioTrack.setEnabled(!activeMuted);
+                        }
+                    } catch (Throwable ignored) {
+                    }
                     if (iceConnectedAtMs == 0L) {
                         iceConnectedAtMs = System.currentTimeMillis();
                         saveAndLogCallTiming();
@@ -2484,7 +2529,7 @@ final class SurCallEngine {
                                 if (currentState == State.IDLE || currentState == State.ENDED) return;
                                 if (!lastNativeIceDisconnected || lastNativeIceConnected) return;
                                 if (!iceRestartAttempted) {
-                                    Log.i(TIMING_TAG, "10s disconnected -> single ICE restart (" + expectedCallId + ")");
+                                    Log.i(TIMING_TAG, "12s disconnected -> single ICE restart (" + expectedCallId + ")");
                                     triggerIceRestartLocked(expectedCallId);
                                     scheduleFinalIceFailureCheckLocked(expectedCallId);
                                 } else {
@@ -2498,10 +2543,15 @@ final class SurCallEngine {
                 } else if (isFailed) {
                     lastNativeIceConnected = false;
                     lastNativeIceDisconnected = true;
+                    long sinceRestartMs = iceRestartTriggeredAtMs > 0L
+                        ? Math.max(0L, SystemClock.elapsedRealtime() - iceRestartTriggeredAtMs)
+                        : 0L;
                     if (!iceRestartAttempted) {
                         Log.i(TIMING_TAG, "ICE failed -> single ICE restart (" + expectedCallId + ")");
                         triggerIceRestartLocked(expectedCallId);
                         scheduleFinalIceFailureCheckLocked(expectedCallId);
+                    } else if (sinceRestartMs < 8_000L) {
+                        Log.i(TIMING_TAG, "Ignoring paired FAILED during ICE restart grace (" + expectedCallId + ")");
                     } else {
                         JSObject ev = new JSObject();
                         ev.put("type", "connectionState");
@@ -2952,6 +3002,7 @@ final class SurCallEngine {
         remoteDescriptionSet = false;
         lastAppliedRemoteSdp = "";
         iceRestartAttempted = false;
+        iceRestartTriggeredAtMs = 0L;
         lastNativeIceConnected = false;
         lastNativeIceDisconnected = false;
         localMediaPausedForRingback = false;
@@ -3365,6 +3416,10 @@ final class SurCallEngine {
         if (am == null) return false;
         if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) return true;
         String actual = detectActualRoute(am);
+        if ("speaker".equals(target) && am.isSpeakerphoneOn() && !"bluetooth".equals(actual)) {
+            // Avoid clearing communication device mid-call when speakerphone is already on (MediaTek/Android 13 HAL quirk)
+            return false;
+        }
         if ("none".equals(actual) || !target.equals(actual)) return true;
         if ("earpiece".equals(target) && am.isSpeakerphoneOn()) return true;
         if ("speaker".equals(target) && !am.isSpeakerphoneOn()) return true;
@@ -3377,7 +3432,7 @@ final class SurCallEngine {
         if (ctx == null || expectedCallId == null || expectedCallId.isEmpty()) return;
 
         getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
-        final long[] delaysMs = new long[] { 200L, 650L, 1250L };
+        final long[] delaysMs = new long[] { 250L, 800L };
         for (final long delay : delaysMs) {
             getAudioRouteHandler().postAtTime(
                 () -> {
@@ -3401,12 +3456,34 @@ final class SurCallEngine {
         }
     }
 
+    private static void engageAudioFocusAndModeAwait(final Context ctx, final boolean isVideo, long timeoutMs) {
+        if (ctx == null) return;
+        final CountDownLatch latch = new CountDownLatch(1);
+        getAudioRouteHandler().postAtTime(
+            () -> {
+                try {
+                    engageAudioFocusAndModeSync(ctx, isVideo);
+                } finally {
+                    latch.countDown();
+                }
+            },
+            AUDIO_ROUTE_TOKEN,
+            SystemClock.uptimeMillis()
+        );
+        try {
+            latch.await(Math.max(50L, timeoutMs), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private static void engageAudioFocusAndModeSync(Context ctx, boolean isVideo) {
         if (ctx == null) return;
         synchronized (AUDIO_ROUTE_LOCK) {
             try {
                 AudioManager am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
                 if (am == null) return;
+                boolean wasAlreadyActive = audioMediaActive;
                 audioMediaActive = true;
                 try {
                     am.setMicrophoneMute(false);
@@ -3424,6 +3501,10 @@ final class SurCallEngine {
                         target = "bluetooth";
                         desiredAudioRoute = "bluetooth";
                     }
+                }
+
+                if (wasAlreadyActive && !routeNeedsReassertion(am, target)) {
+                    return;
                 }
 
                 RouteResult rr = applyCommunicationRoute(ctx, am, target);
@@ -3790,6 +3871,10 @@ final class SurCallEngine {
                     }
                     boolean setCommOk = false;
                     boolean usedFallback = false;
+                    try {
+                        am.setSpeakerphoneOn(true);
+                    } catch (Throwable ignored) {
+                    }
                     if (speakerDev != null) {
                         try {
                             setCommOk = am.setCommunicationDevice(speakerDev);
@@ -3811,12 +3896,18 @@ final class SurCallEngine {
                         }
                         settleSleep(55L);
                         actualDev = am.getCommunicationDevice();
-                        if ((actualDev == null || actualDev.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) && speakerDev != null) {
-                            try {
-                                am.clearCommunicationDevice();
-                            } catch (Throwable ignored) {
+                        spkOn = am.isSpeakerphoneOn();
+                        // Only clearCommunicationDevice() when speakerphone is NOT active yet or no active device exists,
+                        // preventing WebRTC AudioRecord/AudioTrack teardown during active video calls on MediaTek HALs.
+                        if ((actualDev == null || (!spkOn && actualDev.getType() != AudioDeviceInfo.TYPE_BUILTIN_SPEAKER))
+                            && speakerDev != null) {
+                            if (!spkOn) {
+                                try {
+                                    am.clearCommunicationDevice();
+                                } catch (Throwable ignored) {
+                                }
+                                ensureInCommunicationModeSync(am);
                             }
-                            ensureInCommunicationModeSync(am);
                             try {
                                 am.setSpeakerphoneOn(true);
                             } catch (Throwable ignored) {

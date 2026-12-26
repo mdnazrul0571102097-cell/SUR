@@ -50,6 +50,7 @@ import { APP_LANGUAGE_STORAGE_KEY, clearSurCache } from "./utils/storageCache";
 import { isQuietHoursActive } from "./utils/quietHours";
 import { canCallUser, getVisibleAvatar } from "./utils/privacy";
 import {
+  areRequiredPermissionsSatisfied,
   checkAllAppPermissions,
   clearNativeCallWatchCredentials,
   clearNativeMessageNotifications,
@@ -1965,8 +1966,6 @@ export default function App() {
             };
             callStateRef.current = updated;
             setCallState(updated);
-          } else {
-            void surCallEngine.acceptIncoming();
           }
         } else if (needsTypeUpdate) {
           const updated = { ...callStateRef.current, callType: nextType };
@@ -2308,7 +2307,7 @@ export default function App() {
     const refreshPermissionStatus = async (allowAutoOpen: boolean) => {
       const next = await checkAllAppPermissions();
       if (!active) return;
-      if (!next.isNative || next.allGranted) {
+      if (areRequiredPermissionsSatisfied(next)) {
         setPermissionStatus(next);
         setPermissionsModalOpen(false);
         return;
@@ -3604,7 +3603,7 @@ export default function App() {
         <PermissionsSetupModal
           open={Boolean(
             permissionsModalOpen &&
-              !permissionStatus.allGranted &&
+              !areRequiredPermissionsSatisfied(permissionStatus) &&
               !restoringSession &&
               !isAppLocked &&
               !callState
@@ -3613,12 +3612,11 @@ export default function App() {
           status={permissionStatus}
           onStatusUpdated={(next) => {
             setPermissionStatus(next);
-            if (next.allGranted) {
+            if (areRequiredPermissionsSatisfied(next)) {
               setPermissionsModalOpen(false);
             }
           }}
           onClose={() => {
-            permissionsDismissedThisSessionRef.current = true;
             setPermissionsModalOpen(false);
           }}
         />

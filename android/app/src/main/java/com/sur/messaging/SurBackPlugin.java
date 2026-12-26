@@ -999,6 +999,46 @@ public class SurBackPlugin extends Plugin {
         }
     }
 
+    @PluginMethod
+    public void requestSinglePermission(PluginCall call) {
+        Context ctx = getContext();
+        ensureMessageNotificationChannels(ctx);
+        String raw = call.getString("permission", "");
+        String perm = raw != null ? raw.trim().toLowerCase(java.util.Locale.US) : "";
+        String alias = null;
+        if ("notification".equals(perm) || "notifications".equals(perm)) {
+            if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED) {
+                alias = "notifications";
+            }
+        } else if ("microphone".equals(perm) || "audio".equals(perm)) {
+            if (getPermissionState("audio") != PermissionState.GRANTED) {
+                alias = "audio";
+            }
+        } else if ("camera".equals(perm)) {
+            if (getPermissionState("camera") != PermissionState.GRANTED) {
+                alias = "camera";
+            }
+        }
+
+        if (alias == null) {
+            permissionRequestInFlight = false;
+            call.resolve(buildPermissionStatusObject());
+            return;
+        }
+
+        permissionRequestInFlight = true;
+        try {
+            requestPermissionForAliases(
+                new String[] { alias },
+                call,
+                "onboardingRuntimePermissionsCallback"
+            );
+        } catch (Throwable ignored) {
+            permissionRequestInFlight = false;
+            call.resolve(buildPermissionStatusObject());
+        }
+    }
+
     @PermissionCallback
     private void onboardingRuntimePermissionsCallback(PluginCall call) {
         permissionRequestInFlight = false;
@@ -1019,6 +1059,7 @@ public class SurBackPlugin extends Plugin {
         boolean opened = false;
         android.app.Activity activity = getActivity();
 
+        // Android 14+ (API 34+): opens SUR's own dedicated Full-Screen Intent toggle page directly
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 NotificationManager nm =
@@ -1040,9 +1081,12 @@ public class SurBackPlugin extends Plugin {
         } catch (Throwable ignored) {
         }
 
-        if (!opened) {
+        // Android 6-10 ONLY: ACTION_MANAGE_OVERLAY_PERMISSION opens SUR's own single-app toggle screen.
+        // On Android 11+ (API 30+), Android ignores package: URI and opens a huge list of every app,
+        // so fall straight through to ACTION_APPLICATION_DETAILS_SETTINGS for SUR itself.
+        if (!opened && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(ctx)) {
+                if (!Settings.canDrawOverlays(ctx)) {
                     Intent ovIntent = new Intent(
                         Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + pkg)

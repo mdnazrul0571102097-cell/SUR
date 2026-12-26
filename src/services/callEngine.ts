@@ -482,7 +482,7 @@ class SurCallEngineController {
   private startConnectingWatchdog(callId: string, token: number): void {
     if (this.snapshot.isDemoOrGroup || !callId) return;
     this.clearConnectWatchdog();
-    const firstWindowMs = 10_000;
+    const firstWindowMs = 15_000;
     this.connectWatchdogTimer = setTimeout(() => {
       this.connectWatchdogTimer = null;
       if (this.runToken !== token || this.snapshot.callId !== callId) return;
@@ -490,7 +490,7 @@ class SurCallEngineController {
 
       if (!this.iceRestartSent) {
         this.iceRestartSent = true;
-        console.info(`[SUR_CALL_TIMING] 10s connecting timeout -> single ICE restart (${callId})`);
+        console.info(`[SUR_CALL_TIMING] 15s connecting timeout -> single ICE restart (${callId})`);
         void this.performSingleIceRestart(callId, token);
         this.connectWatchdogTimer = setTimeout(() => {
           this.connectWatchdogTimer = null;
@@ -1654,11 +1654,17 @@ class SurCallEngineController {
       const callRef = doc(firebaseDb, "calls", callId);
       const fetchCallDocWithRetry = async () => {
         try {
-          return await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+          return await withNetworkTimeout(getDoc(callRef), 10_000, "Call answer");
         } catch {
-          await new Promise((r) => setTimeout(r, 250));
+          await new Promise((r) => setTimeout(r, 300));
           if (this.runToken !== token) return null;
-          return await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+          try {
+            return await withNetworkTimeout(getDoc(callRef), 10_000, "Call answer");
+          } catch {
+            await new Promise((r) => setTimeout(r, 700));
+            if (this.runToken !== token) return null;
+            return await withNetworkTimeout(getDoc(callRef), 10_000, "Call answer");
+          }
         }
       };
 
@@ -2087,9 +2093,9 @@ class SurCallEngineController {
     setWebViewVideoTransparencyClass(false);
 
     const plugin = getNativePlugin();
-    if (plugin?.endCallEngine) {
+    if (plugin?.endCallEngine && (activeCallId || reason === "user_hangup")) {
       void plugin.endCallEngine({ callId: activeCallId, reason }).catch(() => {});
-    } else if (plugin?.setCallActive) {
+    } else if (plugin?.setCallActive && (activeCallId || reason === "user_hangup")) {
       void plugin
         .setCallActive({
           active: false,

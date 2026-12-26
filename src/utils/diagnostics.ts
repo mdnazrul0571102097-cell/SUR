@@ -1,5 +1,5 @@
-export const SUR_BUILD_NUMBER = "2026.12.25-r13";
-export const SUR_BUILD_DATE = "2026.12.25";
+export const SUR_BUILD_NUMBER = "2026.12.26-r14";
+export const SUR_BUILD_DATE = "2026.12.26";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
 const LAST_CALL_END_KEY = "sur_last_call_end_reason_v1";

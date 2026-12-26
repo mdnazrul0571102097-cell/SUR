@@ -22,11 +22,15 @@ export interface AppPermissionStatus {
   lockscreenGranted: boolean;
   allGranted: boolean;
   isNative: boolean;
+  sdkInt?: number;
 }
 
 interface SurBackNotificationsPlugin {
   requestNotificationPermission?: () => Promise<{ granted?: boolean }>;
   checkAllPermissions?: () => Promise<Partial<AppPermissionStatus>>;
+  requestSinglePermission?: (opts: {
+    permission: "notification" | "microphone" | "camera";
+  }) => Promise<Partial<AppPermissionStatus>>;
   requestOnboardingRuntimePermissions?: () => Promise<Partial<AppPermissionStatus>>;
   openLockscreenOverlaySettings?: () => Promise<{ opened?: boolean }>;
   openAppPermissionsSettings?: () => Promise<{ opened?: boolean }>;
@@ -157,6 +161,7 @@ function normalizeNativePermissionStatus(
     lockscreenGranted,
     allGranted,
     isNative: true,
+    ...(typeof raw?.sdkInt === "number" ? { sdkInt: raw.sdkInt } : {}),
   };
 }
 
@@ -191,6 +196,24 @@ export async function checkAllAppPermissions(): Promise<AppPermissionStatus> {
   }
 }
 
+export async function requestSingleOnboardingPermission(
+  permission: "notification" | "microphone" | "camera"
+): Promise<AppPermissionStatus> {
+  const nativePlugin = getSurBackPlugin();
+  if (!nativePlugin?.requestSinglePermission) {
+    if (permission === "notification") {
+      await requestAppNotificationPermissions();
+    }
+    return checkAllAppPermissions();
+  }
+  try {
+    const res = await nativePlugin.requestSinglePermission({ permission });
+    return normalizeNativePermissionStatus(res);
+  } catch {
+    return checkAllAppPermissions();
+  }
+}
+
 export async function requestOnboardingRuntimePermissions(): Promise<AppPermissionStatus> {
   const nativePlugin = getSurBackPlugin();
   if (!nativePlugin?.requestOnboardingRuntimePermissions) {
@@ -203,6 +226,42 @@ export async function requestOnboardingRuntimePermissions(): Promise<AppPermissi
   } catch {
     return checkAllAppPermissions();
   }
+}
+
+const LOCKSCREEN_ACK_KEY = "sur_lockscreen_settings_ack_v1";
+
+export function hasAcknowledgedLockscreenSetup(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return localStorage.getItem(LOCKSCREEN_ACK_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function markLockscreenSetupAcknowledged(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(LOCKSCREEN_ACK_KEY, "1");
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function areRequiredPermissionsSatisfied(status: AppPermissionStatus): boolean {
+  if (!status.isNative || status.allGranted) return true;
+  if (!status.notification || !status.microphone || !status.camera) {
+    return false;
+  }
+  if (status.lockscreenGranted) return true;
+  const sdk = typeof status.sdkInt === "number" ? status.sdkInt : 33;
+  // On Android 11-13 (or 14+ when direct Full-Screen Intent is already granted),
+  // opening SUR's App Info screen handles OEM toggles without trapping the user if OS doesn't flip SYSTEM_ALERT_WINDOW.
+  if (hasAcknowledgedLockscreenSetup()) {
+    if (sdk >= 30 && sdk < 34) return true;
+    if (sdk >= 34 && status.fullScreenIntent) return true;
+  }
+  return false;
 }
 
 export async function openLockscreenOverlaySettings(): Promise<boolean> {
