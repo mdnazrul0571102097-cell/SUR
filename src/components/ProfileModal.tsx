@@ -101,6 +101,7 @@ import {
   getLastCallTimingDiagnosticSummary,
   getLastCameraDiagnostic,
   getLastPushTimingDiagnosticSummary,
+  getPendingCrashReport,
 } from "../utils/diagnostics";
 import {
   clearLocalAppLock,
@@ -2359,11 +2360,16 @@ export function ProfileModal({
                   } catch {
                     // Fallback to stored local diagnostics
                   }
+                  const lastCrash = await getPendingCrashReport().catch(() => null);
+                  const crashInfo = lastCrash
+                    ? `${lastCrash.source} (${lastCrash.build}): ${lastCrash.summary}${lastCrash.details ? ` | ${lastCrash.details.replace(/\s+/g, " ").slice(0, 180)}` : ""}`
+                    : "";
                   const lines = [
                     audioInfo ? `Audio: ${audioInfo}` : "",
                     pushInfo ? `Push: ${pushInfo}` : "",
                     callTimingInfo ? `CallTiming: ${callTimingInfo}` : "",
                     camInfo ? `Camera: ${camInfo}` : "",
+                    crashInfo ? `LastCrash: ${crashInfo}` : "",
                   ].filter(Boolean);
                   setRouteDiagText(
                     lines.length > 0 ? lines.join("\n") : "No call diagnostics recorded yet"

@@ -320,6 +320,8 @@ export interface TranslationStrings {
     outgoingVideoCallBusy: string;
     outgoingAudioCall: string;
     outgoingVideoCall: string;
+    incomingAudioCall: string;
+    incomingVideoCall: string;
     audioCallAction: string;
     videoCallAction: string;
     attachGallery: string;
@@ -1106,6 +1108,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       outgoingVideoCallBusy: "Outgoing Video Call (Busy)",
       outgoingAudioCall: "Outgoing Audio Call",
       outgoingVideoCall: "Outgoing Video Call",
+      incomingAudioCall: "Incoming Audio Call",
+      incomingVideoCall: "Incoming Video Call",
       audioCallAction: "Audio Call",
       videoCallAction: "Video Call",
       attachGallery: "Gallery",
@@ -1857,6 +1861,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       outgoingVideoCallBusy: "আউটগোয়িং ভিডিও কল (ব্যস্ত)",
       outgoingAudioCall: "আউটগোয়িং অডিও কল",
       outgoingVideoCall: "আউটগোয়িং ভিডিও কল",
+      incomingAudioCall: "ইনকামিং অডিও কল",
+      incomingVideoCall: "ইনকামিং ভিডিও কল",
       audioCallAction: "অডিও কল",
       videoCallAction: "ভিডিও কল",
       attachGallery: "গ্যালারি",
@@ -2607,6 +2613,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       outgoingVideoCallBusy: "مكالمة فيديو صادرة (مشغول)",
       outgoingAudioCall: "مكالمة صوتية صادرة",
       outgoingVideoCall: "مكالمة فيديو صادرة",
+      incomingAudioCall: "مكالمة صوتية واردة",
+      incomingVideoCall: "مكالمة فيديو واردة",
       audioCallAction: "مكالمة صوتية",
       videoCallAction: "مكالمة فيديو",
       attachGallery: "المعرض",
@@ -3357,6 +3365,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       outgoingVideoCallBusy: "آؤٹ گوئنگ ویڈیو کال (مصروف)",
       outgoingAudioCall: "آؤٹ گوئنگ آڈیو کال",
       outgoingVideoCall: "آؤٹ گوئنگ ویڈیو کال",
+      incomingAudioCall: "انکمنگ آڈیو کال",
+      incomingVideoCall: "انکمنگ ویڈیو کال",
       audioCallAction: "آڈیو کال",
       videoCallAction: "ویڈیو کال",
       attachGallery: "گیلری",
@@ -4108,6 +4118,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       outgoingVideoCallBusy: "आउटगोइंग वीडियो कॉल (व्यस्त)",
       outgoingAudioCall: "आउटगोइंग ऑडियो कॉल",
       outgoingVideoCall: "आउटगोइंग वीडियो कॉल",
+      incomingAudioCall: "इनकमिंग ऑडियो कॉल",
+      incomingVideoCall: "इनकमिंग वीडियो कॉल",
       audioCallAction: "ऑडियो कॉल",
       videoCallAction: "वीडियो कॉल",
       attachGallery: "गैलरी",
@@ -4861,6 +4873,8 @@ export const TRANSLATIONS: Record<LanguageCode, TranslationStrings> = {
       outgoingVideoCallBusy: "Videollamada saliente (Ocupado)",
       outgoingAudioCall: "Llamada de voz saliente",
       outgoingVideoCall: "Videollamada saliente",
+      incomingAudioCall: "Llamada de voz entrante",
+      incomingVideoCall: "Videollamada entrante",
       audioCallAction: "Llamada de voz",
       videoCallAction: "Videollamada",
       attachGallery: "Galería",

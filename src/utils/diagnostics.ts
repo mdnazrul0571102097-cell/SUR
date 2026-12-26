@@ -1,4 +1,4 @@
-export const SUR_BUILD_NUMBER = "2026.12.25-r11";
+export const SUR_BUILD_NUMBER = "2026.12.25-r13";
 export const SUR_BUILD_DATE = "2026.12.25";
 
 const JS_CRASH_STORAGE_KEY = "sur_last_crash_v1";
@@ -348,6 +348,15 @@ export function saveCallTimingDiagnostic(partial: CallTimingDiagnostic): void {
     const sameCall = !partial.callId || !existing.callId || partial.callId === existing.callId;
     const merged: CallTimingDiagnostic = sameCall ? { ...existing, ...partial } : { ...partial };
     localStorage.setItem(LAST_CALL_TIMING_KEY, JSON.stringify(merged));
+    if (partial.iceConnectedAt && merged.iceConnectedAt && merged.callId) {
+      const startAt = merged.answerTappedAt || merged.engineStartedAt || 0;
+      const connectMs = startAt > 0 && merged.iceConnectedAt >= startAt ? merged.iceConnectedAt - startAt : null;
+      if (connectMs !== null) {
+        console.info(
+          `[SUR_CALL_TIMING] id=${merged.callId.slice(-8)} role=${merged.role || "?"} connectMs=${connectMs}`
+        );
+      }
+    }
   } catch {
     // Ignore storage errors
   }
@@ -366,6 +375,10 @@ export function getLastCallTimingDiagnosticSummary(): string {
     if (d.remoteDescriptionAt) parts.push(`remoteDescriptionAt=${d.remoteDescriptionAt}`);
     if (d.iceConnectedAt) parts.push(`iceConnectedAt=${d.iceConnectedAt}`);
     if (d.endedReceivedAt) parts.push(`endedReceivedAt=${d.endedReceivedAt}`);
+    const startAt = d.answerTappedAt || d.engineStartedAt || 0;
+    if (startAt > 0 && d.iceConnectedAt && d.iceConnectedAt >= startAt) {
+      parts.push(`connectMs=${d.iceConnectedAt - startAt}`);
+    }
     return parts.join(" | ");
   } catch {
     return "";

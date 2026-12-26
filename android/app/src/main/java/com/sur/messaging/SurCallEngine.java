@@ -29,6 +29,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.webrtc.AudioSource;
@@ -94,8 +96,10 @@ final class SurCallEngine {
 
     private static final Object HANDLER_LOCK = new Object();
     private static final Object ENGINE_LOCK = new Object();
+    private static final Object RENDERER_LOCK = new Object();
     private static final Object AUDIO_ROUTE_LOCK = new Object();
     private static final Object AUDIO_ROUTE_TOKEN = new Object();
+    private static final Object CAMERA_WATCHDOG_TOKEN = new Object();
 
     private static volatile Context appContext = null;
     private static volatile EventListener eventListener = null;
@@ -271,6 +275,27 @@ final class SurCallEngine {
 
     static boolean isConnectedVideoCall() {
         return currentState == State.CONNECTED && activeIsVideo;
+    }
+
+    static boolean hasLocalVideo() {
+        return hasLocalVideoFrame && localVideoTrack != null && activeCameraEnabled;
+    }
+
+    static boolean hasRemoteVideo() {
+        return hasRemoteVideoFrame && remoteVideoTrack != null;
+    }
+
+    static void syncMediaAndStateToJs() {
+        getEngineHandler().post(() -> {
+            synchronized (ENGINE_LOCK) {
+                if (!isCallActive()) return;
+                emitSimple("localVideoState", "hasLocalVideo", hasLocalVideo());
+                if (hasRemoteVideo()) {
+                    emitSimple("remoteVideoState", "hasRemoteVideo", true);
+                }
+            }
+            mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
+        });
     }
 
     static String getActiveCallId() {
@@ -628,6 +653,38 @@ final class SurCallEngine {
             if (!(webView.getParent() instanceof ViewGroup)) return;
             ViewGroup parent = (ViewGroup) webView.getParent();
 
+            synchronized (RENDERER_LOCK) {
+                if (boundMainTrack != null && mainRenderer != null) {
+                    try {
+                        boundMainTrack.removeSink(mainRenderer);
+                    } catch (Throwable ignored) {
+                    }
+                    boundMainTrack = null;
+                }
+                if (boundPipTrack != null && pipRenderer != null) {
+                    try {
+                        boundPipTrack.removeSink(pipRenderer);
+                    } catch (Throwable ignored) {
+                    }
+                    boundPipTrack = null;
+                }
+                if (mainRenderer != null) {
+                    try {
+                        mainRenderer.clearImage();
+                        mainRenderer.release();
+                    } catch (Throwable ignored) {
+                    }
+                    mainRenderer = null;
+                }
+                if (pipRenderer != null) {
+                    try {
+                        pipRenderer.clearImage();
+                        pipRenderer.release();
+                    } catch (Throwable ignored) {
+                    }
+                    pipRenderer = null;
+                }
+            }
             if (videoOverlayContainer != null && videoOverlayContainer.getParent() instanceof ViewGroup) {
                 ((ViewGroup) videoOverlayContainer.getParent()).removeView(videoOverlayContainer);
             }
@@ -811,11 +868,83 @@ final class SurCallEngine {
         }
     }
 
-    private static void syncRenderersOnUiThread() {
-        if (videoOverlayContainer == null || mainRenderer == null || pipRenderer == null) {
+    private static void detachAllUiRenderersSync() {
+        final Runnable detachTask = () -> {
+            synchronized (RENDERER_LOCK) {
+                if (boundMainTrack != null && mainRenderer != null) {
+                    try {
+                        boundMainTrack.removeSink(mainRenderer);
+                    } catch (Throwable ignored) {
+                    }
+                    boundMainTrack = null;
+                }
+                if (boundPipTrack != null && pipRenderer != null) {
+                    try {
+                        boundPipTrack.removeSink(pipRenderer);
+                    } catch (Throwable ignored) {
+                    }
+                    boundPipTrack = null;
+                }
+                if (mainRenderer != null) {
+                    try {
+                        mainRenderer.clearImage();
+                        mainRenderer.setVisibility(View.GONE);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (pipRenderer != null) {
+                    try {
+                        pipRenderer.clearImage();
+                        pipRenderer.setVisibility(View.GONE);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (videoOverlayContainer != null) {
+                    try {
+                        videoOverlayContainer.setVisibility(View.GONE);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                Activity act = attachedActivityRef != null ? attachedActivityRef.get() : null;
+                if (attachedWebView != null) {
+                    try {
+                        attachedWebView.setBackgroundColor(SUR_BLUE);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                    try {
+                        act.getWindow().getDecorView().setBackgroundColor(SUR_BLUE);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            detachTask.run();
             return;
         }
+        final CountDownLatch latch = new CountDownLatch(1);
+        mainHandler.post(() -> {
+            try {
+                detachTask.run();
+            } finally {
+                latch.countDown();
+            }
+        });
         try {
+            latch.await(200L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void syncRenderersOnUiThread() {
+        synchronized (RENDERER_LOCK) {
+            if (videoOverlayContainer == null || mainRenderer == null || pipRenderer == null) {
+                return;
+            }
+            try {
             // Detach previously bound sinks cleanly
             if (boundMainTrack != null) {
                 try {
@@ -935,6 +1064,7 @@ final class SurCallEngine {
         } catch (Throwable t) {
             Log.w(TAG, "syncRenderersOnUiThread error", t);
         }
+        }
     }
 
     /**
@@ -968,6 +1098,8 @@ final class SurCallEngine {
                                 startLocalCameraPreviewOnlyLocked();
                             }
                         });
+                    } else if (hasLocalVideo()) {
+                        emitSimple("localVideoState", "hasLocalVideo", true);
                     }
                     return true;
                 }
@@ -1206,19 +1338,29 @@ final class SurCallEngine {
 
         SurCallNotificationHelper.watchActiveCallWhenBackgrounded(appContext, cleanCallId);
 
+        getAudioRouteHandler().postAtTime(
+            () -> {
+                if (!cleanCallId.equals(activeCallId) || currentState != State.OUTGOING) {
+                    return;
+                }
+                // Engage AudioFocus + MODE_IN_COMMUNICATION + initial route on SurAudioRoute thread
+                // in parallel with WebRTC PeerConnection/SDP setup (never blocks offer creation).
+                engageAudioFocusAndModeSync(appContext, isVideo);
+                if (dialToneRequested
+                    && currentState == State.OUTGOING
+                    && cleanCallId.equals(activeCallId)
+                    && !SurCallNotificationHelper.isDialTonePlaying()) {
+                    SurCallNotificationHelper.startNativeOutgoingDialTone(appContext);
+                    schedulePostConnectRouteAssertion();
+                }
+            },
+            AUDIO_ROUTE_TOKEN,
+            SystemClock.uptimeMillis()
+        );
+
         getEngineHandler().post(() -> {
             if (!cleanCallId.equals(activeCallId) || currentState != State.OUTGOING) {
                 return;
-            }
-            // Engage AudioFocus + MODE_IN_COMMUNICATION + initial route IMMEDIATELY before camera/PC setup
-            // so outgoing dial tone starts on earpiece (audio) or speaker (video) with zero loudspeaker burst.
-            engageAudioFocusAndModeSync(appContext, isVideo);
-            if (dialToneRequested
-                && currentState == State.OUTGOING
-                && cleanCallId.equals(activeCallId)
-                && !SurCallNotificationHelper.isDialTonePlaying()) {
-                SurCallNotificationHelper.startNativeOutgoingDialTone(appContext);
-                schedulePostConnectRouteAssertion();
             }
 
             final PeerConnection pcForOffer;
@@ -1391,14 +1533,25 @@ final class SurCallEngine {
 
         SurCallNotificationHelper.watchActiveCallWhenBackgrounded(appContext, cleanCallId);
 
+        getAudioRouteHandler().postAtTime(
+            () -> {
+                if (!cleanCallId.equals(activeCallId)) return;
+                if (currentState != State.CONNECTING && currentState != State.CONNECTED) return;
+                engageAudioFocusAndModeSync(appContext, isVideo);
+            },
+            AUDIO_ROUTE_TOKEN,
+            SystemClock.uptimeMillis()
+        );
+
         getEngineHandler().post(() -> {
-            engageAudioFocusAndModeSync(appContext, isVideo);
             synchronized (ENGINE_LOCK) {
                 if (!cleanCallId.equals(activeCallId)) return;
                 if (currentState != State.CONNECTING && currentState != State.CONNECTED) return;
                 if (!ensureFactoryInitializedLocked(appContext)) return;
                 if (isVideo && localVideoTrack == null) {
                     startLocalCameraPreviewOnlyLocked();
+                } else if (hasLocalVideo()) {
+                    emitSimple("localVideoState", "hasLocalVideo", true);
                 }
             }
         });
@@ -1489,10 +1642,18 @@ final class SurCallEngine {
 
         SurCallNotificationHelper.watchActiveCallWhenBackgrounded(appContext, cleanCallId);
 
-        getEngineHandler().post(() -> {
-            // Engage MODE_IN_COMMUNICATION & focus cleanly BEFORE PeerConnection starts audio capture
-            engageAudioFocusAndModeSync(appContext, isVideo);
+        getAudioRouteHandler().postAtTime(
+            () -> {
+                if (!cleanCallId.equals(activeCallId)) return;
+                if (currentState != State.CONNECTING && currentState != State.CONNECTED) return;
+                // Engage MODE_IN_COMMUNICATION & focus in parallel on SurAudioRoute so SDP answer runs with 0ms wait
+                engageAudioFocusAndModeSync(appContext, isVideo);
+            },
+            AUDIO_ROUTE_TOKEN,
+            SystemClock.uptimeMillis()
+        );
 
+        getEngineHandler().post(() -> {
             final PeerConnection pcForRemote;
             synchronized (ENGINE_LOCK) {
                 if (currentState != State.CONNECTING || !cleanCallId.equals(activeCallId)) {
@@ -1511,6 +1672,9 @@ final class SurCallEngine {
                 if (!attachLocalTracksLocked(isVideo, true)) {
                     failAndCleanupLocked("add_track_failed", "Microphone permission or audio capture unavailable");
                     return;
+                }
+                if (hasLocalVideo()) {
+                    emitSimple("localVideoState", "hasLocalVideo", true);
                 }
 
                 applyAdaptiveBitrateLimitsLocked();
@@ -1636,10 +1800,17 @@ final class SurCallEngine {
         dialToneRequested = false;
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
 
-        getEngineHandler().post(() -> {
-            // Switch/verify AudioManager in MODE_IN_COMMUNICATION & focus ONLY after ringback stopped
-            engageAudioFocusAndModeSync(appContext, activeIsVideo);
+        getAudioRouteHandler().postAtTime(
+            () -> {
+                if (!cleanCallId.equals(activeCallId)) return;
+                if (currentState == State.ENDED || currentState == State.IDLE) return;
+                engageAudioFocusAndModeSync(appContext, activeIsVideo);
+            },
+            AUDIO_ROUTE_TOKEN,
+            SystemClock.uptimeMillis()
+        );
 
+        getEngineHandler().post(() -> {
             final PeerConnection pcForAnswer;
             synchronized (ENGINE_LOCK) {
                 if (!cleanCallId.equals(activeCallId) || peerConnection == null) return;
@@ -2138,6 +2309,11 @@ final class SurCallEngine {
     private static boolean createPeerConnectionLocked(JSONArray iceServersJson) {
         if (peerConnection != null) {
             try {
+                peerConnection.setAudioRecording(false);
+                peerConnection.setAudioPlayout(false);
+            } catch (Throwable ignored) {
+            }
+            try {
                 peerConnection.close();
                 peerConnection.dispose();
             } catch (Throwable ignored) {
@@ -2152,7 +2328,7 @@ final class SurCallEngine {
         rtcConfig.bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE;
         rtcConfig.rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE;
         rtcConfig.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
-        rtcConfig.iceCandidatePoolSize = 0;
+        rtcConfig.iceCandidatePoolSize = 2;
 
         final String expectedCallId = activeCallId;
         peerConnection = peerConnectionFactory.createPeerConnection(rtcConfig, new PeerConnection.Observer() {
@@ -2570,6 +2746,31 @@ final class SurCallEngine {
             }
             mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
             mainHandler.post(SurCallEngine::syncIncomingActivityPreviewOnUiThread);
+            if (tryingCamera2 && !camera1FallbackAttempted) {
+                getEngineHandler().removeCallbacksAndMessages(CAMERA_WATCHDOG_TOKEN);
+                getEngineHandler().postAtTime(
+                    () -> {
+                        synchronized (ENGINE_LOCK) {
+                            if (!isCallActive() || !activeIsVideo || !activeCameraEnabled || hasLocalVideoFrame) {
+                                return;
+                            }
+                            if (!captureCallId.equals(activeCallId) || camera1FallbackAttempted) return;
+                            camera1FallbackAttempted = true;
+                            Log.w(TAG, "Camera2 first-frame timeout -> switching to Camera1 (" + captureCallId + ")");
+                            if (appContext != null) {
+                                SurCrashStore.setCameraDiagnostics(appContext, "cam2_timeout_fallback_cam1");
+                            }
+                            stopLocalCaptureOnlyLocked();
+                            startLocalCameraPreviewInternalLocked(true);
+                            if (localVideoTrack != null) {
+                                bindRetriedVideoTrackToPeerConnectionLocked();
+                            }
+                        }
+                    },
+                    CAMERA_WATCHDOG_TOKEN,
+                    SystemClock.uptimeMillis() + 1400L
+                );
+            }
         } catch (Throwable t) {
             String errMsg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
             Log.w(TAG, "startLocalCameraPreviewInternalLocked failed (forceCamera1=" + forceCamera1 + ")", t);
@@ -2584,7 +2785,29 @@ final class SurCallEngine {
         }
     }
 
+    private static void detachTrackFromSendersLocked(String kind) {
+        if (peerConnection == null || kind == null) return;
+        try {
+            for (RtpSender sender : peerConnection.getSenders()) {
+                MediaStreamTrack tr = sender.track();
+                if (tr != null && kind.equals(tr.kind())) {
+                    sender.setTrack(null, false);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static void stopLocalCaptureOnlyLocked() {
+        getEngineHandler().removeCallbacksAndMessages(CAMERA_WATCHDOG_TOKEN);
+        final VideoTrack prevLocalTrack = localVideoTrack;
+        localVideoTrack = null;
+        hasLocalVideoFrame = false;
+
+        // Always detach UI renderers from the video track BEFORE disposing native C++ VideoTrack (prevents SIGABRT)
+        detachIncomingActivityPreview(null);
+        detachAllUiRenderersSync();
+
         if (boundLocalProbeTrack != null) {
             try {
                 boundLocalProbeTrack.removeSink(localFrameProbeSink);
@@ -2592,7 +2815,7 @@ final class SurCallEngine {
             }
             boundLocalProbeTrack = null;
         }
-        hasLocalVideoFrame = false;
+        detachTrackFromSendersLocked("video");
 
         if (videoCapturer != null) {
             try {
@@ -2605,13 +2828,12 @@ final class SurCallEngine {
             }
             videoCapturer = null;
         }
-        if (localVideoTrack != null) {
+        if (prevLocalTrack != null) {
             try {
-                localVideoTrack.setEnabled(false);
-                localVideoTrack.dispose();
+                prevLocalTrack.setEnabled(false);
+                prevLocalTrack.dispose();
             } catch (Throwable ignored) {
             }
-            localVideoTrack = null;
         }
         if (localVideoSource != null) {
             try {
@@ -2632,15 +2854,21 @@ final class SurCallEngine {
     private static void stopAndReleaseVideoCaptureLocked() {
         boolean hadLocal = hasLocalVideoFrame;
         boolean hadRemote = hasRemoteVideoFrame;
-        if (boundProbeTrack != null) {
-            try {
-                boundProbeTrack.removeSink(remoteFrameProbeSink);
-            } catch (Throwable ignored) {
-            }
-            boundProbeTrack = null;
-        }
+        final VideoTrack prevProbe = boundProbeTrack;
+        boundProbeTrack = null;
         remoteVideoTrack = null;
         hasRemoteVideoFrame = false;
+
+        // Detach UI sinks cleanly BEFORE disposing probe/local/remote tracks
+        detachIncomingActivityPreview(null);
+        detachAllUiRenderersSync();
+
+        if (prevProbe != null) {
+            try {
+                prevProbe.removeSink(remoteFrameProbeSink);
+            } catch (Throwable ignored) {
+            }
+        }
 
         stopLocalCaptureOnlyLocked();
         if (hadLocal) {
@@ -2655,7 +2883,11 @@ final class SurCallEngine {
         String endedCallId = activeCallId;
         State prevState = currentState;
 
+        if (prevState != State.IDLE) {
+            breadcrumb("call_cleanup");
+        }
         cancelIceWatchdogLocked();
+        getEngineHandler().removeCallbacksAndMessages(CAMERA_WATCHDOG_TOKEN);
         dialToneRequested = false;
         SurCallNotificationHelper.stopNativeRingtoneAndVibration();
         getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
@@ -2670,16 +2902,25 @@ final class SurCallEngine {
             emitStateChanged(endedCallId, State.ENDED, reason);
         }
 
-        // Release renderers + video capturer + video track/source
+        // Prevent queued UI sink attachments before synchronously detaching all SurfaceViewRenderers
         overlayVisible = false;
         overlayMinimized = false;
         overlaySwapped = false;
         cameraRetryAttempt = 0;
-        detachIncomingActivityPreview(null);
-        mainHandler.post(SurCallEngine::syncRenderersOnUiThread);
 
+        // Stop AudioRecord / AudioTrack recording & playout cleanly BEFORE disposing PeerConnection & audio tracks
+        if (peerConnection != null) {
+            try {
+                peerConnection.setAudioRecording(false);
+                peerConnection.setAudioPlayout(false);
+            } catch (Throwable ignored) {
+            }
+        }
+
+        // Release UI renderers + video capturer + video track/source (sinks already removed synchronously)
         stopAndReleaseVideoCaptureLocked();
 
+        detachTrackFromSendersLocked("audio");
         if (localAudioTrack != null) {
             try {
                 localAudioTrack.setEnabled(false);
@@ -3135,6 +3376,7 @@ final class SurCallEngine {
         final String expectedCallId = activeCallId;
         if (ctx == null || expectedCallId == null || expectedCallId.isEmpty()) return;
 
+        getAudioRouteHandler().removeCallbacksAndMessages(AUDIO_ROUTE_TOKEN);
         final long[] delaysMs = new long[] { 200L, 650L, 1250L };
         for (final long delay : delaysMs) {
             getAudioRouteHandler().postAtTime(

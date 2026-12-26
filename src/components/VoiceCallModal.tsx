@@ -76,7 +76,8 @@ interface VoiceCallModalProps {
     endedAsMissed?: boolean,
     endedAsDeclined?: boolean,
     endedAsBusy?: boolean,
-    endReason?: string
+    endReason?: string,
+    talkDurationSec?: number
   ) => void;
   onDeclineWithMessage?: (text: string) => void | Promise<void>;
   onOpenPeerChat?: () => void;
@@ -183,6 +184,8 @@ export function VoiceCallModal({
   const closedOnceRef = useRef(false);
   const autoAcceptedForCallRef = useRef<string | null>(null);
   const handledRemoteEndRef = useRef<string | null>(null);
+  const connectedStartMsRef = useRef<number | null>(null);
+  const callSecondsRef = useRef(0);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -276,7 +279,24 @@ export function VoiceCallModal({
       if (closedOnceRef.current) return;
       closedOnceRef.current = true;
       const cleanReason = sanitizeUserFacingCallEndReason(endReason) || undefined;
-      onCloseRef.current(endedAsMissed, endedAsDeclined, endedAsBusy, cleanReason);
+      const talkDurationSec =
+        !endedAsMissed &&
+        !endedAsDeclined &&
+        !endedAsBusy &&
+        connectedStartMsRef.current !== null
+          ? Math.max(
+              1,
+              callSecondsRef.current,
+              Math.round((Date.now() - connectedStartMsRef.current) / 1000)
+            )
+          : 0;
+      onCloseRef.current(
+        endedAsMissed,
+        endedAsDeclined,
+        endedAsBusy,
+        cleanReason,
+        talkDurationSec
+      );
     },
     []
   );
@@ -460,15 +480,16 @@ export function VoiceCallModal({
 
     const startCallFlow = async () => {
       if (direction === "incoming") {
-        await surCallEngine.prepareIncoming({
+        const shouldAutoAccept = Boolean(autoAcceptRef.current);
+        const prepPromise = surCallEngine.prepareIncoming({
           callId,
           caller: peer,
           callType: isVideoRef.current ? "video" : "audio",
           lowDataMode,
-          autoAccept: autoAcceptRef.current,
+          autoAccept: shouldAutoAccept,
           cameraUnavailableText: t.callModal.cameraUnavailable,
         });
-        if (!cancelled && mountedRef.current && autoAcceptRef.current) {
+        if (shouldAutoAccept) {
           const key = callId || peer.id;
           autoAcceptedForCallRef.current = key;
           void surCallEngine.acceptIncoming({
@@ -476,6 +497,7 @@ export function VoiceCallModal({
             cameraUnavailableText: t.callModal.cameraUnavailable,
           });
         }
+        await prepPromise;
       } else {
         const createdId = await surCallEngine.startOutgoing({
           callId,
@@ -743,8 +765,15 @@ export function VoiceCallModal({
   // Active call duration timer (MM:SS) — starts only once truly connected
   useEffect(() => {
     if (!peer || !isCallConnected) return;
+    if (connectedStartMsRef.current === null) {
+      connectedStartMsRef.current = Date.now();
+    }
     const timer = window.setInterval(() => {
-      setCallSeconds((prev) => prev + 1);
+      setCallSeconds((prev) => {
+        const next = prev + 1;
+        callSecondsRef.current = next;
+        return next;
+      });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [peer, isCallConnected]);
@@ -867,12 +896,9 @@ export function VoiceCallModal({
     const key = effectiveCallId || peer.id;
     if (autoAcceptedForCallRef.current === key) return;
     autoAcceptedForCallRef.current = key;
-    const timer = window.setTimeout(() => {
-      if (mountedRef.current) {
-        void handleAcceptCall();
-      }
-    }, 0);
-    return () => window.clearTimeout(timer);
+    if (mountedRef.current) {
+      void handleAcceptCall();
+    }
   }, [autoAccept, effectiveCallId, engineSnap.state, handleAcceptCall, peer]);
 
   const handleEndCall = useCallback(() => {

@@ -183,7 +183,10 @@ const QUICK_EMOJIS = [
   "😎", "🤔", "🙌", "💐", "☕", "🌙", "☀️", "✅",
 ];
 
-const WAVE_BARS = [38, 72, 54, 88, 45, 78, 60, 40, 82, 50, 68, 44, 74, 56, 84, 48];
+const WAVE_BARS = [
+  28, 52, 74, 42, 88, 60, 34, 78, 50, 92, 64, 38, 70,
+  46, 84, 56, 32, 76, 48, 86, 62, 40, 72, 44, 68, 36,
+];
 
 function ViewOnceIcon({ className = "w-4 h-4", viewed = false }: { className?: string; viewed?: boolean }) {
   return (
@@ -283,10 +286,31 @@ type MediaTabKey = "album" | "voice" | "files" | "links";
 
 const MESSAGE_REACTIONS_STORAGE_KEY = "sur_msg_reactions_v1";
 const MESSAGE_REACTIONS_CHANNEL = "sur_msg_reactions_v1";
+const VOICE_PLAYED_STORAGE_KEY = "sur_voice_played_v1";
 const QUICK_REACTION_EMOJIS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
 const EXTRA_REACTION_EMOJIS = ["🔥", "👏", "🎉", "😍", "💯", "😡", "🤝"] as const;
 
 type MessageReactionMap = Record<string, Record<string, string>>;
+
+function readStoredVoicePlayed(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(VOICE_PLAYED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return {};
+    return parsed as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredVoicePlayed(map: Record<string, boolean>): void {
+  try {
+    localStorage.setItem(VOICE_PLAYED_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function readStoredMessageReactions(): MessageReactionMap {
   try {
@@ -362,6 +386,21 @@ function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return `${m}:${s < 10 ? "0" : ""}${s}`;
+}
+
+function formatCallTalkDuration(totalSec: number): string {
+  const safe = Math.max(1, Math.round(totalSec));
+  if (safe < 60) {
+    return `${safe} sec`;
+  }
+  if (safe < 3600) {
+    const mins = Math.floor(safe / 60);
+    const remSec = safe % 60;
+    return remSec > 0 ? `${mins} min ${remSec} sec` : `${mins} min`;
+  }
+  const hrs = Math.floor(safe / 3600);
+  const remMins = Math.floor((safe % 3600) / 60);
+  return remMins > 0 ? `${hrs} hr ${remMins} min` : `${hrs} hr`;
 }
 
 function formatBytes(bytes?: number): string {
@@ -567,8 +606,14 @@ export function ChatRoom({
   const cancelRecordingRef = useRef(false);
 
   const [playingAudioId, setPlayingAudioId] = useState<string | null>(null);
+  const [audioProgressByKey, setAudioProgressByKey] = useState<Record<string, number>>({});
+  const [localVoicePlayedIds, setLocalVoicePlayedIds] = useState<Record<string, boolean>>(() =>
+    readStoredVoicePlayed()
+  );
   const [messageRenderCount, setMessageRenderCount] = useState(40);
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
+  const audioProgressRafRef = useRef<number | null>(null);
+  const audioPlayedReportedRef = useRef<Record<string, boolean>>({});
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1453,6 +1498,10 @@ export function ChatRoom({
           }
         });
       }
+      if (audioProgressRafRef.current !== null) {
+        cancelAnimationFrame(audioProgressRafRef.current);
+        audioProgressRafRef.current = null;
+      }
       if (audioPlayerRef.current) {
         audioPlayerRef.current.pause();
         audioPlayerRef.current = null;
@@ -1549,15 +1598,25 @@ export function ChatRoom({
   };
 
   const stopAudioPlayback = () => {
+    if (audioProgressRafRef.current !== null) {
+      cancelAnimationFrame(audioProgressRafRef.current);
+      audioProgressRafRef.current = null;
+    }
     if (audioPlayerRef.current) {
       audioPlayerRef.current.pause();
       audioPlayerRef.current = null;
     }
     stopLocalSpeechPlayback();
     setPlayingAudioId(null);
+    setAudioProgressByKey({});
   };
 
-  const playBase64Audio = (playKey: string, base64: string, mimeType = "audio/wav") => {
+  const playBase64Audio = (
+    playKey: string,
+    base64: string,
+    mimeType = "audio/wav",
+    options?: { onComplete?: () => void; fallbackDurationSec?: number }
+  ) => {
     if (playingAudioId === playKey) {
       stopAudioPlayback();
       return;
@@ -1573,16 +1632,72 @@ export function ChatRoom({
     audio.volume = 1;
     audioPlayerRef.current = audio;
     setPlayingAudioId(playKey);
+    setAudioProgressByKey({ [playKey]: 0 });
+
+    let completedFired = false;
+    const notifyCompleteOnce = () => {
+      if (completedFired) return;
+      completedFired = true;
+      options?.onComplete?.();
+    };
+
+    const syncProgress = () => {
+      const rawDur = audio.duration;
+      const effectiveDur =
+        Number.isFinite(rawDur) && rawDur > 0
+          ? rawDur
+          : Math.max(1, options?.fallbackDurationSec || 1);
+      const ratio = Math.min(1, Math.max(0, audio.currentTime / effectiveDur));
+      setAudioProgressByKey((prev) =>
+        prev[playKey] === ratio ? prev : { ...prev, [playKey]: ratio }
+      );
+      if (ratio >= 0.98) {
+        notifyCompleteOnce();
+      }
+    };
+
+    const tick = () => {
+      if (audioPlayerRef.current !== audio || audio.paused || audio.ended) {
+        audioProgressRafRef.current = null;
+        return;
+      }
+      syncProgress();
+      audioProgressRafRef.current = requestAnimationFrame(tick);
+    };
+
+    audio.ontimeupdate = syncProgress;
+    audio.onplay = () => {
+      if (audioProgressRafRef.current !== null) {
+        cancelAnimationFrame(audioProgressRafRef.current);
+      }
+      audioProgressRafRef.current = requestAnimationFrame(tick);
+    };
     audio.onended = () => {
+      if (audioProgressRafRef.current !== null) {
+        cancelAnimationFrame(audioProgressRafRef.current);
+        audioProgressRafRef.current = null;
+      }
+      notifyCompleteOnce();
       setPlayingAudioId(null);
+      setAudioProgressByKey({});
       audioPlayerRef.current = null;
     };
     audio.onerror = () => {
+      if (audioProgressRafRef.current !== null) {
+        cancelAnimationFrame(audioProgressRafRef.current);
+        audioProgressRafRef.current = null;
+      }
       setPlayingAudioId(null);
+      setAudioProgressByKey({});
       audioPlayerRef.current = null;
     };
     audio.play().catch(() => {
+      if (audioProgressRafRef.current !== null) {
+        cancelAnimationFrame(audioProgressRafRef.current);
+        audioProgressRafRef.current = null;
+      }
       setPlayingAudioId(null);
+      setAudioProgressByKey({});
     });
   };
 
@@ -3997,6 +4112,40 @@ export function ChatRoom({
   const peerOnlineVisible = !isGroup && isTargetOnlineVisible(peer, currentUser.id, false);
   const peerVisibleAvatar = getVisibleAvatar(peer, currentUser.id, isGroup);
 
+  const myLastSeenAudience =
+    currentUser.lastSeenVisibility ||
+    currentUser.preferences?.lastSeenVisibility ||
+    "everyone";
+  const myLastSeenVisibleToPeer =
+    isGroup ||
+    myLastSeenAudience === "everyone" ||
+    (myLastSeenAudience === "contacts" &&
+      (canViewLastSeen(currentUser, peer.id) ||
+        contacts.some((c) => !c.isGroup && c.user.id === peer.id)));
+  const myReadReceiptsEnabled = currentUser.preferences?.readReceiptsEnabled !== false;
+  const canShareVoicePlayedReceipt =
+    isGroup || (myLastSeenVisibleToPeer && myReadReceiptsEnabled);
+  const canViewPeerVoicePlayedReceipt =
+    isGroup || (peerLastSeenVisible && myLastSeenVisibleToPeer && myReadReceiptsEnabled);
+
+  const markVoiceMessageListened = (msg: Message) => {
+    if (msg.senderId === currentUser.id) return;
+    setLocalVoicePlayedIds((prev) => {
+      if (prev[msg.id]) return prev;
+      const next = { ...prev, [msg.id]: true };
+      saveStoredVoicePlayed(next);
+      return next;
+    });
+    if (
+      canShareVoicePlayedReceipt &&
+      !msg.viewOnceViewed &&
+      !audioPlayedReportedRef.current[msg.id]
+    ) {
+      audioPlayedReportedRef.current[msg.id] = true;
+      void dbService.markVoicePlayed(token, peer.id, msg.id);
+    }
+  };
+
   const statusText = isGroup
     ? (() => {
         const safeStatus = typeof peer.status === "string" ? peer.status : "";
@@ -4101,7 +4250,7 @@ export function ChatRoom({
               className="flex items-center gap-2.5 min-w-0 text-start rounded-xl py-1 pe-2 hover:bg-white/10 active:bg-white/15 transition-colors"
             >
               {groupAvatar ? (
-                <div className="w-10 h-10 rounded-full overflow-hidden bg-white/20 shrink-0 border border-white/25">
+                <div className="w-10 h-10 rounded-full overflow-hidden bg-white/20 shrink-0 border-[1.5px] border-white">
                   <img
                     src={groupAvatar}
                     alt={peer.name}
@@ -4109,7 +4258,7 @@ export function ChatRoom({
                   />
                 </div>
               ) : (
-                <div className="w-10 h-10 rounded-full bg-white/20 text-white flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-full bg-white/20 text-white flex items-center justify-center shrink-0 border-[1.5px] border-white">
                   <Users className="w-5 h-5" />
                 </div>
               )}
@@ -4156,7 +4305,12 @@ export function ChatRoom({
               aria-label={t.chatRoom.contactInfoTitle}
               className="flex items-center gap-2.5 min-w-0 text-start rounded-xl py-1 pe-2 hover:bg-white/10 active:bg-white/15 transition-colors"
             >
-              <Avatar name={peer.name} src={peerVisibleAvatar} size="sm" />
+              <Avatar
+                name={peer.name}
+                src={peerVisibleAvatar}
+                size="sm"
+                borderClassName="ring-[1.5px] ring-white"
+              />
 
               <div className="min-w-0 flex flex-col justify-center">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -4931,7 +5085,7 @@ export function ChatRoom({
             searchQuery.trim() &&
             searchMatches[searchMatchIdx] === msg.id;
 
-          // 1. MODERN COMPACT CALL LOG CARD (clear direction icon, color, call type & time)
+          // 1. MODERN COMPACT CALL LOG CARD (own outgoing right, incoming/missed/declined left; dark-blue talk duration)
           if (msg.type === "missed_call") {
             const isVideoCall = msg.callType === "video";
             const isBusyCall =
@@ -4940,7 +5094,7 @@ export function ChatRoom({
             const isDeclinedCall =
               msg.text === "Declined Audio Call" ||
               msg.text === "Declined Video Call";
-            const isOutgoingCall = !isDeclinedCall && (isBusyCall || isMine);
+            const isOutgoingCall = !isDeclinedCall && isMine;
             const isAnsweredIncoming =
               !isDeclinedCall &&
               !isBusyCall &&
@@ -4948,6 +5102,11 @@ export function ChatRoom({
               Boolean(msg.durationSec && msg.durationSec > 0);
             const isMissedCall =
               isDeclinedCall || (!isOutgoingCall && !isAnsweredIncoming);
+            const hasTalkDuration =
+              !isMissedCall &&
+              !isDeclinedCall &&
+              !isBusyCall &&
+              Boolean(msg.durationSec && msg.durationSec > 0);
             const callLabel = isBusyCall
               ? isVideoCall
                 ? t.chatRoom.outgoingVideoCallBusy
@@ -4960,9 +5119,13 @@ export function ChatRoom({
                   ? isVideoCall
                     ? t.chatRoom.outgoingVideoCall
                     : t.chatRoom.outgoingAudioCall
-                  : isVideoCall
-                    ? t.chatRoom.missedVideoCall
-                    : t.chatRoom.missedAudioCall;
+                  : isAnsweredIncoming
+                    ? isVideoCall
+                      ? t.chatRoom.incomingVideoCall
+                      : t.chatRoom.incomingAudioCall
+                    : isVideoCall
+                      ? t.chatRoom.missedVideoCall
+                      : t.chatRoom.missedAudioCall;
 
             return (
               <div
@@ -4970,17 +5133,25 @@ export function ChatRoom({
                 ref={(el) => {
                   messageNodeRefs.current[msg.id] = el;
                 }}
-                className={`flex justify-center ${entryIdx === 0 ? "my-1" : "my-2.5"}`}
+                className={`flex ${isOutgoingCall ? "justify-end" : "justify-start"} ${
+                  entryIdx === 0 ? "my-1" : "my-2.5"
+                }`}
               >
                 <div
-                  className={`inline-flex items-center gap-2.5 px-3 py-1.5 rounded-2xl border backdrop-blur-xs shadow-[0_1px_6px_rgba(15,23,42,0.05)] max-w-[90%] ${
+                  className={`inline-flex items-center gap-2.5 px-3 py-2 rounded-[18px] ${
+                    isOutgoingCall ? "rounded-ee-[5px]" : "rounded-es-[5px]"
+                  } border backdrop-blur-xs shadow-[0_1px_6px_rgba(15,23,42,0.05)] max-w-[85%] sm:max-w-[72%] ${
                     isPrivacyChat
                       ? isMissedCall
                         ? "bg-[#251D26]/95 border-rose-500/25 text-slate-100"
-                        : "bg-[#202837]/95 border-slate-700/80 text-slate-100"
+                        : isOutgoingCall
+                          ? "bg-[#1E3A5F] border-[#2B4E7C] text-slate-100"
+                          : "bg-[#202837]/95 border-slate-700/80 text-slate-100"
                       : isMissedCall
                         ? "bg-white/95 border-rose-200/80 text-slate-900"
-                        : "bg-white/95 border-blue-100/90 text-slate-900"
+                        : isOutgoingCall
+                          ? "bg-[#DCEBFF] border-[#C4DEFF] text-slate-900"
+                          : "bg-white/95 border-slate-200/85 text-slate-900"
                   }`}
                 >
                   <span
@@ -4992,7 +5163,7 @@ export function ChatRoom({
                         : isOutgoingCall
                           ? isPrivacyChat
                             ? "bg-sky-500/15 border-sky-400/30 text-sky-300"
-                            : "bg-[#EBF4FF] border-[#C4DEFF] text-[#167BE0]"
+                            : "bg-white/85 border-[#C4DEFF] text-[#167BE0]"
                           : isAnsweredIncoming
                             ? isPrivacyChat
                               ? "bg-emerald-500/15 border-emerald-400/30 text-emerald-300"
@@ -5081,9 +5252,18 @@ export function ChatRoom({
                       )}
                       <span dir="ltr" className="truncate">
                         {formatMissedCallTimestamp(msg.createdAt, locale)}
-                        {msg.durationSec && msg.durationSec > 0
-                          ? ` · ${formatDuration(msg.durationSec)}`
-                          : ""}
+                        {hasTalkDuration ? (
+                          <>
+                            {" · "}
+                            <span
+                              className={`font-semibold ${
+                                isPrivacyChat ? "text-sky-400" : "text-[#0D5BBF]"
+                              }`}
+                            >
+                              {formatCallTalkDuration(msg.durationSec!)}
+                            </span>
+                          </>
+                        ) : null}
                       </span>
                     </div>
                   </div>
@@ -5221,7 +5401,7 @@ export function ChatRoom({
                     </div>
                   )}
 
-                  {/* Voice Bubble with Compact Inside Translate Chip */}
+                  {/* Voice Bubble with Symmetric Centerline Waveform, IMO Listened State & Compact Bottom Translate */}
                   {msg.mediaExpired || expiredMediaIds[msg.id] ? (
                     <div
                       className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2.5 flex items-center gap-2 border ${
@@ -5235,11 +5415,20 @@ export function ChatRoom({
                       <Clock className="w-4 h-4 text-slate-400 shrink-0" />
                       <span className="text-xs font-medium">{t.chatRoom.mediaExpired}</span>
                     </div>
-                  ) : (
+                  ) : (() => {
+                    const playKey = `voice_${msg.id}`;
+                    const playProgress = isVoicePlaying
+                      ? audioProgressByKey[playKey] || 0
+                      : 0;
+                    const isVoiceCompletedBlue = isMine
+                      ? Boolean(msg.viewOnceViewed) && canViewPeerVoicePlayedReceipt
+                      : Boolean(localVoicePlayedIds[msg.id] || msg.viewOnceViewed);
+
+                    return (
                   <>
                   <div
                     onClick={(e) => handleBubbleTap(e, msg)}
-                    className={`min-w-[232px] max-w-[86%] sm:max-w-[340px] rounded-[20px] cursor-pointer ${
+                    className={`min-w-[238px] max-w-[86%] sm:max-w-[340px] rounded-[20px] cursor-pointer ${
                       isMine ? "rounded-ee-[6px]" : "rounded-es-[6px]"
                     } px-3 py-2.5 shadow-[0_1px_4px_rgba(15,23,42,0.06)] transition-all ${
                       isPrivacyChat
@@ -5258,14 +5447,30 @@ export function ChatRoom({
                           const playable = msg.audioBase64 || msg.audioUrl;
                           if (playable) {
                             playBase64Audio(
-                              `voice_${msg.id}`,
+                              playKey,
                               playable,
-                              msg.audioMimeType || "audio/webm"
+                              msg.audioMimeType || "audio/webm",
+                              {
+                                fallbackDurationSec: msg.durationSec || 1,
+                                onComplete: () => {
+                                  markVoiceMessageListened(msg);
+                                },
+                              }
                             );
                           }
                         }}
                         aria-label={t.chatRoom.voiceMessage}
-                        className="w-10 h-10 rounded-full bg-[#167BE0] hover:bg-[#1268C4] active:scale-95 text-white flex items-center justify-center shrink-0 shadow-xs transition-all"
+                        className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 shadow-xs active:scale-95 transition-all ${
+                          isVoiceCompletedBlue
+                            ? "bg-[#167BE0] hover:bg-[#1268C4] text-white"
+                            : isVoicePlaying
+                              ? isPrivacyChat
+                                ? "bg-slate-600 text-slate-100 ring-2 ring-sky-400/50"
+                                : "bg-slate-400/85 text-white ring-2 ring-[#167BE0]/40"
+                              : isPrivacyChat
+                                ? "bg-slate-600/75 hover:bg-slate-600 text-slate-200"
+                                : "bg-slate-400/70 hover:bg-slate-500/80 text-white"
+                        }`}
                       >
                         {isVoicePlaying ? (
                           <Pause className="w-4 h-4" />
@@ -5275,75 +5480,102 @@ export function ChatRoom({
                       </button>
 
                       <div className="flex-1 min-w-0 flex flex-col justify-center gap-1">
-                        <div className="flex items-center justify-between gap-2 min-w-0">
-                          {/* Waveform Bars */}
-                          <div className="flex-1 min-w-0 flex items-center justify-between gap-[2.5px] h-5 overflow-hidden">
-                            {(outboundTranslateEnabled
-                              ? WAVE_BARS.slice(0, 14)
-                              : [...WAVE_BARS, ...WAVE_BARS.slice(2, 8)]
-                            ).map((h, idx) => (
+                        {/* Symmetric Centerline Waveform */}
+                        <div className="relative flex items-center justify-between gap-[2px] h-6 overflow-hidden">
+                          <span
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 h-[1.5px] rounded-full transition-colors ${
+                              isVoiceCompletedBlue && !isVoicePlaying
+                                ? isPrivacyChat
+                                  ? "bg-sky-400"
+                                  : "bg-[#167BE0]"
+                                : isPrivacyChat
+                                  ? "bg-slate-500/60"
+                                  : "bg-slate-400/45"
+                            }`}
+                          />
+                          {isVoicePlaying && (
+                            <span
+                              aria-hidden="true"
+                              style={{ width: `${Math.round(playProgress * 100)}%` }}
+                              className={`pointer-events-none absolute start-0 top-1/2 -translate-y-1/2 h-[1.5px] rounded-full ${
+                                isPrivacyChat ? "bg-sky-400" : "bg-[#167BE0]"
+                              }`}
+                            />
+                          )}
+                          {WAVE_BARS.map((h, idx) => {
+                            const barPos = (idx + 0.5) / WAVE_BARS.length;
+                            const barIsBlue = isVoicePlaying
+                              ? barPos <= playProgress
+                              : isVoiceCompletedBlue;
+                            return (
                               <span
                                 key={idx}
-                                style={{ height: `${h}%` }}
-                                className={`w-[2.5px] rounded-full shrink-0 transition-colors ${
-                                  isVoicePlaying
+                                style={{
+                                  height: `${h}%`,
+                                  animationDelay: isVoicePlaying
+                                    ? `${(idx % 6) * 90}ms`
+                                    : undefined,
+                                }}
+                                className={`relative z-[1] w-[2px] rounded-full shrink-0 transition-colors duration-100 ${
+                                  isVoicePlaying ? "sur-wave-dance" : ""
+                                } ${
+                                  barIsBlue
                                     ? isPrivacyChat
-                                      ? "bg-sky-300 animate-pulse"
-                                      : "bg-[#167BE0] animate-pulse"
+                                      ? "bg-sky-400"
+                                      : "bg-[#167BE0]"
                                     : isPrivacyChat
-                                      ? "bg-sky-300/65"
-                                      : isMine
-                                        ? "bg-[#167BE0]/55"
-                                        : "bg-[#167BE0]/50"
+                                      ? "bg-slate-500/65"
+                                      : "bg-slate-400/55"
                                 }`}
                               />
-                            ))}
-                          </div>
-
-                          {/* Neat Inside-Bubble Voice Translate Chip */}
-                          {outboundTranslateEnabled && (
-                            <button
-                              type="button"
-                              disabled={Boolean(voiceTr?.loading)}
-                              onClick={() => handleTranslateVoice(msg)}
-                              aria-label={t.chatRoom.translate}
-                              className={`inline-flex items-center gap-1 h-[26px] px-2 rounded-full text-[10.5px] font-semibold whitespace-nowrap shrink-0 transition-all active:scale-95 disabled:opacity-60 ${
-                                isTranslatedPlaying || hasReadyTranslatedAudio
-                                  ? "bg-[#167BE0] text-white shadow-2xs"
-                                  : isPrivacyChat
-                                    ? "bg-sky-400/15 hover:bg-sky-400/25 text-sky-300 border border-sky-400/25"
-                                    : isMine
-                                      ? "bg-white/85 hover:bg-white text-[#167BE0] border border-[#167BE0]/20"
-                                      : "bg-[#EFF6FF] hover:bg-[#DCEBFF] text-[#167BE0] border border-[#C4DEFF]"
-                              }`}
-                            >
-                              {voiceTr?.loading ? (
-                                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                              ) : isTranslatedPlaying || hasReadyTranslatedAudio ? (
-                                <Volume2 className="w-3 h-3 shrink-0" />
-                              ) : (
-                                <Languages className="w-3 h-3 shrink-0" />
-                              )}
-                              <span>
-                                {voiceTr?.loading
-                                  ? t.chatRoom.translating
-                                  : isTranslatedPlaying || hasReadyTranslatedAudio
-                                    ? t.chatRoom.listen
-                                    : t.chatRoom.translate}
-                              </span>
-                            </button>
-                          )}
+                            );
+                          })}
                         </div>
 
-                        {/* Duration & Timestamp Row */}
+                        {/* Duration + Compact Translate + Timestamp Row */}
                         <div
                           className={`flex items-center justify-between gap-2 text-[10.5px] tabular-nums leading-none ${
                             isPrivacyChat ? "text-slate-300" : "text-slate-500"
                           }`}
                         >
-                          <span className="font-semibold">
-                            {formatDuration(msg.durationSec || 1)}
-                          </span>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-semibold">
+                              {formatDuration(msg.durationSec || 1)}
+                            </span>
+                            {outboundTranslateEnabled && (
+                              <button
+                                type="button"
+                                disabled={Boolean(voiceTr?.loading)}
+                                onClick={() => handleTranslateVoice(msg)}
+                                aria-label={t.chatRoom.translate}
+                                className={`inline-flex items-center gap-0.5 h-[17px] px-1.5 rounded-full text-[9.5px] font-semibold whitespace-nowrap shrink-0 transition-all active:scale-95 disabled:opacity-60 ${
+                                  isTranslatedPlaying || hasReadyTranslatedAudio
+                                    ? "bg-[#167BE0] text-white"
+                                    : isPrivacyChat
+                                      ? "bg-sky-400/15 hover:bg-sky-400/25 text-sky-300 border border-sky-400/25"
+                                      : isMine
+                                        ? "bg-white/80 hover:bg-white text-[#167BE0] border border-[#167BE0]/20"
+                                        : "bg-[#EFF6FF] hover:bg-[#DCEBFF] text-[#167BE0] border border-[#C4DEFF]"
+                                }`}
+                              >
+                                {voiceTr?.loading ? (
+                                  <Loader2 className="w-2.5 h-2.5 animate-spin shrink-0" />
+                                ) : isTranslatedPlaying || hasReadyTranslatedAudio ? (
+                                  <Volume2 className="w-2.5 h-2.5 shrink-0" />
+                                ) : (
+                                  <Languages className="w-2.5 h-2.5 shrink-0" />
+                                )}
+                                <span>
+                                  {voiceTr?.loading
+                                    ? t.chatRoom.translating
+                                    : isTranslatedPlaying || hasReadyTranslatedAudio
+                                      ? t.chatRoom.listen
+                                      : t.chatRoom.translate}
+                                </span>
+                              </button>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1 shrink-0 ms-auto" dir="ltr">
                             <span>{formatTime(msg.createdAt, locale)}</span>
                             {isMine &&
@@ -5371,7 +5603,8 @@ export function ChatRoom({
                   </div>
                   {renderMessageReactions(msg, isMine)}
                   </>
-                  )}
+                    );
+                  })()}
                 </div>
               </div>
             );
@@ -6025,7 +6258,7 @@ export function ChatRoom({
                       <button
                         type="button"
                         onClick={() => handleTranslateText(msg)}
-                        className={`inline-flex items-center min-h-[24px] px-1 -ms-1 py-0.5 text-[10.5px] font-medium tracking-[0.01em] transition-opacity active:opacity-60 ${
+                        className={`inline-flex items-center min-h-[16px] px-0.5 -ms-0.5 py-0 text-[9.5px] leading-none font-medium tracking-[0.01em] transition-opacity active:opacity-60 ${
                           isPrivacyChat
                             ? "text-sky-300/90 hover:text-sky-200"
                             : "text-[#167BE0]/90 hover:text-[#1268C4]"

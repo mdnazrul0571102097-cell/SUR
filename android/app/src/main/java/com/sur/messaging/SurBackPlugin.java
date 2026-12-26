@@ -645,6 +645,7 @@ public class SurBackPlugin extends Plugin {
         final String callId = call.getString("callId", "");
         final Context ctx = getContext();
         hideMainHandoffOverlayIfPresent();
+        SurCallEngine.syncMediaAndStateToJs();
         if (ctx != null) {
             Runnable sendReady = () -> {
                 try {
@@ -762,6 +763,8 @@ public class SurBackPlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("state", SurCallEngine.getStateString());
         res.put("callId", SurCallEngine.getActiveCallId());
+        res.put("hasLocalVideo", SurCallEngine.hasLocalVideo());
+        res.put("hasRemoteVideo", SurCallEngine.hasRemoteVideo());
         res.put("route", SurCallEngine.getCurrentRoute());
         res.put("requestedRoute", SurCallEngine.getLastRequestedRoute());
         res.put("actualDevice", SurCallEngine.getLastActualDevice());

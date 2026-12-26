@@ -1685,6 +1685,15 @@ class LocalSurStore {
     }
   }
 
+  markVoicePlayed(token: string, _peerId: string, messageId: string): void {
+    const data = this.load();
+    this.requireUser(data, token);
+    const msg = data.messages.find((m) => m.id === messageId && m.type === "voice");
+    if (!msg || msg.viewOnceViewed) return;
+    msg.viewOnceViewed = true;
+    this.save(data);
+  }
+
   deleteMessage(token: string, messageId: string): void {
     const data = this.load();
     this.requireUser(data, token);
@@ -1963,6 +1972,20 @@ class LocalSurStore {
         callType === "video"
           ? "Outgoing Video Call (Busy)"
           : "Outgoing Audio Call (Busy)",
+    });
+  }
+
+  sendCompletedCallMessage(
+    token: string,
+    receiverId: string,
+    callType: "audio" | "video",
+    durationSec: number
+  ): Message {
+    return this.addMessage(token, receiverId, {
+      type: "missed_call",
+      callType,
+      durationSec: Math.max(1, Math.round(durationSec)),
+      text: callType === "video" ? "Video Call" : "Audio Call",
     });
   }
 

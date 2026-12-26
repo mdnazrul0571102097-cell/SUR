@@ -11,6 +11,7 @@ import {
   MapPin,
   Mic,
   Phone,
+  PhoneIncoming,
   PhoneMissed,
   PhoneOff,
   PhoneOutgoing,
@@ -394,6 +395,15 @@ export const ChatsTab = memo(function ChatsTab({
                       {msg.callType === "video"
                         ? t.chatRoom.outgoingVideoCall
                         : t.chatRoom.outgoingAudioCall}
+                    </span>
+                  </span>
+                ) : msg.durationSec && msg.durationSec > 0 ? (
+                  <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">
+                    <PhoneIncoming className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {msg.callType === "video"
+                        ? t.chatRoom.incomingVideoCall
+                        : t.chatRoom.incomingAudioCall}
                     </span>
                   </span>
                 ) : (

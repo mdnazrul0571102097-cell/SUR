@@ -2664,6 +2664,26 @@ class SurDatabaseService {
     }
   }
 
+  async markVoicePlayed(
+    token: string,
+    peerId: string,
+    messageId: string
+  ): Promise<void> {
+    if (token.startsWith("local_tok_")) {
+      localStore.markVoicePlayed(token, peerId, messageId);
+      return;
+    }
+    const uid = firebaseAuth.currentUser?.uid;
+    if (!uid || !peerId || !messageId) return;
+    const convId = messageConvIndex.get(messageId) || getConversationId(uid, peerId);
+    try {
+      const msgRef = doc(firebaseDb, "conversations", convId, "messages", messageId);
+      await updateDoc(msgRef, { viewOnceViewed: true });
+    } catch {
+      // Best-effort offline-safe receipt update
+    }
+  }
+
   async deleteMessage(token: string, messageId: string): Promise<void> {
     if (token.startsWith("local_tok_")) {
       localStore.deleteMessage(token, messageId);
@@ -3377,6 +3397,33 @@ class SurDatabaseService {
             callType === "video"
               ? "Outgoing Video Call (Busy)"
               : "Outgoing Audio Call (Busy)",
+        },
+      }),
+      deterministicId
+    );
+  }
+
+  async sendCompletedCallMessage(
+    token: string,
+    receiverId: string,
+    callType: "audio" | "video",
+    durationSec: number,
+    callId?: string
+  ): Promise<Message> {
+    const safeSec = Math.max(1, Math.round(Number(durationSec) || 0));
+    if (token.startsWith("local_tok_")) {
+      return localStore.sendCompletedCallMessage(token, receiverId, callType, safeSec);
+    }
+    const cleanCallId = (callId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    const deterministicId = cleanCallId ? `msg_call_${cleanCallId}` : undefined;
+    return this.persistMessage(
+      receiverId,
+      async () => ({
+        firestoreFields: {
+          type: "missed_call",
+          callType,
+          durationSec: safeSec,
+          text: callType === "video" ? "Video Call" : "Audio Call",
         },
       }),
       deterministicId

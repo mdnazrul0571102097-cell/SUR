@@ -90,3 +90,18 @@ html.sur-native-video-active .sur-app-shell {
 html.sur-native-video-active .sur-app-chrome {
   display: none !important;
 }
+
+@keyframes surWaveDance {
+  0%, 100% {
+    transform: scaleY(0.5);
+  }
+  50% {
+    transform: scaleY(1.22);
+  }
+}
+
+.sur-wave-dance {
+  animation: surWaveDance 0.65s ease-in-out infinite;
+  transform-origin: center;
+  will-change: transform;
+}

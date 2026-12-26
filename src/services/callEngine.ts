@@ -175,6 +175,8 @@ interface NativeSurBackPlugin {
   getCallEngineState?: () => Promise<{
     state?: string;
     callId?: string;
+    hasLocalVideo?: boolean;
+    hasRemoteVideo?: boolean;
     route?: AudioOutputMode | "none";
     requestedRoute?: AudioOutputMode;
     actualDevice?: string;
@@ -1465,6 +1467,16 @@ class SurCallEngineController {
               })
               .catch(() => {});
           }
+        } else if (this.snapshot.isNative && !isDemoOrGroup) {
+          const statePlugin = getNativePlugin();
+          void statePlugin?.getCallEngineState?.().then((st) => {
+            if (this.snapshot.callId === cleanCallId && st?.hasLocalVideo && !this.snapshot.hasLiveVideo) {
+              this.patchSnapshot({
+                hasLiveVideo: true,
+                ...(st.hasRemoteVideo ? { hasRemoteVideo: true } : {}),
+              });
+            }
+          }).catch(() => {});
         }
         return;
       }
@@ -1531,13 +1543,30 @@ class SurCallEngineController {
         })
         .catch(() => {});
     } else if (native && !isDemoOrGroup && plugin?.prepareIncomingCallEngine) {
-      await plugin
+      const prepPromise = plugin
         .prepareIncomingCallEngine({
           callId: cleanCallId,
           isVideo,
           lowDataMode: params.lowDataMode,
         })
+        .then(() => plugin.getCallEngineState?.())
+        .then((st) => {
+          if (
+            this.runToken === token &&
+            this.snapshot.callId === cleanCallId &&
+            st?.hasLocalVideo &&
+            !this.snapshot.hasLiveVideo
+          ) {
+            this.patchSnapshot({
+              hasLiveVideo: true,
+              ...(st.hasRemoteVideo ? { hasRemoteVideo: true } : {}),
+            });
+          }
+        })
         .catch(() => {});
+      if (!params.autoAccept) {
+        await prepPromise;
+      }
     } else if (!native && isVideo && !params.autoAccept) {
       await this.acquireWebMedia(
         { wantVideo: true, wantAudio: false, facing: "user" },
@@ -1612,26 +1641,6 @@ class SurCallEngineController {
         return true;
       }
 
-      if (plugin?.requestCallPermissions) {
-        const perms = await plugin.requestCallPermissions({ video: isVideo });
-        if (this.runToken !== token) return false;
-        if (perms?.audioGranted === false || perms?.granted === false) {
-          this.patchSnapshot({
-            rtcState: "failed",
-            errorNotice: permDeniedMsg,
-            endReason: permDeniedMsg,
-          });
-          return false;
-        }
-        if (isVideo && perms?.cameraGranted === false) {
-          saveCameraDiagnostic("incoming_camera_permission_denied");
-          this.patchSnapshot({
-            hasLiveVideo: false,
-            errorNotice: camUnavailMsg,
-          });
-        }
-      }
-
       if (isBrowserOffline()) {
         console.warn("[check_online] No internet connection.");
         this.patchSnapshot({
@@ -1642,10 +1651,51 @@ class SurCallEngineController {
         return false;
       }
 
+      const callRef = doc(firebaseDb, "calls", callId);
+      const fetchCallDocWithRetry = async () => {
+        try {
+          return await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+        } catch {
+          await new Promise((r) => setTimeout(r, 250));
+          if (this.runToken !== token) return null;
+          return await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
+        }
+      };
+
+      const permPromise = plugin?.requestCallPermissions
+        ? plugin.requestCallPermissions({ video: isVideo }).catch(() => null)
+        : Promise.resolve(null);
+
       const neededAuthWait = !firebaseAuth.currentUser;
-      const activeUser =
-        firebaseAuth.currentUser || (await this.waitForAuthSessionQueued(token, 24_000));
+      if (!neededAuthWait) {
+        // Warm auth: subscribe caller ICE candidates & fetch call doc concurrently with permission check
+        this.subscribeRemoteCandidates(callId, "callee");
+      }
+
+      const docFetchEarlyPromise = neededAuthWait ? null : fetchCallDocWithRetry();
+      const authPromise = neededAuthWait
+        ? this.waitForAuthSessionQueued(token, 24_000)
+        : Promise.resolve(firebaseAuth.currentUser);
+
+      const [perms, activeUser] = await Promise.all([permPromise, authPromise]);
       if (this.runToken !== token) return false;
+
+      if (perms?.audioGranted === false || perms?.granted === false) {
+        this.patchSnapshot({
+          rtcState: "failed",
+          errorNotice: permDeniedMsg,
+          endReason: permDeniedMsg,
+        });
+        return false;
+      }
+      if (isVideo && perms?.cameraGranted === false) {
+        saveCameraDiagnostic("incoming_camera_permission_denied");
+        this.patchSnapshot({
+          hasLiveVideo: false,
+          errorNotice: camUnavailMsg,
+        });
+      }
+
       if (!activeUser) {
         console.warn("[wait_auth] Sign-in session not ready on cold start.");
         this.patchSnapshot({
@@ -1657,19 +1707,14 @@ class SurCallEngineController {
       }
       if (neededAuthWait) {
         this.subscribeIncomingCallDoc(callId, token);
+        this.subscribeRemoteCandidates(callId, "callee");
       }
 
-      const callRef = doc(firebaseDb, "calls", callId);
-      let snap;
-      try {
-        snap = await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
-      } catch {
-        await new Promise((r) => setTimeout(r, 350));
-        if (this.runToken !== token) return false;
-        snap = await withNetworkTimeout(getDoc(callRef), 12_000, "Call answer");
-      }
+      const snap = docFetchEarlyPromise
+        ? await docFetchEarlyPromise
+        : await fetchCallDocWithRetry();
 
-      if (this.runToken !== token) return false;
+      if (this.runToken !== token || !snap) return false;
       if (!snap.exists()) {
         this.patchSnapshot({
           remoteEndStatus: "ended",
@@ -1707,9 +1752,6 @@ class SurCallEngineController {
         callId,
         remoteDescriptionAt: Date.now(),
       });
-
-      // Subscribe caller ICE candidates before signaling so early trickle candidates queue safely
-      this.subscribeRemoteCandidates(callId, "callee");
 
       let answerSdp = "";
       if (this.snapshot.isNative && plugin?.acceptCallEngine) {

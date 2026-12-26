@@ -7,6 +7,7 @@ interface AvatarProps {
   online?: boolean;
   onlineLabel?: string;
   imgClassName?: string;
+  borderClassName?: string;
 }
 
 const SIZE_CLASSES: Record<NonNullable<AvatarProps["size"]>, string> = {
@@ -42,7 +43,15 @@ function pickTone(name?: string | null): string {
   return PALETTE[hash % PALETTE.length];
 }
 
-export function Avatar({ name, src, size = "md", online, onlineLabel, imgClassName }: AvatarProps) {
+export function Avatar({
+  name,
+  src,
+  size = "md",
+  online,
+  onlineLabel,
+  imgClassName,
+  borderClassName,
+}: AvatarProps) {
   const [imgError, setImgError] = useState(false);
   useEffect(() => {
     setImgError(false);
@@ -60,12 +69,12 @@ export function Avatar({ name, src, size = "md", online, onlineLabel, imgClassNa
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgError(true)}
-          className={`${SIZE_CLASSES[size]} rounded-full object-cover bg-slate-200 ${imgClassName || ""}`}
+          className={`${SIZE_CLASSES[size]} rounded-full object-cover bg-slate-200 ${imgClassName || ""} ${borderClassName || ""}`}
         />
       ) : (
         <div
           aria-label={safeName}
-          className={`${SIZE_CLASSES[size]} ${pickTone(safeName)} rounded-full flex items-center justify-center font-display font-semibold select-none`}
+          className={`${SIZE_CLASSES[size]} ${pickTone(safeName)} rounded-full flex items-center justify-center font-display font-semibold select-none ${borderClassName || ""}`}
         >
           {getInitials(safeName)}
         </div>
