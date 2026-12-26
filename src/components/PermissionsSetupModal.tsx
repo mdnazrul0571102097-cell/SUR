@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bell, Camera, Mic, ShieldCheck, Smartphone } from "lucide-react";
 import type { LanguageCode } from "../types/chat";
 import {
   areRequiredPermissionsSatisfied,
+  checkAllAppPermissions,
   markLockscreenSetupAcknowledged,
   openAppPermissionsSettings,
   openLockscreenOverlaySettings,
@@ -18,15 +19,10 @@ interface PermissionsSetupModalProps {
   onClose: () => void;
 }
 
-type PermissionStepKey = "notification" | "microphone" | "camera" | "lockscreen";
-
 interface PermissionCopy {
-  stepLabel: (step: number, total: number) => string;
-  allowBtn: string;
-  openSettingsBtn: string;
-  openSurSettingsBtn: string;
-  continueBtn: string;
-  lockscreenNote: string;
+  title: string;
+  subtitle: string;
+  allowAllBtn: string;
   items: {
     notification: { label: string; reason: string };
     microphone: { label: string; reason: string };
@@ -37,175 +33,144 @@ interface PermissionCopy {
 
 const COPY: Record<LanguageCode, PermissionCopy> = {
   en: {
-    stepLabel: (step, total) => `Step ${step} of ${total}`,
-    allowBtn: "Allow",
-    openSettingsBtn: "Open SUR Settings",
-    openSurSettingsBtn: "Open SUR Settings",
-    continueBtn: "Continue",
-    lockscreenNote:
-      "Inside SUR settings, enable Notifications / Display over other apps or Lock screen display, then press Back.",
+    title: "Quick Permissions Setup",
+    subtitle: "Allow these permissions once so calls ring reliably and start cleanly.",
+    allowAllBtn: "Allow All Permissions",
     items: {
       notification: {
-        label: "Allow Notifications",
-        reason: "So incoming calls and new messages arrive promptly even when your phone is locked.",
+        label: "Notifications",
+        reason: "So incoming calls and new messages arrive promptly even when closed.",
       },
       microphone: {
-        label: "Allow Microphone",
-        reason: "So your voice works clearly from the very first call you make or answer.",
+        label: "Microphone",
+        reason: "So your voice works immediately when you answer or make calls.",
       },
       camera: {
-        label: "Allow Camera",
-        reason: "So your camera preview opens immediately on your very first video call.",
+        label: "Camera",
+        reason: "So your video preview turns on right away on your very first video call.",
       },
       lockscreen: {
-        label: "Allow Lock Screen Display",
-        reason: "So the screen lights up and shows incoming calls right over the lock screen.",
+        label: "Show on Lock Screen & Display Over Apps",
+        reason: "So the screen lights up and shows incoming calls over the lock screen.",
       },
     },
   },
   bn: {
-    stepLabel: (step, total) => `ধাপ ${step} / ${total}`,
-    allowBtn: "অনুমতি দিন",
-    openSettingsBtn: "SUR সেটিংস খুলুন",
-    openSurSettingsBtn: "SUR সেটিংস খুলুন",
-    continueBtn: "এগিয়ে যান",
-    lockscreenNote:
-      "SUR-এর সেটিংসে গিয়ে লক স্ক্রিন / Display over other apps চালু করে Back চাপুন।",
+    title: "দ্রুত পারমিশন সেটআপ",
+    subtitle: "কল ও মেসেজ নির্বিঘ্নে পেতে নিচের অনুমতিগুলো একবার দিন।",
+    allowAllBtn: "সব পারমিশন দিন",
     items: {
       notification: {
-        label: "নোটিফিকেশন চালু করুন",
-        reason: "ফোন লক বা অ্যাপ বন্ধ থাকলেও যেন কল ও মেসেজ দ্রুত পৌঁছায়।",
+        label: "নোটিফিকেশন",
+        reason: "অ্যাপ বন্ধ থাকলেও যেন কল ও নতুন মেসেজ সাথে সাথে পৌঁছায়।",
       },
       microphone: {
-        label: "মাইক্রোফোন চালু করুন",
-        reason: "প্রথম কল ধরার বা করার সাথে সাথেই যেন আপনার কথা শোনা যায়।",
+        label: "মাইক্রোফোন",
+        reason: "কল ধরার বা করার সাথে সাথেই যেন আপনার কথা শোনা যায়।",
       },
       camera: {
-        label: "ক্যামেরা চালু করুন",
-        reason: "প্রথম ভিডিও কলেই যেন আপনার ক্যামেরা সাথে সাথে চালু হয়।",
+        label: "ক্যামেরা",
+        reason: "প্রথম ভিডিও কলেই যেন আপনার ক্যামেরা প্রিভিউ সাথে সাথে চালু হয়।",
       },
       lockscreen: {
-        label: "লক পর্দায় কল দেখানো",
-        reason: "যেন প্রথম কল আসলেই ফোনের আলো জ্বলে ওঠে এবং লক পর্দায় কল দেখায়।",
+        label: "লক স্ক্রিন ও ডিসপ্লের উপর দেখানো",
+        reason: "ফোন লক থাকলেও যেন পর্দার আলো জ্বলে এবং লক স্ক্রিনে কল দেখায়।",
       },
     },
   },
   ar: {
-    stepLabel: (step, total) => `الخطوة ${step} من ${total}`,
-    allowBtn: "سماح",
-    openSettingsBtn: "فتح إعدادات SUR",
-    openSurSettingsBtn: "فتح إعدادات SUR",
-    continueBtn: "متابعة",
-    lockscreenNote:
-      "في إعدادات SUR، فعّل العرض على شاشة القفل / فوق التطبيقات ثم اضغط رجوع.",
+    title: "إعداد الأذونات السريع",
+    subtitle: "اسمح بهذه الأذونات مرة واحدة لضمان رنين المكالمات وبدئها بسلاسة.",
+    allowAllBtn: "السماح بجميع الأذونات",
     items: {
       notification: {
-        label: "السماح بالإشعارات",
-        reason: "لوصول المكالمات والرسائل فوراً حتى عند قفل الهاتف.",
+        label: "الإشعارات",
+        reason: "لوصول المكالمات والرسائل فوراً حتى عند إغلاق التطبيق.",
       },
       microphone: {
-        label: "السماح بالميكروفون",
-        reason: "لسماع صوتك بوضوح من أول مكالمة تجريها أو ترد عليها.",
+        label: "الميكروفون",
+        reason: "لسماع صوتك فوراً عند الرد على المكالمات أو إجرائها.",
       },
       camera: {
-        label: "السماح بالكاميرا",
-        reason: "لتشغيل الكاميرا مباشرة من أول مكالمة فيديو.",
+        label: "الكاميرا",
+        reason: "لتشغيل معاينة الفيديو مباشرة من أول مكالمة فيديو.",
       },
       lockscreen: {
-        label: "الظهور على شاشة القفل",
-        reason: "لإضاءة الشاشة وإظهار المكالمة الواردة فوق شاشة القفل.",
+        label: "الظهور على شاشة القفل وفوق التطبيقات",
+        reason: "لإضاءة الشاشة وإظهار المكالمات الواردة فوق شاشة القفل.",
       },
     },
   },
   ur: {
-    stepLabel: (step, total) => `مرحلہ ${step} / ${total}`,
-    allowBtn: "اجازت دیں",
-    openSettingsBtn: "SUR سیٹنگز کھولیں",
-    openSurSettingsBtn: "SUR سیٹنگز کھولیں",
-    continueBtn: "آگے بڑھیں",
-    lockscreenNote:
-      "SUR کی سیٹنگز میں لاک اسکرین / Display over other apps آن کر کے واپس آئیں۔",
+    title: "فوری اجازتوں کا سیٹ اپ",
+    subtitle: "کالز اور پیغامات بروقت ملنے کے لیے یہ اجازتیں ایک بار دے دیں۔",
+    allowAllBtn: "تمام اجازتیں دیں",
     items: {
       notification: {
-        label: "نوٹیفکیشن کی اجازت",
-        reason: "تاکہ فون لاک ہونے پر بھی کال اور پیغام فوری مل سکیں۔",
+        label: "نوٹیفکیشنز",
+        reason: "تاکہ ایپ بند ہونے پر بھی کال اور نئے پیغامات فوراً آئیں۔",
       },
       microphone: {
-        label: "مائیکروفون کی اجازت",
-        reason: "تاکہ پہلی ہی کال پر آپ کی آواز فوراً سنائی دے۔",
+        label: "مائیکروفون",
+        reason: "تاکہ کال اٹھاتے یا کرتے ہی آپ کی آواز فوراً جائے۔",
       },
       camera: {
-        label: "کیمرہ کی اجازت",
-        reason: "تاکہ پہلی ویڈیو کال پر ہی کیمرہ فوراً آن ہو۔",
+        label: "کیمرہ",
+        reason: "تاکہ پہلی ویڈیو کال پر ہی کیمرہ پریویو فوراً آن ہو۔",
       },
       lockscreen: {
-        label: "لاک اسکرین پر کال دکھائیں",
-        reason: "تاکہ کال آنے پر اسکرین روشن ہو اور لاک اسکرین پر کال نظر آئے۔",
+        label: "لاک اسکرین اور ایپس کے اوپر دکھائیں",
+        reason: "تاکہ اسکرین روشن ہو اور لاک اسکرین پر آنے والی کال نظر آئے۔",
       },
     },
   },
   hi: {
-    stepLabel: (step, total) => `चरण ${step} / ${total}`,
-    allowBtn: "अनुमति दें",
-    openSettingsBtn: "SUR सेटिंग्स खोलें",
-    openSurSettingsBtn: "SUR सेटिंग्स खोलें",
-    continueBtn: "आगे बढ़ें",
-    lockscreenNote:
-      "SUR की सेटिंग्स में Lock screen / Display over other apps चालू करके Back दबाएं।",
+    title: "त्वरित अनुमति सेटअप",
+    subtitle: "कॉल और संदेश सही से मिलने के लिए ये अनुमतियां एक बार दें।",
+    allowAllBtn: "सभी अनुमतियां दें",
     items: {
       notification: {
-        label: "नोटिफिकेशन की अनुमति दें",
-        reason: "ताकि फोन लॉक या बंद होने पर भी कॉल और मैसेज तुरंत मिलें।",
+        label: "नोटिफिकेशन",
+        reason: "ताकि ऐप बंद होने पर भी कॉल और नए संदेश तुरंत आएं।",
       },
       microphone: {
-        label: "माइक्रोफ़ोन की अनुमति दें",
-        reason: "ताकि पहली कॉल से ही आपकी आवाज़ तुरंत सुनाई दे।",
+        label: "माइक्रोफ़ोन",
+        reason: "ताकि कॉल उठाने या करने पर आपकी आवाज़ तुरंत जाए।",
       },
       camera: {
-        label: "कैमरा की अनुमति दें",
-        reason: "ताकि पहली वीडियो कॉल में ही कैमरा तुरंत चालू हो जाए।",
+        label: "कैमरा",
+        reason: "ताकि पहली वीडियो कॉल में ही कैमरा प्रीव्यू तुरंत चालू हो जाए।",
       },
       lockscreen: {
-        label: "लॉक स्क्रीन पर कॉल दिखाएं",
-        reason: "ताकि कॉल आने पर स्क्रीन जले और लॉक स्क्रीन पर कॉल दिखे।",
+        label: "लॉक स्क्रीन और ऐप्स के ऊपर दिखाएं",
+        reason: "ताकि स्क्रीन जले और लॉक स्क्रीन पर आने वाली कॉल दिखे।",
       },
     },
   },
   es: {
-    stepLabel: (step, total) => `Paso ${step} de ${total}`,
-    allowBtn: "Permitir",
-    openSettingsBtn: "Abrir ajustes de SUR",
-    openSurSettingsBtn: "Abrir ajustes de SUR",
-    continueBtn: "Continuar",
-    lockscreenNote:
-      "En los ajustes de SUR, activa Mostrar sobre otras apps / pantalla de bloqueo y vuelve atrás.",
+    title: "Configuración rápida de permisos",
+    subtitle: "Concede estos permisos una vez para que las llamadas suenen sin fallos.",
+    allowAllBtn: "Permitir todos los permisos",
     items: {
       notification: {
-        label: "Permitir notificaciones",
-        reason: "Para recibir llamadas y mensajes al instante incluso con el teléfono bloqueado.",
+        label: "Notificaciones",
+        reason: "Para recibir llamadas y mensajes al instante incluso con la app cerrada.",
       },
       microphone: {
-        label: "Permitir micrófono",
-        reason: "Para que tu voz se escuche desde la primera llamada.",
+        label: "Micrófono",
+        reason: "Para que tu voz funcione de inmediato al contestar o llamar.",
       },
       camera: {
-        label: "Permitir cámara",
-        reason: "Para que la cámara se active en tu primera videollamada.",
+        label: "Cámara",
+        reason: "Para que la vista previa de video se active desde la primera videollamada.",
       },
       lockscreen: {
-        label: "Mostrar en pantalla bloqueada",
-        reason: "Para que la pantalla se encienda y muestre llamadas entrantes sobre el bloqueo.",
+        label: "Mostrar en pantalla de bloqueo y sobre apps",
+        reason: "Para que la pantalla se encienda y muestre llamadas sobre el bloqueo.",
       },
     },
   },
 };
-
-const ORDERED_STEPS: PermissionStepKey[] = [
-  "notification",
-  "microphone",
-  "camera",
-  "lockscreen",
-];
 
 export function PermissionsSetupModal({
   open,
@@ -215,133 +180,244 @@ export function PermissionsSetupModal({
   onClose,
 }: PermissionsSetupModalProps) {
   const [busy, setBusy] = useState(false);
-  const [attemptedSteps, setAttemptedSteps] = useState<Partial<Record<PermissionStepKey, boolean>>>({});
-  const [visitedLockscreenSettings, setVisitedLockscreenSettings] = useState(false);
+  const attemptedRuntimeRef = useRef<{
+    notification?: boolean;
+    microphone?: boolean;
+    camera?: boolean;
+  }>({});
+  const waitingSettingsReturnRef = useRef<"lockscreen" | "runtime" | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const handleReturnFromSettings = useCallback(async () => {
+    const waiting = waitingSettingsReturnRef.current;
+    if (!waiting) return;
+    waitingSettingsReturnRef.current = null;
+
+    if (waiting === "lockscreen") {
+      markLockscreenSetupAcknowledged();
+    }
+
+    const syncCheck = async () => {
+      const next = await checkAllAppPermissions();
+      if (!mountedRef.current) return;
+      onStatusUpdated(next);
+      if (areRequiredPermissionsSatisfied(next)) {
+        onClose();
+      }
+    };
+
+    await syncCheck();
+    setTimeout(() => {
+      if (mountedRef.current) {
+        void syncCheck();
+      }
+    }, 250);
+  }, [onClose, onStatusUpdated]);
+
+  useEffect(() => {
+    if (!open) return;
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void handleReturnFromSettings();
+      }
+    };
+    const onFocus = () => {
+      void handleReturnFromSettings();
+    };
+
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onFocus);
+
+    let capHandle: { remove?: () => void } | null = null;
+    try {
+      const capApp = (
+        window as unknown as {
+          Capacitor?: {
+            Plugins?: {
+              App?: {
+                addListener?: (
+                  event: string,
+                  cb: (state: { isActive: boolean }) => void
+                ) => { remove?: () => void };
+              };
+            };
+          };
+        }
+      )?.Capacitor?.Plugins?.App;
+      if (capApp?.addListener) {
+        capHandle = capApp.addListener("appStateChange", ({ isActive }) => {
+          if (isActive) {
+            void handleReturnFromSettings();
+          }
+        });
+      }
+    } catch {
+      // Ignore on pure web
+    }
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onFocus);
+      try {
+        capHandle?.remove?.();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+  }, [open, handleReturnFromSettings]);
 
   if (!open || areRequiredPermissionsSatisfied(status)) return null;
 
   const copy = COPY[language] || COPY.en;
-  const currentStep: PermissionStepKey = !status.notification
-    ? "notification"
-    : !status.microphone
-      ? "microphone"
-      : !status.camera
-        ? "camera"
-        : "lockscreen";
+  const rows = [
+    {
+      key: "notification" as const,
+      icon: Bell,
+      granted: status.notification,
+      ...copy.items.notification,
+    },
+    {
+      key: "microphone" as const,
+      icon: Mic,
+      granted: status.microphone,
+      ...copy.items.microphone,
+    },
+    {
+      key: "camera" as const,
+      icon: Camera,
+      granted: status.camera,
+      ...copy.items.camera,
+    },
+    {
+      key: "lockscreen" as const,
+      icon: Smartphone,
+      granted: status.lockscreenGranted,
+      ...copy.items.lockscreen,
+    },
+  ];
 
-  const stepNumber = ORDERED_STEPS.indexOf(currentStep) + 1;
-  const totalSteps = ORDERED_STEPS.length;
-
-  const Icon =
-    currentStep === "notification"
-      ? Bell
-      : currentStep === "microphone"
-        ? Mic
-        : currentStep === "camera"
-          ? Camera
-          : Smartphone;
-
-  const itemCopy = copy.items[currentStep];
-  const isLockscreenStep = currentStep === "lockscreen";
-  const alreadyTriedCurrent = Boolean(attemptedSteps[currentStep]);
-  const sdkInt = typeof status.sdkInt === "number" ? status.sdkInt : 33;
-  const canContinueAfterSettings =
-    isLockscreenStep &&
-    visitedLockscreenSettings &&
-    (sdkInt < 34 || status.fullScreenIntent);
-
-  const handlePrimaryAction = async () => {
+  const handleAllowAll = async () => {
     if (busy) return;
     setBusy(true);
     try {
-      if (isLockscreenStep) {
-        setVisitedLockscreenSettings(true);
-        await openLockscreenOverlaySettings();
-        return;
-      }
+      let latest = await checkAllAppPermissions();
+      onStatusUpdated(latest);
 
-      if (alreadyTriedCurrent) {
-        await openAppPermissionsSettings();
-        return;
-      }
-
-      const updated = await requestSingleOnboardingPermission(currentStep);
-      onStatusUpdated(updated);
-      setAttemptedSteps((prev) => ({ ...prev, [currentStep]: true }));
-      if (areRequiredPermissionsSatisfied(updated)) {
+      if (areRequiredPermissionsSatisfied(latest)) {
         onClose();
+        return;
+      }
+
+      const sdkInt = typeof latest.sdkInt === "number" ? latest.sdkInt : 33;
+      const runtimeOrder: Array<"notification" | "microphone" | "camera"> = [
+        "notification",
+        "microphone",
+        "camera",
+      ];
+
+      let needSettingsForRuntime = false;
+      for (const perm of runtimeOrder) {
+        if (latest[perm]) continue;
+        if (perm === "notification" && sdkInt < 33) {
+          needSettingsForRuntime = true;
+          continue;
+        }
+        if (attemptedRuntimeRef.current[perm]) {
+          needSettingsForRuntime = true;
+          continue;
+        }
+        attemptedRuntimeRef.current[perm] = true;
+        latest = await requestSingleOnboardingPermission(perm);
+        onStatusUpdated(latest);
+      }
+
+      if (!latest.notification || !latest.microphone || !latest.camera) {
+        if (needSettingsForRuntime) {
+          waitingSettingsReturnRef.current = "runtime";
+          await openAppPermissionsSettings();
+        }
+        return;
+      }
+
+      if (areRequiredPermissionsSatisfied(latest)) {
+        onClose();
+        return;
+      }
+
+      waitingSettingsReturnRef.current = "lockscreen";
+      const opened = await openLockscreenOverlaySettings();
+      if (!opened) {
+        waitingSettingsReturnRef.current = null;
       }
     } finally {
       setBusy(false);
     }
   };
 
-  const handleContinueLockscreen = () => {
-    markLockscreenSetupAcknowledged();
-    onStatusUpdated({ ...status });
-    onClose();
-  };
-
-  const buttonLabel = isLockscreenStep
-    ? copy.openSurSettingsBtn
-    : alreadyTriedCurrent
-      ? copy.openSettingsBtn
-      : copy.allowBtn;
-
   return (
     <div className="fixed inset-0 z-[145] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
-        <div className="px-5 pt-4 pb-3.5 bg-[#167BE0] text-white flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-4.5 h-4.5 text-white" />
-            </div>
-            <span className="font-display font-bold text-[14.5px]">SUR</span>
+      <div className="w-full max-w-sm rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="px-5 py-4 bg-[#167BE0] text-white flex items-center gap-3.5 shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-6 h-6 text-white" />
           </div>
-          <span className="text-[12px] font-semibold text-sky-100">
-            {copy.stepLabel(stepNumber, totalSteps)}
-          </span>
+          <div className="min-w-0">
+            <h2 className="font-display font-bold text-[17px] leading-tight text-white">
+              {copy.title}
+            </h2>
+            <p className="text-[12.5px] text-sky-100 leading-snug mt-0.5">
+              {copy.subtitle}
+            </p>
+          </div>
         </div>
 
-        <div className="px-5 py-6 flex flex-col items-center text-center">
-          <div className="w-16 h-16 rounded-2xl bg-sky-50 border border-sky-100 text-[#167BE0] flex items-center justify-center mb-4">
-            <Icon className="w-8 h-8" strokeWidth={2} />
-          </div>
-
-          <h2 className="font-display font-bold text-[18px] text-slate-900 leading-snug">
-            {itemCopy.label}
-          </h2>
-          <p className="text-[13px] text-slate-600 leading-relaxed mt-2">
-            {itemCopy.reason}
-          </p>
-
-          {isLockscreenStep && visitedLockscreenSettings && (
-            <div className="mt-4 w-full rounded-xl bg-sky-50 border border-sky-200 px-3 py-2 text-[11.5px] text-sky-900 leading-snug">
-              {copy.lockscreenNote}
-            </div>
-          )}
-
-          <div className="w-full mt-6 space-y-2.5">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handlePrimaryAction()}
-              className="w-full rounded-xl bg-[#167BE0] hover:bg-[#1269C2] active:scale-[0.99] disabled:opacity-60 text-white text-[14px] font-semibold py-3 shadow-sm transition"
-            >
-              {buttonLabel}
-            </button>
-
-            {canContinueAfterSettings && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleContinueLockscreen}
-                className="w-full rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-[13.5px] font-semibold py-2.5 transition"
+        <div className="px-4 py-4 space-y-3 overflow-y-auto">
+          {rows.map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.key}
+                className="rounded-2xl border border-slate-200/90 bg-white px-3.5 py-3 flex items-center gap-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
               >
-                {copy.continueBtn}
-              </button>
-            )}
-          </div>
+                <div
+                  className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${
+                    item.granted
+                      ? "bg-emerald-50 text-emerald-600"
+                      : "bg-sky-50 text-[#167BE0]"
+                  }`}
+                >
+                  <Icon className="w-5 h-5" strokeWidth={2} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14.5px] font-bold text-slate-900 leading-snug">
+                    {item.label}
+                  </div>
+                  <p className="text-[12.5px] text-slate-600 leading-snug mt-0.5">
+                    {item.reason}
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        <div className="px-4 pt-2 pb-4 border-t border-slate-100 bg-white shrink-0">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handleAllowAll()}
+            className="w-full rounded-2xl bg-[#167BE0] hover:bg-[#1269C2] active:scale-[0.99] disabled:opacity-60 text-white text-[14.5px] font-semibold py-3.5 shadow-sm transition"
+          >
+            {copy.allowAllBtn}
+          </button>
         </div>
       </div>
     </div>
